@@ -181,10 +181,8 @@ In **Settings → Image** you choose the look:
   storyboard-panel look. This changes Create Image only, not your videos.
 
 **Size** is *Small* (a fast preview) or *Large* (reference quality, slower, and
-good enough to use as a Start frame or reference image). For moving previews,
-turn on **Draft mode** and then **Sketch preview**: silent, pencil-outline
-clips that render fastest, with the same camera move you'll get in the final.
-Create Image needs one of the image add-ons.
+good enough to use as a Start frame or reference image). For a moving
+preview, turn on **Draft mode**. Create Image needs one of the image add-ons.
 
 ### Rate and save your prompts
 

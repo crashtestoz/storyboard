@@ -12,9 +12,9 @@ shows the assembled result, so nothing about the composition is hidden.
 project-wide and are sent to vpipe's `video-ref-encoder` with each shot's own
 references and selected Cast media. Every H3 shot renders through Ref2VA,
 including chained shots: a Start or End frame (manual, or chained from the
-previous shot's last frame) is sent first in that ordered reference set as
-soft guidance, not a hard-pinned keyframe, and counts toward the model's
-nine-image/three-audio limits, which are enforced before rendering. FL2VA is
+previous shot's last frame) is sent first in that ordered reference set and
+described to H3 as the clip's first or last frame. It counts toward the
+model's nine-image/three-audio limits, which are enforced before rendering. FL2VA is
 no longer auto-selected; only an explicitly chosen Wan 2.2 or LTX-2.5 engine
 wires Start/End frames as hard anchors.
 
@@ -147,6 +147,20 @@ walking the whole board rather than the fields it happens to know about. It
 refuses while a render is running, since the orchestrator is holding those
 paths.
 
+**The prompt H3 receives.** H3 was trained on prompts in a fixed layout,
+which MiniMax's hosted service produces by rewriting what the user typed.
+The released model has no such rewriter, so Storyboard writes that layout
+itself (`server/backends/h3_prompt.py`). A Ref2VA shot becomes six sections:
+`subject_definitions`, `summary`, `retention_analysis`,
+`detailed_description`, `overall_soundscape` and `non_diegetic_music`. Each
+cast member with a portrait is a `<Subject N>`; the speaker's voice clip is
+`<Audio 1>`, bound to the speaker; the line is written
+`<d>[English] ...</d>`; a Start frame makes the task a keyframe completion.
+The four labels in a shot prompt are for the writer and are removed. The
+Resolved tab shows the result exactly as sent. `"promptFormat": "legacy"` in
+`server-config.json` restores the earlier single-paragraph prompt; video
+recreation shots and the other engines still use it.
+
 **Prompt rewriting.** A good MiniMax H3 prompt has a shape — camera move named
 first, subject and action, environment and light with concrete material detail,
 then the sound in one trailing clause. The 🪄 button on a shot prompt hands
@@ -185,9 +199,9 @@ same as before.
 **Tabbed prompt editing.** Shot prompt, dialogue, sound accents and the
 resolved prompt share one tall pane rather than stacking four short boxes.
 Each tab carries a dot when its field has content, so tabbing away never hides
-the fact that a shot has dialogue. The resolved tab shows the assembled prompt
-**segmented and labelled by source** — scene, each cast member, shot, sound
-bed, accents — so it is never ambiguous which clause came from where.
+the fact that a shot has dialogue. The resolved tab shows the prompt exactly
+as the server will send it, followed by the list of references and the
+`<Picture N>` each one is.
 
 **Draft mode.** Renders with the long edge capped around 384 px and 8 steps,
 without generated audio or full PNG frame dumps unless another shot chains

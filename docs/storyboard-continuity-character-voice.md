@@ -1,5 +1,15 @@
 # Storyboard: scene continuity, character references, and cloned voice
 
+Update, 18 November 2026: a Ref2VA shot's prompt is now written in the
+layout H3 was trained on (see "The prompt H3 receives" in REFERENCE.md). A
+Start frame, chained or chosen, is declared there as the clip's first frame
+(`[keyframe completion]`). In an A/B on Echos in Time shot 21 the clip then
+opened on the frame it chained from, where the earlier wording did not; in
+shot 10, whose prompt asks for a different camera angle than the frame it
+chains from, it did not. So chain a shot that continues the same framing,
+and leave a change of angle unchained. Where the text below says a Start
+frame is "soft" or "never pinned", read it with that in mind.
+
 Status: as of 21 September 2026, every video shot renders through Ref2VA
 automatically — FL2VA (a separate model checkpoint that only accepts a hard
 first/last-frame anchor, with no reference-list or audio-cloning mechanism at

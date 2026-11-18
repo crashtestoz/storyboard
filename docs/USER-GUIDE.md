@@ -602,7 +602,6 @@ Open **⚙ Settings**. These settings affect the whole project, except where not
 | **Frame size** | Resolution. Smaller renders much faster. Use small sizes while you work. |
 | **Default steps** | Starting quality for new shots. |
 | **Render drafts** | Fast and rough, keeping the same movement as the final. Switch off for your final pass. |
-| **Sketch preview** | With drafts on, makes silent pencil-style outlines. It is the fastest way to check composition. |
 
 ### Audio
 
