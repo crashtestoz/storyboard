@@ -804,6 +804,14 @@ class Handler(BaseHTTPRequestHandler):
                 )
             else:
                 slug, board = ctx.store.create(payload.get("name") or "Untitled storyboard")
+                # The store's own default (8) is a draft step count for the
+                # full model; start a new board at what this engine renders
+                # finals with (20 on h3.c).
+                cap = ctx.backend.capability("ref2va")
+                steps = int(getattr(cap, "default_steps", 0) or 0)
+                if steps and board["defaults"].get("steps") != steps:
+                    board["defaults"]["steps"] = steps
+                    board = ctx.store.save(slug, board)
             return self._send_json({"slug": slug, "board": board}, 201)
 
         m = re.fullmatch(r"/api/boards/([^/]+)/video-scenes/(preview|create)", path)
