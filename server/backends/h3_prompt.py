@@ -381,7 +381,16 @@ def _speech(shot, project, cast, speaker, who, line, clones, aloud,
         out.append(f"How {talker} (S1) delivers the line: {style}.")
     language = _one_line(shot.get("dialogueLanguage") or project.get("dialogueLanguage") or "") or "English"
     verb = "says" if speaker_on_screen or not cast else "says in an off-screen voiceover"
-    out.append(f"{talker} (S1) {verb}: <d>[{language}] {line}</d>")
+    clip = int(shot.get("frames") or 0) / FPS
+    spoken, _ = dialogue_seconds(shot, None)
+    # Left to itself H3 starts talking on the first frame, and the first
+    # word is lost at the cut ("Come on" arrived as "...on!"). The guide
+    # times an event with "At MM:SS.mmm"; give the line a short lead-in
+    # whenever the clip has room for one.
+    spare = clip - spoken if clip and spoken else 0.0
+    lead_in = min(1.5, max(0.5, spare / 3)) if spare >= 1.0 else 0.0
+    when = f"At about 00:{lead_in:06.3f}, " if lead_in else ""
+    out.append(f"{when}{talker} (S1) {verb}: <d>[{language}] {line}</d>")
     silent = [who(c) for c in cast if c is not speaker]
     if not speaker_on_screen and cast:
         out.append(f"{_join(silent)} keep{'s' if len(silent) == 1 else ''} lips completely closed.")
@@ -390,8 +399,6 @@ def _speech(shot, project, cast, speaker, who, line, clones, aloud,
         if silent:
             out.append(f"{_join(silent)} never speak{'s' if len(silent) == 1 else ''}, "
                        "lips closed throughout.")
-    clip = int(shot.get("frames") or 0) / FPS
-    spoken, _ = dialogue_seconds(shot, None)
     if clip and spoken and clip - spoken > 1.5:
         out.append(f"The line takes about {spoken:.0f} seconds of the {clip:.0f}-second "
                    "video; the rest of it has no speech.")
@@ -420,6 +427,12 @@ def _name_subjects(text: str, cast_subjects: list[dict], others: list[dict]) -> 
 
     ``others`` are the shot's cast with no portrait. Their names are left as
     written, and matched first, so "Spectral Elias" is not read as "Elias".
+
+    When two cast members in the shot share a name that way, the bare name is
+    ambiguous: "sleeping Elias" may well mean the spectral one. Rewriting
+    every "Elias" to the portrait's label then pins the wrong person's look
+    on him (the apparition came back solid). So that name is tied to its
+    label once, where it first appears, and otherwise left as written.
     """
     names: dict[str, str] = {}
     for ch in others:
@@ -440,6 +453,9 @@ def _name_subjects(text: str, cast_subjects: list[dict], others: list[dict]) -> 
         return text
     ordered = sorted(names, key=len, reverse=True)
     lookup = {n.lower(): names[n] for n in ordered}
+    shared = {n.lower() for n in names for other in names
+              if other != n and names[other] != names[n] and re.search(rf"(?<!\w){re.escape(n)}(?!\w)", other, re.I)}
+    tied: set[str] = set()
     pattern = re.compile(
         r"(?<![\w<@-])(?:" + "|".join(re.escape(n) for n in ordered) + r")(?![\w>-])", re.I)
 
@@ -450,6 +466,11 @@ def _name_subjects(text: str, cast_subjects: list[dict], others: list[dict]) -> 
         # an ordinary word ("will", "hope") is never taken for a person.
         if " " not in found and found not in names:
             return found
+        if label and found.lower() in shared:
+            if found.lower() in tied:
+                return found
+            tied.add(found.lower())
+            return f"{found} ({label})"
         return label or found
     return pattern.sub(one, text)
 

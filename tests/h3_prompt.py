@@ -85,7 +85,7 @@ class Speech(unittest.TestCase):
         self.assertIn("<Audio 1> is the voice-timbre reference for <Subject 1> (S1).", text)
         self.assertIn("<Audio 1>: reference - ", text)
         self.assertIn("audio reference]", text)
-        self.assertIn("<Subject 1> (S1) says: <d>[English] Who the hell are you?</d>", text)
+        self.assertIn("At about 00:00.889, <Subject 1> (S1) says: <d>[English] Who the hell are you?</d>", text)
         self.assertIn("A frightened whisper.", text)
         self.assertIn("<Subject 2> never speaks", text)
         self.assertNotIn("(S2)", text)
@@ -133,8 +133,9 @@ class References(unittest.TestCase):
 
     def test_unpictured_cast_keep_their_names(self):
         text = ir(*board(characterIds=["c1", "c3"],
-                         prompt="Elias watches the spectral Elias sleep."))
-        self.assertIn("<Subject 1> watches the spectral Elias sleep.", text)
+                         prompt="Elias watches the spectral Elias sleep; Elias steps back."))
+        # "Elias" is also part of "Spectral Elias": tied to its label once, then left alone.
+        self.assertIn("Elias (<Subject 1>) watches the spectral Elias sleep; Elias steps back.", text)
         self.assertIn("Spectral Elias: Elias Vance as a translucent cyan apparition.", text)
 
     def test_nothing_referenced_uses_the_text_only_layout(self):
