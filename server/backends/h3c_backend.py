@@ -98,6 +98,13 @@ VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".m4v"}
 # are h3.c's own close-quality defaults: every layer, every denoiser
 # evaluation, full residency. A 128 GB machine has no reason to trade any of
 # that away; see h3.c's README for what each one costs.
+#
+# "Close-quality" is not full precision on an M5: there h3.c runs the MLP,
+# QKV and attention-output projections as runtime int8 unless told otherwise
+# (its README: "small edge and fur details can differ", "quantized attention
+# can change framing and fine detail"). "bf16" asks for the BF16 reference
+# path on final renders instead, at roughly twice the time by h3.c's own
+# measurement.
 DEFAULT_OPTIONS: dict[str, Any] = {
     "layers": 50,            # 50 exact, 45 fast, 40 aggressive
     "reuse": 1,              # 1 close, 2 fast, 3 aggressive
@@ -105,6 +112,7 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "tokenReduction": False,
     "ssdStreaming": False,   # ~2 GiB DiT residency instead of ~36.5, slower
     "int8RowFc2": False,     # M5 only
+    "bf16": False,           # finals on the BF16 reference path (slower)
     "refImageSize": "match",  # or "max"
     "defaultSteps": 20,
     # A Turbo LoRA baked into a copy-on-write clone of the model (see
@@ -381,6 +389,10 @@ class H3cBackend(VpipeBackend):
             argv.append("--token-reduction")
         if o.get("ssdStreaming"):
             argv.append("--ssd-streaming")
+        elif o.get("bf16") and not (turbo and job.get("turbo")):
+            # A draft is for speed; only a final pays for the reference path.
+            argv += ["--use-slower-bf16-mlp", "--use-slower-bf16-qkv",
+                     "--use-slower-bf16-attention-output"]
         elif o.get("int8RowFc2"):
             argv.append("--use-int8-row-fc2")
         if job.get("firstFrame"):

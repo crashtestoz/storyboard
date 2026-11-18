@@ -152,6 +152,15 @@ def main() -> int:
         check("launched with shaders' folder as cwd (argv recorded there)", bool(argv))
         check("low step count forces --reuse 1",
               argv[argv.index("--reuse") + 1] == "1")
+        check("runtime int8 unless BF16 is asked for",
+              not any(a.startswith("--use-slower-bf16") for a in argv))
+        be.options["bf16"] = True
+        bf16 = be.argv(json.loads(Path(spec.payload["spec_path"]).read_text()))
+        check("bf16 option adds h3.c's three BF16 reference flags",
+              [a for a in bf16 if a.startswith("--use-slower-bf16")] ==
+              ["--use-slower-bf16-mlp", "--use-slower-bf16-qkv",
+               "--use-slower-bf16-attention-output"])
+        be.options["bf16"] = False
         check("progress reaches denoise and decode",
               any(e.phase == "denoise" for e in events)
               and max(e.percent for e in events) > 90)
