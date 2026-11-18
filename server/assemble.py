@@ -207,10 +207,21 @@ def assembly_fingerprint(board: dict) -> str:
     trims = [[s.get("id"), s.get("trimIn", 0), s.get("trimOut", 0)]
              for s in board.get("shots", []) if s.get("trimIn") or s.get("trimOut")]
     payload: list[Any] = [settings, trims]
+    if settings.get('lockSourceTiming') or settings.get('sourceAudioExact'):
+        from .video_recreation import enabled
+        payload.append({'videoRecreation':enabled(board)})
     # Appended only when a shot is muted, so older cuts keep their fingerprint.
     muted = [s.get("id") for s in board.get("shots", []) if s.get("muteAudio")]
     if muted:
         payload.append({"muted": muted})
+    # Per-shot fades and crossfades, appended only when a shot uses one, so
+    # cuts without any keep their fingerprint.
+    fades = [[s.get("id"), s.get("fadeInSeconds", 0), s.get("fadeOutSeconds", 0),
+              s.get("crossfadeSeconds", 0)]
+             for s in board.get("shots", [])
+             if s.get("fadeInSeconds") or s.get("fadeOutSeconds") or s.get("crossfadeSeconds")]
+    if fades:
+        payload.append({"fades": fades})
     # Only boards that have opened the Soundtrack settings carry the key, so
     # every cut assembled before it existed keeps its fingerprint.
     if "soundtrack" in board:
@@ -238,6 +249,18 @@ def clip_trims(board: dict, project_dir: Path) -> dict[str, list[float]]:
     return trims
 
 
+def clip_fades(board: dict, project_dir: Path) -> dict[str, list[float]]:
+    """Each clip's [fade in from black, fade out to black, crossfade from the
+    previous clip], in seconds — all set per shot, in its Trim panel."""
+    fades = {}
+    for i, shot in enumerate(board.get("shots", []), 1):
+        clip = shot_clip(project_dir / "shots" / f"{i:02d}", shot)
+        if clip:
+            fades[str(clip)] = [shot.get("fadeInSeconds", 0), shot.get("fadeOutSeconds", 0),
+                                shot.get("crossfadeSeconds", 0)]
+    return fades
+
+
 def muted_clips(board: dict, project_dir: Path) -> list[str]:
     """Clips whose own audio is left out of the cut — a title card or any shot
     where H3's generated sound is unwanted. The soundtrack still plays under it."""
@@ -255,9 +278,25 @@ def board_options(board: dict, project_dir: Path, data_dir: Path) -> dict:
     from .soundtrack.board import settings as soundtrack_settings, usable_render
 
     options = dict(board.get("assembly") or {})
+    from .video_recreation import enabled
+    if not enabled(board):
+        options.pop('lockSourceTiming',None)
+        options.pop('sourceAudioExact',None)
     options["fingerprint"] = assembly_fingerprint(board)
     options["trims"] = clip_trims(board, project_dir)
+    options["fades"] = clip_fades(board, project_dir)
     options["muted"] = muted_clips(board, project_dir)
+    if options.get('lockSourceTiming'):
+        from .recreation_workflow import source_timeline
+        timeline=source_timeline(board)
+        options['sourceDurations']={}
+        for row,shot in zip(timeline['scenes'],board['shots']):
+            kept=shot['frames']/24-float(shot.get('trimIn') or 0)-float(shot.get('trimOut') or 0)
+            if (abs(kept-row['frames']/24)>1e-6 or abs(float(shot.get('trimIn') or 0))>1e-6
+                    or any(shot.get(k) for k in ('fadeInSeconds','fadeOutSeconds','crossfadeSeconds'))):
+                raise ValueError(f'Scene {row["number"]}: source timing is locked; restore the imported trims and hard cuts before assembling')
+            clip=shot_clip(project_dir/'shots'/f'{row["number"]:02}',shot)
+            if clip:options['sourceDurations'][str(clip)]=row['frames']/24
     ref = options.pop("backgroundAudio", None)
     music = soundtrack_settings(board)
     if music["enabled"] and music["source"] == "upload" and ref:
@@ -303,37 +342,87 @@ def duck_keys(board: dict, project_dir: Path) -> dict[str, dict[str, Any]]:
     return keys
 
 
+FADE_MAX = 3.0
+CROSSFADE_MAX = 2.0
+
+
+def clip_fade_settings(clips: list[Path], options: dict) -> list[tuple[float, float, float]]:
+    """(fade in, fade out, crossfade in) per clip, checked.
+
+    The first clip has nothing before it to crossfade from, so its crossfade
+    is always 0 whatever the shot says.
+    """
+    out = []
+    for n, clip in enumerate(clips):
+        fade_in, fade_out, cross = (options.get("fades") or {}).get(str(clip), [0, 0, 0])
+        fade_in, fade_out = _seconds(fade_in, "Fade in"), _seconds(fade_out, "Fade out")
+        cross = _seconds(cross, "Crossfade")
+        if fade_in > FADE_MAX or fade_out > FADE_MAX:
+            raise ValueError(f"{clip.parent.name}: fade in and fade out must be between 0 and {FADE_MAX:g} seconds")
+        if cross > CROSSFADE_MAX:
+            raise ValueError(f"{clip.parent.name}: crossfade must be between 0 and {CROSSFADE_MAX:g} seconds")
+        out.append((fade_in, fade_out, cross if n else 0.0))
+    return out
+
+
 def cut_timings(clips: list[Path], options: dict) -> tuple[list[tuple[float, float]], float]:
     """(trim start, kept duration) per clip and the cut's total length.
 
     The one place the cut's length is worked out, so the soundtrack generated
     ahead of assembly is exactly as long as the video it goes under.
     """
-    transition = _seconds(options.get("transitionSeconds"), "Transition")
-    if transition > 2:
-        raise ValueError("Transition must be between 0 and 2")
+    fades = clip_fade_settings(clips, options)
     timings = []
-    for clip in clips:
+    for n, clip in enumerate(clips):
         start, tail = (options.get("trims") or {}).get(str(clip), [0, 0])
         start, tail = _seconds(start, "Trim start"), _seconds(tail, "Trim end")
         duration = _duration(clip) - start - tail
-        if duration <= 0 or (transition and duration <= 2 * transition):
+        if str(clip) in (options.get('sourceDurations') or {}):
+            exact=float(options['sourceDurations'][str(clip)])
+            if duration+.001 < exact:
+                raise ValueError(f'{clip.parent.name}: rendered clip is shorter than its original source range')
+            duration=exact
+        # A clip is crossfaded at both ends, so it has to outlast both overlaps.
+        overlap = fades[n][2] + (fades[n + 1][2] if n + 1 < len(clips) else 0.0)
+        if duration <= 0 or (overlap and duration <= overlap):
             raise ValueError(f"{clip.parent.name}: trims leave too little video for this transition")
         timings.append((start, duration))
-    total = sum(d for _, d in timings)
-    if transition and len(clips) > 1:
-        total -= transition * (len(clips) - 1)
+    total = sum(d for _, d in timings) - sum(f[2] for f in fades)
     return timings, total
 
 
-def clip_offsets(timings: list[tuple[float, float]], transition: float) -> list[float]:
-    """Where each clip starts in the cut; a crossfade overlaps neighbours."""
+def clip_offsets(timings: list[tuple[float, float]], overlaps: list[float]) -> list[float]:
+    """Where each clip starts in the cut. *overlaps* is how long each clip is
+    crossfaded into the one before it (the first is ignored)."""
     offsets, at = [], 0.0
-    overlap = transition if len(timings) > 1 else 0.0
-    for _, duration in timings:
+    for n, (_, duration) in enumerate(timings):
+        if n:
+            at -= overlaps[n]
         offsets.append(at)
-        at += duration - overlap
+        at += duration
     return offsets
+
+
+def edge_fades(duration: float, fade_in: float, fade_out: float) -> tuple[float, float]:
+    """Both fades on one clip share its length: each is held to half of it
+    when both are set, so they never overlap; a lone one may take all of it."""
+    if fade_in and fade_out:
+        return min(fade_in, duration / 2), min(fade_out, duration / 2)
+    return min(fade_in, duration), min(fade_out, duration)
+
+
+def fade_gain_expression(offsets: list[float], timings: list[tuple[float, float]],
+                         edges: list[tuple[float, float]]) -> str:
+    """Gain over the whole cut that follows each shot's fades, for the
+    soundtrack: it dips and returns with the picture. "1" when nothing fades."""
+    terms = []
+    for at, (_, duration), (fade_in, fade_out) in zip(offsets, timings, edges):
+        if fade_in:
+            terms.append(f"if(between(t,{at:.4f},{at + fade_in:.4f}),(t-{at:.4f})/{fade_in:.4f},1)")
+        if fade_out:
+            end = at + duration
+            terms.append(f"if(between(t,{end - fade_out:.4f},{end:.4f}),({end:.4f}-t)/{fade_out:.4f},1)")
+    return "*".join(terms) if terms else "1"
 
 
 def speech_intervals(speech: Path, start: float, duration: float) -> list[tuple[float, float]]:
@@ -421,6 +510,9 @@ def assemble(
     options = options or {}
     res = AssemblyResult(settings_fingerprint=options.get("fingerprint", assembly_fingerprint({})))
     res.missing = [label for label, clip in parts if clip is None]
+    if options.get('lockSourceTiming') and res.missing:
+        res.error='Source timing is locked: render all scenes before assembling so the continuous soundtrack cannot shift over missing footage'
+        return res
     clips = [(label, clip) for label, clip in parts if clip is not None]
 
     if not clips:
@@ -437,18 +529,10 @@ def assemble(
         return res
 
     try:
-        transition = _seconds(options.get("transitionSeconds"), "Transition")
-        fade = _seconds(options.get("audioFadeSeconds"), "Audio fade")
         gain = _seconds(options.get("backgroundVolume", 0.15), "Background volume")
-        # fadeBlackSeconds is the older single setting for both ends; boards
-        # saved before the ends were split still carry only that.
-        both = options.get("fadeBlackSeconds")
-        fade_up = _seconds(options.get("fadeInBlackSeconds", both), "Fade from black")
-        fade_down = _seconds(options.get("fadeOutBlackSeconds", both), "Fade to black")
-        if transition > 2 or fade > 2 or gain > 2:
-            raise ValueError("Transition, fade and background volume must be between 0 and 2")
-        if fade_up > 3 or fade_down > 3:
-            raise ValueError("Fade from/to black must be between 0 and 3 seconds")
+        if gain > 2:
+            raise ValueError("Background volume must be between 0 and 2")
+        fades = clip_fade_settings([clip for _, clip in clips], options)
         timings, _ = cut_timings([clip for _, clip in clips], options)
     except (ValueError, TypeError) as exc:
         res.error = str(exc)
@@ -456,61 +540,81 @@ def assemble(
 
     argv = [ffmpeg, "-hide_banner", "-v", "error", "-y", "-filter_complex_threads", "1"]
     for _, clip in clips:
-        argv += ["-i", str(clip)]
+        # Hundreds of short imported scenes otherwise each allocate a full
+        # decoder thread pool before concat consumes the first one.
+        argv += ["-threads", "1", "-i", str(clip)]
     background = options.get("backgroundPath")
+    exact_audio=bool(background and options.get('sourceAudioExact'))
+    if exact_audio and (len(options.get('muted') or []) != len(clips) or options.get('duck') or gain != 1 or any(any(f) for f in fades)):
+        res.error='Original soundtrack mode requires all scene audio muted, full soundtrack volume, no ducking and no fades'
+        return res
     if background:
-        argv += ["-stream_loop", "-1", "-i", background]
-    # A boundary between two clips is either crossfaded (acrossfade, below) or
-    # a hard cut. Only a hard-cut edge should get its own afade: a boundary
-    # already smoothed by acrossfade would otherwise ramp down twice (once
-    # here, once in the crossfade itself), producing an audible dip in the
-    # middle of what is meant to be a seamless blend.
-    crossfading = bool(transition and len(clips) > 1)
+        argv += (["-i", background] if exact_audio else ["-stream_loop", "-1", "-i", background])
+    # Each shot sets its own crossfade from the one before it (0 = a hard cut)
+    # and its own fades from and to black. A fade is part of the clip itself, so
+    # it happens before the clips are joined; a crossfade then blends two clips
+    # that may each be fading at that edge.
+    crossfades = [f[2] for f in fades]
+    crossfading = any(crossfades)
+    edges = [edge_fades(d, f[0], f[1]) for (_, d), f in zip(timings, fades)]
     muted = set(options.get("muted") or [])
     filters = []
     for i, ((_, clip), (start, duration)) in enumerate(zip(clips, timings)):
+        fade_in, fade_out = edges[i]
+        video_fades = ""
+        if fade_in:
+            video_fades += f",fade=t=in:st=0:d={fade_in}:color=black"
+        if fade_out:
+            video_fades += f",fade=t=out:st={duration - fade_out}:d={fade_out}:color=black"
         filters.append(
             f"[{i}:v]trim=start={start}:duration={duration},setpts=PTS-STARTPTS,"
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-            f"fps={fps},format=yuv420p,settb=AVTB[v{i}]"
+            f"fps={fps},format=yuv420p{video_fades},settb=AVTB[v{i}]"
         )
         if str(clip) not in muted and _has_audio(clip):
             audio = f"[{i}:a]atrim=start={start}:duration={duration},asetpts=PTS-STARTPTS"
         else:
             audio = f"anullsrc=r={SAMPLE_RATE}:cl=stereo,atrim=duration={duration}"
         audio += f",aresample={SAMPLE_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo"
-        if options.get("normalizeAudio"):
-            audio += ",loudnorm=I=-16:TP=-1.5:LRA=11"
         audio += f",apad,atrim=duration={duration},asetpts=PTS-STARTPTS"
-        fade_in = fade if (i == 0 or not crossfading) else 0
-        fade_out = fade if (i == len(clips) - 1 or not crossfading) else 0
         if fade_in:
-            fade_in = min(fade_in, duration / 2)
             audio += f",afade=t=in:d={fade_in}"
         if fade_out:
-            fade_out = min(fade_out, duration / 2)
-            audio += f",afade=t=out:st={duration-fade_out}:d={fade_out}"
+            audio += f",afade=t=out:st={duration - fade_out}:d={fade_out}"
         filters.append(audio + f"[a{i}]")
     total = sum(d for _, d in timings)
-    if transition and len(clips) > 1:
+    if crossfading:
         accumulated = timings[0][1]
         video, audio = "v0", "a0"
         for i in range(1, len(clips)):
-            filters.append(f"[{video}][v{i}]xfade=transition=fade:duration={transition}:offset={accumulated-transition}[vx{i}]")
-            filters.append(f"[{audio}][a{i}]acrossfade=d={transition}:c1=tri:c2=tri[ax{i}]")
-            accumulated += timings[i][1] - transition
+            cross = crossfades[i]
+            if cross:
+                filters.append(f"[{video}][v{i}]xfade=transition=fade:duration={cross}:offset={accumulated-cross}[vx{i}]")
+                filters.append(f"[{audio}][a{i}]acrossfade=d={cross}:c1=tri:c2=tri[ax{i}]")
+                accumulated += timings[i][1] - cross
+            else:
+                # a hard cut between two crossfaded neighbours
+                filters.append(f"[{video}][v{i}]concat=n=2:v=1:a=0,fps={fps},format=yuv420p,settb=AVTB[vx{i}]")
+                filters.append(f"[{audio}][a{i}]concat=n=2:v=0:a=1[ax{i}]")
+                accumulated += timings[i][1]
             video, audio = f"vx{i}", f"ax{i}"
         filters += [f"[{video}]null[v]", f"[{audio}]anull[baseaudio]"]
         total = accumulated
     else:
         pairs = "".join(f"[v{i}][a{i}]" for i in range(len(clips)))
         filters.append(pairs + f"concat=n={len(clips)}:v=1:a=1[v][baseaudio]")
-    if background:
+    if exact_audio:
+        if _duration(Path(background))+1/SAMPLE_RATE < total:
+            res.error='The original soundtrack is shorter than the complete source timeline'
+            return res
+        filters.append('[baseaudio]anullsink')
+        filters.append(f'[{len(clips)}:a]aresample={SAMPLE_RATE},asetpts=PTS-STARTPTS,atrim=duration={total}[a]')
+    elif background:
         duck = ""
+        offsets = clip_offsets(timings, crossfades)
         if options.get("duck"):
             spec = options["duck"]
-            offsets = clip_offsets(timings, transition if crossfading else 0.0)
             spans = []
             for (_, clip), (start, duration), at in zip(clips, timings, offsets):
                 key = (spec.get("keys") or {}).get(str(clip))
@@ -526,35 +630,17 @@ def assemble(
                 duck = f",volume='{expression}':eval=frame"
                 res.log.append(f"[INFO] soundtrack ducked {spec.get('db')} dB under "
                                f"{len(spans)} dialogue span(s)")
+        # The soundtrack follows each shot's fades, so it dips with the picture.
+        follow = fade_gain_expression(offsets, timings, edges)
+        if follow != "1":
+            duck += f",volume='{follow}':eval=frame"
         filters.append(f"[{len(clips)}:a]aresample={SAMPLE_RATE},asetpts=PTS-STARTPTS,"
                        f"atrim=duration={total},volume={gain}{duck},afade=t=in:d=0.1,"
                        f"afade=t=out:st={max(0, total-0.1)}:d=0.1[bed]")
         filters.append("[baseaudio][bed]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:latency=1[a]")
     else:
         filters.append("[baseaudio]anull[a]")
-    # Fade from black at the start and to black at the end, each set on its
-    # own, over the cut itself: the sound follows the picture and the cut
-    # keeps its length. (Holding a frozen first and last frame for the fade
-    # instead read as a stall, not a fade.)
     video_out, audio_out = "[v]", "[a]"
-    if fade_up or fade_down:
-        if fade_up and fade_down:
-            fade_up, fade_down = min(fade_up, total / 2), min(fade_down, total / 2)
-        else:
-            fade_up, fade_down = min(fade_up, total), min(fade_down, total)
-        end = max(0.0, total - fade_down)
-        video, audio = [], []
-        if fade_up:
-            video.append(f"fade=t=in:st=0:d={fade_up}:color=black")
-            audio.append(f"afade=t=in:st=0:d={fade_up}")
-            res.log.append(f"[INFO] faded up from black over the first {fade_up:.2f}s")
-        if fade_down:
-            video.append(f"fade=t=out:st={end}:d={fade_down}:color=black")
-            audio.append(f"afade=t=out:st={end}:d={fade_down}")
-            res.log.append(f"[INFO] faded down to black over the last {fade_down:.2f}s")
-        filters.append("[v]" + ",".join(video) + "[vblack]")
-        filters.append("[a]" + ",".join(audio) + "[ablack]")
-        video_out, audio_out = "[vblack]", "[ablack]"
     out.parent.mkdir(parents=True, exist_ok=True)
     temporary = out.with_name(out.stem + ".assembling.mp4")
     argv += ["-filter_complex", ";".join(filters), "-map", video_out, "-map", audio_out,

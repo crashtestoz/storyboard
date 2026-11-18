@@ -58,6 +58,8 @@ from typing import Any, Callable, Iterable
 
 from ..dubbing import speaker_for
 from ..soundtrack.board import no_music_in_shots
+from ..video_recreation import effective_shot
+from ..cast_appearance import PARTS, HEAD_PARTS, selected_parts, describe, selection_instruction
 from .base import (
     Backend,
     Check,
@@ -491,8 +493,11 @@ class VpipeBackend(Backend):
     # ------------------------------------------------------------------ #
 
     def prepare(self, shot: dict, project: dict, paths: ShotPaths) -> JobSpec:
+        shot = effective_shot(shot, project)
         paths.ensure()
         model, automatic_reason = _effective_video_model(shot, project)
+        if shot.get("referenceVideos") and model != "ref2va":
+            raise ValueError("Reference videos require the MiniMax H3 video engine. Change Settings → Video or remove the reference videos.")
         cap = self.capability(model)
         if cap is None:
             raise ValueError(f"unknown model: {model}")
@@ -1722,6 +1727,7 @@ def _resolved_prompt(
     Sound parts are dropped for a model with no audio (a still), where they
     would only compete with the visual description.
     """
+    shot = effective_shot(shot, project)
     parts = []
     if model in ("fl2va", "ltx-2.5"):
         # FL2VA's and LTX-2.5's image inputs are true first/last-frame
@@ -1755,17 +1761,39 @@ def _resolved_prompt(
             "Use character portraits for identity and material details only; "
             "do not copy their pose, camera angle, or background."
         )
+    if model == "ref2va" and shot.get("referenceVideos"):
+        parts.append(
+            "Use the reference video for the scene's environment, composition, lighting, camera "
+            "and performer placement. Cast portraits supply character identity only; the reference "
+            "video and explicit shot instructions determine the setting, framing, costumes and actions."
+        )
     parts.append((project.get("sceneDescription") or "").strip())
     render_style = (project.get("renderStyle") or "").strip()
     if render_style:
         parts.append(f"Render style: {render_style}")
     parts.append("Shared scene and Cast details are defaults. Explicit shot instructions take priority for actions, setting, and appearance changes.")
 
-    # Characters appearing in this shot, named so the shot prompt can refer to
-    # them ("Kira ducks behind the crate"). Only the ones this shot casts —
-    # describing the whole cast every time would dilute the conditioning.
+    # A head-only remake must not also condition on Cast wardrobe/body/pose
+    # prose. Portraits remain identity references, not composition keyframes.
+    reference_appearance = model == "ref2va" and bool(shot.get("referenceVideos"))
+    appearance_parts = selected_parts(shot)
+    head_only = reference_appearance and appearance_parts == list(HEAD_PARTS)
+    partial_appearance = reference_appearance and appearance_parts != list(PARTS)
     for ch in _shot_characters(shot, project):
         name = (ch.get("name") or "").strip()
+        if partial_appearance and not appearance_parts:
+            continue
+        if partial_appearance and not head_only and ch.get("image"):
+            parts.append(f"{name}: take {describe(appearance_parts)} from the Cast portrait; all other appearance attributes come from the corresponding reference performer. Preserve the reference's person count, placement and performance.")
+            continue
+        if head_only and ch.get("image"):
+            parts.append(
+                f"{name}: preserve face, facial features, hair and head shape from the Cast portrait. "
+                "Use the corresponding reference-video performer for body, clothing and performance. "
+                "Replace that lead performer's identity only when visible; retain the reference's "
+                "person count, framing and background performers."
+            )
+            continue
         desc = (ch.get("description") or "").strip()
         character = _character_description(name, desc)
         if character:
@@ -1779,6 +1807,10 @@ def _resolved_prompt(
                 "pose and background in the portrait or Cast description. "
                 "Follow the scene prompt for actions, expressions, posture, "
                 "camera, environment, and any explicit appearance changes."
+                + (" When the shot asks to recreate a reference performer, take clothing, "
+                   "accessories, posture, gaze and movement from that performer as directed "
+                   "in the shot prompt; the Cast portrait continues to supply the replacement "
+                   "character’s identity." if shot.get("referenceVideos") else "")
             )
 
     bindings = _reference_bindings(shot, project, model)
@@ -1814,6 +1846,8 @@ def _resolved_prompt(
     parts = [re.sub(r"@([A-Za-z0-9_-]+)", replace_tag, part) for part in parts]
     shot_prompt = re.sub(r"@([A-Za-z0-9_-]+)", replace_tag, shot_prompt)
     parts.append(shot_prompt)
+    if reference_appearance and isinstance(shot.get("castIdentityParts"), list):
+        parts.append(selection_instruction(shot))
     line = (shot.get("dialogue") or "").strip()
     clones_voice = bool(line) and _clones_voice(shot, project, model)
     speaks_aloud = bool(line) and (clones_voice or _speaks_line_aloud(shot, project, model))
@@ -1858,7 +1892,19 @@ def _resolved_prompt(
             parts.append(_only_this_line(shot, project, clones_voice))
             parts.append(_voice_direction(shot, project, clones_voice))
         elif not line:
-            parts.append(_no_dialogue(shot, project))
+            if model == "ref2va" and shot.get("followReferenceSinging") and shot.get("referenceVideos"):
+                parts.append(
+                    "Reference performance priority: follow the reference video's sung vocals and visible "
+                    "mouth movements. Align the cast's lip shapes, syllable onsets, sustained vowels, "
+                    "phrase endings and pauses with the lyrics and vocal timing in the attached reference "
+                    "clip. Match each visible singer to the corresponding replacement character. "
+                    "Treat each performer independently: visible mouth movement in the reference takes priority over soundtrack vocals. "
+                    "A listening performer keeps their own reference mouth expressions even while another performer or the soundtrack sings. "
+                    "During instrumental passages, follow the reference performance without inventing "
+                    "singing. No additional spoken dialogue, extra lyrics, ad-libbing or unrelated voices."
+                )
+            else:
+                parts.append(_no_dialogue(shot, project))
     return " ".join(_sentence(p) for p in parts if p)
 
 
@@ -1900,6 +1946,15 @@ def _no_dialogue(shot: dict, project: dict) -> str:
     back with murmuring. The guards in ``_only_this_line`` only run when there
     is a line; this is the same instruction for the shot with none.
     """
+    shot = effective_shot(shot, project)
+    if shot.get("referenceVideos"):
+        return (
+            "No on-screen dialogue or singing: each performer keeps their mouth closed or "
+            "uses only the reference's natural non-singing expressions during their own appearance. "
+            "Preserve the reference's person count, visibility and cuts between individual performers. "
+            "Music and any recorded vocals are background soundtrack only; visible performers do "
+            "not mouth the lyrics or produce additional speech or singing."
+        )
     text = (
         "There is no dialogue in this clip: nobody speaks, with no spoken "
         "words, no voices, no murmuring and no vocal sounds of any kind, only "
@@ -2033,6 +2088,7 @@ def _ref2va_references(
     """
     images: list[str] = []
     sounds: list[str] = []
+    videos: list[str] = []
 
     def add_image(ref: Any) -> None:
         src = _ref_source(ref, paths)
@@ -2051,7 +2107,12 @@ def _ref2va_references(
     # -- manual or chained from a previous shot -- always reaches here as an
     # ordered reference rather than a hard keyframe anchor.
     for entry in _reference_bindings(shot, project, "ref2va"):
-        add_image(entry["ref"])
+        if entry["token"].startswith("<Video"):
+            src = _ref_source(entry["ref"], paths)
+            if src and src not in videos:
+                videos.append(src)
+        else:
+            add_image(entry["ref"])
 
     # Only the character who actually speaks this shot's line — every other
     # cast member's voice clip would just be a second, unlabelled candidate
@@ -2065,10 +2126,13 @@ def _ref2va_references(
     # "audio can never be the only kind": a voice clip with no picture
     # alongside it is not a request Ref2VA accepts, so drop the sound rather
     # than have the encoder refuse the whole thing.
-    if sounds and not images:
+    if sounds and not (images or videos):
         sounds = []
 
-    return (images + sounds)[:12]
+    refs = images + sounds + videos
+    if len(refs) > 12:
+        raise ValueError("Ref2VA accepts at most 12 references in total; remove unused references")
+    return refs
 
 
 def _reference_bindings(shot: dict, project: dict, model: str) -> list[dict]:
@@ -2082,6 +2146,7 @@ def _reference_bindings(shot: dict, project: dict, model: str) -> list[dict]:
     not members of a prompt-addressable reference list, so a non-Ref2VA
     model must keep getting an empty manifest here, exactly as before.
     """
+    shot = effective_shot(shot, project)
     candidates = []
     if model == "ref2va":
         start = shot.get("startRef")
@@ -2099,12 +2164,24 @@ def _reference_bindings(shot: dict, project: dict, model: str) -> list[dict]:
         candidates.extend((r, (r.get("tag") or "").strip().lstrip("@") if isinstance(r, dict) and r.get("tag") else "Shot",
                            "environment and composition")
                           for r in (shot.get("referenceImages") or []))
-        candidates.extend((c["image"], c.get("name") or "Character", "character identity")
-                          for c in _shot_characters(shot, project) if c.get("image"))
+        appearance_parts = selected_parts(shot)
+        cast_role = describe(appearance_parts) + " identity" if appearance_parts != list(PARTS) or isinstance(shot.get("castIdentityParts"), list) else "character identity"
+        candidates.extend((c["image"], c.get("name") or "Character", cast_role)
+                          for c in _shot_characters(shot, project)
+                          if c.get("image") and (not shot.get("referenceVideos") or appearance_parts))
         # Project style refs are a library, not an automatic input: a shot
         # only sends one if it's been added to that shot's own reference
         # images, same as any other picked image.
+    if model == "ref2va":
+        video_role = "environment, composition, motion and camera"
+        if shot.get("followReferenceSinging"):
+            video_role += ", and singing performance"
+        candidates.extend((r, "Video", video_role + "; follow the shot prompt for character replacements and other changes")
+                          for r in (shot.get("referenceVideos") or []))
     result, seen, tags = [], {}, set()
+    counts = {"Picture": 0, "Video": 0}
+    video_keys = {r.get("path") if isinstance(r, dict) else r
+                  for r in (shot.get("referenceVideos") or [])}
     for ref, name, role in candidates:
         data = ref if isinstance(ref, dict) else {"path": ref}
         key = data.get("path") or data.get("resolved") or ("chain:" + data.get("from", "") if data.get("kind") == "chain" else "")
@@ -2131,9 +2208,12 @@ def _reference_bindings(shot: dict, project: dict, model: str) -> list[dict]:
                     existing["tag"] = tag
                     tags.add(tag)
             continue
-        if len(result) >= 9:
-            raise ValueError("Ref2VA accepts at most 9 unique images; remove unused references")
-        token = f"<Picture {len(result) + 1}>"
+        kind = "Video" if key in video_keys else "Picture"
+        limit = 3 if kind == "Video" else 9
+        if counts[kind] >= limit:
+            raise ValueError(f"Ref2VA accepts at most {limit} unique {kind.lower()} references; remove unused references")
+        counts[kind] += 1
+        token = f"<{kind} {counts[kind]}>"
         seen[key] = token
         if tag:
             tags.add(tag)

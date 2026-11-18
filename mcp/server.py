@@ -419,7 +419,7 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "slug": {"type": "string"},
-                "shot": {"type": "object", "description": "Optional partial shot fields (prompt, dialogue, startRef, endRef, referenceImages, etc.). Video shots always render with Ref2VA; model is ignored."},
+                "shot": {"type": "object", "description": "Optional partial shot fields (prompt, dialogue, startRef, endRef, referenceImages, referenceVideos, etc.). referenceVideos is a list of uploaded video reference objects with path, url and label; describe changes in prompt. Video shots always render with Ref2VA; model is ignored."},
             },
             "required": ["slug"],
         },

@@ -62,10 +62,6 @@ const state = {
   chats: {},
   chatBusy: false,
   bladeOpen: false,
-  // Whether the AD reads its own replies aloud. A device preference, not
-  // board content — kept in localStorage rather than defaults, the same
-  // reasoning as CHAT_STORAGE_PREFIX above.
-  speechEnabled: false,
 };
 
 /* Mirrors RERUNNABLE in server/orchestrator.py: the statuses a whole-board
@@ -705,7 +701,6 @@ function projectBatchOutcome(status) {
 // in-progress conversation away.
 const CHAT_STORAGE_PREFIX = "storyboardToVideo.chat.";
 const CHAT_HISTORY_LIMIT = 60;
-const AD_SPEECH_STORAGE_KEY = "storyboardToVideo.adSpeech.enabled";
 const AD_THINKING_STORAGE_KEY = "storyboardToVideo.adThinking";
 
 function chatStorageKey(slug) {
@@ -778,24 +773,6 @@ function paintBladeContext() {
   $("#bladeModel").textContent = svc
     ? `${svc.label}${svc.model ? ` · ${svc.model}` : ""}`
     : "No prompt rewriting model configured";
-  paintBladeSpeechControls();
-}
-
-/* The voice list is cast members with a recorded voice clip — the same
-   reference a cloning engine would use for their own dialogue. Picking one
-   here just tells speak_ad_reply (server/speech.py) to reuse it for the AD's
-   replies too, rather than the engine's own default voice. */
-function paintBladeSpeechControls() {
-  const select = $("#bladeSpeechVoice");
-  if (!select || !state.board) return;
-  const wanted = state.board.defaults.adSpeakerId || "";
-  const voiced = (state.board.characters || []).filter((c) => (c.voice || {}).path);
-  select.innerHTML = "";
-  select.appendChild(new Option("Engine default voice", ""));
-  voiced.forEach((c) => select.appendChild(new Option(c.name || "Unnamed cast member", c.id)));
-  // The saved choice may name a character since removed or since stripped of
-  // its voice — fall back to the default rather than silently pick another.
-  select.value = voiced.some((c) => c.id === wanted) ? wanted : "";
 }
 
 /* The fields an action would overwrite, as {label, before, after} pairs, so
@@ -804,6 +781,10 @@ function paintBladeSpeechControls() {
    not the text itself. Returns null for actions with nothing to preview
    (an operation like start_render has no text, only a target). */
 function proposalDetailFields(action) {
+  if (action.tool === "import_video_scenes") {
+    return [{label:"Reference video", before:undefined, after:action.referencePath},
+      ...(action.templateShotId ? [{label:"Template scene", before:undefined, after:shotById(action.templateShotId)?.title || action.templateShotId}] : [])];
+  }
   if (action.tool === "update_shot") {
     const s = shotById(action.shotId);
     return Object.entries(action.fields || {}).map(([k, v]) => ({
@@ -839,6 +820,7 @@ function proposalDetailFields(action) {
 }
 
 function proposalSummary(action) {
+  if (action.tool === "import_video_scenes") return "Open video scene import for review";
   if (action.tool === "set_board_fields") return "Update project scene, render style or sound";
   if (action.tool === "add_character") return `Add cast member “${action.character.name}”`;
   if (action.tool === "update_character") {
@@ -1014,7 +996,7 @@ function assistantShot(fields, defaults) {
     characterIds: [], dialogue: "", dialogueSource: "recording", dialogueStyle: "",
     dialogueVoice: "", speakerId: "", dialogueAudioUrl: null, dubUrl: null,
     dubMode: "mix", startRef: null, endRef: null,
-    referenceImages: [], model: STORYBOARD_MODEL,
+    referenceImages: [], referenceVideos: [], model: STORYBOARD_MODEL,
     resolution: d.resolution || "960x544", frames: d.frames || 124,
     steps: d.steps || 8, seed: 0, status: "draft", reason: "", progress: 0,
     runtimeSeconds: null, outputs: [], validation: null, thumb: null, logUrl: null,
@@ -1054,7 +1036,7 @@ function applyBoardEditActions(actions) {
 // board-field edit. Kept as one set so applyAssistantActions can split a
 // proposal into "apply these fields" and "then run these" without the two
 // kinds of action needing to know about each other.
-const OPERATION_TOOLS = new Set(["start_render", "refine_shot", "dub_shot", "stop_render", "assemble"]);
+const OPERATION_TOOLS = new Set(["start_render", "refine_shot", "dub_shot", "stop_render", "assemble", "import_video_scenes"]);
 
 /* Runs one operation action and returns a human sentence describing what
    happened, for the toast(s) shown after a proposal is applied. Shares the
@@ -1062,6 +1044,11 @@ const OPERATION_TOOLS = new Set(["start_render", "refine_shot", "dub_shot", "sto
    the UI's own buttons use — Storyboard AD triggering a render looks, to the
    server, identical to a click. */
 async function runAssistantOperation(action) {
+  if (action.tool === "import_video_scenes") {
+    if (action.templateShotId) state.selectedId = action.templateShotId;
+    await importScenesFromVideo({path:action.referencePath, url:`/media/${action.referencePath}`, label:action.referencePath.split("/").pop()});
+    return "Opened video import — preview the split and choose Create scenes when ready.";
+  }
   if (action.tool === "start_render") {
     await runStartRender(action.shotIds);
     return action.shotIds && action.shotIds.length
@@ -1265,21 +1252,6 @@ function paintChatProgress() {
   if (node) node.textContent = chatProgressText();
 }
 
-/* Fire-and-forget: a reply that fails to speak is not worth blocking the
-   chat over, so failures are a quiet toast rather than a broken turn. */
-async function speakAssistantReply(text) {
-  const audio = $("#bladeSpeechAudio");
-  if (!audio || !state.slug || !(text || "").trim()) return;
-  try {
-    const result = await API.speak(state.slug, text);
-    audio.src = result.audioUrl;
-    await audio.play();
-    if (result.note) toast(result.note);
-  } catch (err) {
-    toast(`Storyboard AD could not speak that reply: ${err.message}`, "error");
-  }
-}
-
 async function sendAssistantMessage() {
   if (state.chatBusy || !state.board) return;
   const input = $("#bladeInput");
@@ -1318,7 +1290,6 @@ async function sendAssistantMessage() {
       (progress) => { live.progress = progress; paintChatProgress(); }, abort.signal,
       $("#bladeThinking").value);
     Object.assign(pending, {content: result.message, actions: result.actions || [], pending: false});
-    if (state.speechEnabled) speakAssistantReply(result.message);
   } catch (err) {
     if (abort.signal.aborted) {
       // (not found if the chat was cleared while this was running)
@@ -1413,22 +1384,6 @@ function wireAssistantBlade() {
     try { localStorage.setItem(AD_THINKING_STORAGE_KEY, thinking.value); }
     catch { /* optional storage */ }
   });
-  const speechToggle = $("#bladeSpeechToggle");
-  try { state.speechEnabled = localStorage.getItem(AD_SPEECH_STORAGE_KEY) === "1"; }
-  catch { /* private browsing, storage disabled */ }
-  speechToggle.checked = state.speechEnabled;
-  speechToggle.addEventListener("change", (e) => {
-    state.speechEnabled = e.target.checked;
-    try { localStorage.setItem(AD_SPEECH_STORAGE_KEY, state.speechEnabled ? "1" : "0"); }
-    catch { /* optional storage */ }
-    if (!state.speechEnabled) $("#bladeSpeechAudio").pause();
-  });
-  $("#bladeSpeechVoice").addEventListener("change", (e) => {
-    if (!state.board) return;
-    state.board.defaults.adSpeakerId = e.target.value;
-    markDirty();
-  });
-
   positionAssistantBlade();
   renderAssistantChat();
 }
@@ -1867,23 +1822,14 @@ function wireChrome() {
     renderBoardPicker();
   });
 
-  $("#sceneDescription").addEventListener("input", (e) => {
-    state.board.sceneDescription = e.target.value;
+  setupFieldEditor();
+
+  $("#videoRecreation").addEventListener("change", (e) => {
+    state.board.videoRecreation = e.target.checked;
     markDirty();
-    updateResolvedPreview();
+    render();
   });
 
-  $("#renderStyle").addEventListener("input", (e) => {
-    state.board.renderStyle = e.target.value;
-    markDirty();
-    updateResolvedPreview();
-  });
-
-  $("#soundscape").addEventListener("input", (e) => {
-    state.board.soundscape = e.target.value;
-    markDirty();
-    updateResolvedPreview();
-  });
   $("#soundscapeInShots").addEventListener("change", (e) => {
     state.board.soundscapeInShots = e.target.checked;
     markDirty();
@@ -4119,16 +4065,22 @@ function paintMeta() {
 
 /* --- rail ---------------------------------------------------------------- */
 
+function videoRecreationEnabled(board = state.board) {
+  if (typeof board?.videoRecreation === "boolean") return board.videoRecreation;
+  return !!board?.shots?.some(shot => shot.referenceVideos?.length || shot.sourceVideo);
+}
+
 function renderRail() {
+  $("#videoRecreation").checked = videoRecreationEnabled();
+  $("#styleRefsHint").textContent = videoRecreationEnabled()
+    ? "images and videos; use Add viewpoint in a scene to attach one"
+    : "images; use Add viewpoint in a scene to attach one";
   const sd = $("#sceneDescription");
   if (document.activeElement !== sd) sd.value = state.board.sceneDescription || "";
   const renderStyle = $("#renderStyle");
   if (document.activeElement !== renderStyle) renderStyle.value = state.board.renderStyle || "";
   const snd = $("#soundscape");
   if (document.activeElement !== snd) snd.value = state.board.soundscape || "";
-  ensureSceneWand();
-  ensureRenderStyleWand();
-  ensureSoundscapeWand();
   const sndMode = $("#soundscapeInShots");
   sndMode.checked = state.board.soundscapeInShots !== false;
   sndMode.title = sndMode.checked
@@ -4138,12 +4090,22 @@ function renderRail() {
   const wrap = $("#styleRefs");
   wrap.innerHTML = "";
   (state.board.styleRefs || []).forEach((r, i) => {
+    if (isVideoReference(r) && !videoRecreationEnabled()) return;
     const d = el("div", "style-ref");
     d.title = r.label || r.path;
-    const img = el("img");
-    img.src = r.url || r.src;
-    img.alt = r.label || "";
-    img.addEventListener("click", () => openLightbox(img.src, img.alt));
+    const video = isVideoReference(r);
+    const img = el(video ? "video" : "img");
+    img.src = r.url || r.src || `/media/${r.path}`;
+    if (video) {
+      img.controls = true;
+      img.poster = videoThumbnailUrl(r);
+      img.muted = true;
+      img.preload = "metadata";
+      img.setAttribute("aria-label", r.label || "Video reference");
+    } else {
+      img.alt = r.label || "";
+      img.addEventListener("click", () => openLightbox(img.src, img.alt));
+    }
     d.appendChild(img);
     const x = el("button", "clear-ref", "✕");
     x.addEventListener("click", () => {
@@ -4159,18 +4121,11 @@ function renderRail() {
   // innerHTML, so a button living inside it would be destroyed on the first
   // render and appendChild(null) would throw on the second.
   const add = el("button", "style-ref-add", "+");
-  add.title = "Add a reference image (pick an existing one or upload)";
-  add.addEventListener("click", async () => {
-    const chosen = await chooseImage("Reference images", {multi: true, generate: true});
-    if (!chosen || !chosen.length) return;
-    state.board.styleRefs.push(...chosen);
-    markDirty();
-    await saveNow();
-    render();
-  });
+  add.title = "Add a reference image or video (pick an existing one or upload)";
+  add.addEventListener("click", addStyleReferences);
   wrap.appendChild(add);
 
-  // Drag images straight in from Finder.
+  // Drag images or videos straight in from Finder.
   wrap.ondragover = (e) => {
     e.preventDefault();
     wrap.classList.add("dropping");
@@ -4180,7 +4135,7 @@ function renderRail() {
     e.preventDefault();
     wrap.classList.remove("dropping");
     for (const f of [...(e.dataTransfer.files || [])]) {
-      if (!f.type.startsWith("image/")) continue;
+      if (!f.type.startsWith("image/") && !isVideoReference(f)) continue;
       try {
         state.board.styleRefs.push(await API.uploadRef(state.slug, f));
       } catch (err) {
@@ -4542,90 +4497,109 @@ function renderRail() {
 
 }
 
-/* Built once and left alone: renderRail() runs on every poll tick while a
-   render is in flight, and rebuilding a live wand button on every tick would
-   reset its "rewriting…" state mid-request and blow away an open proposal
-   the user is still reading. */
-function ensureSceneWand() {
-  const wandSlot = $("#sceneWandSlot");
-  if (!wandSlot || wandSlot.childElementCount) return;
-  wandSlot.appendChild(
-    wandButton({
-      title: (svc) =>
-        `Restyle the scene description using ${svc.label} (${svc.model}). ` +
-        `Takes up to a minute on a local model, and shows you the result ` +
-        `before changing anything.`,
-      slot: () => $("#sceneProposalSlot"),
-      rewrite: () =>
-        API.rewrite(state.slug, {
-          field: "sceneDescription",
-          text: $("#sceneDescription").value,
-        }),
-      onUse: (text) => {
-        $("#sceneDescription").value = text;
-        state.board.sceneDescription = text;
-        markDirty();
-        updateResolvedPreview();
-        toast(
-          "Scene description replaced. Undo by editing it back — the old text is above."
-        );
-      },
-    })
-  );
+/* --- rail text fields: click to edit in a larger window ------------------
+
+   Scene description, Render style and Background sound effects are long
+   paragraphs, and the rail is too narrow to write them in. The rail boxes are
+   read-only previews; clicking one opens #fieldEditor with a tall editing
+   area and the Rewrite button. Edits write straight to the board as you type
+   (same as the old rail boxes did), so closing the window never loses text. */
+const FIELD_EDITORS = {
+  sceneDescription: {
+    title: "Scene description", sub: "reused every shot", input: "#sceneDescription",
+    wand: (svc) =>
+      `Restyle the scene description using ${svc.label} (${svc.model}). ` +
+      `Takes up to a minute on a local model, and shows you the result ` +
+      `before changing anything.`,
+    replaced: "Scene description replaced. Undo by editing it back — the old text is above.",
+  },
+  renderStyle: {
+    title: "Render style", sub: "reused in every shot", input: "#renderStyle",
+    wand: (svc) =>
+      `Restyle the render style using ${svc.label} (${svc.model}): the look only — ` +
+      `medium, lens, light and colour. Takes up to a minute on a local model, and ` +
+      `shows you the result before changing anything.`,
+    replaced: "Render style replaced. Undo by editing it back — the old text is above.",
+  },
+  soundscape: {
+    title: "Background sound effects", sub: "rendered by H3 into every shot", input: "#soundscape",
+    wand: (svc) =>
+      `Restyle the background sound effects using ${svc.label} (${svc.model}). ` +
+      `Takes up to a minute on a local model, and shows you the result ` +
+      `before changing anything.`,
+    replaced: "Background sound effects replaced. Undo by editing it back — the old text is above.",
+  },
+};
+let fieldEditorKey = null;
+
+/* The one place a field's text is written, whether typed or accepted from a
+   rewrite: board, the rail preview, the open editor, and the resolved prompt. */
+function setBoardField(key, text) {
+  if (!state.board) return;
+  state.board[key] = text;
+  const cfg = FIELD_EDITORS[key];
+  if (cfg) $(cfg.input).value = text;
+  if (fieldEditorKey === key && $("#fieldEditorText").value !== text) $("#fieldEditorText").value = text;
+  markDirty();
+  updateResolvedPreview();
 }
 
-function ensureRenderStyleWand() {
-  const wandSlot = $("#renderStyleWandSlot");
-  if (!wandSlot || wandSlot.childElementCount) return;
-  wandSlot.appendChild(
+function openFieldEditor(key) {
+  const cfg = FIELD_EDITORS[key];
+  if (!cfg || !state.board) return;
+  fieldEditorKey = key;
+  $("#fieldEditorTitle").textContent = cfg.title;
+  $("#fieldEditorSub").textContent = `— ${cfg.sub}`;
+  const ta = $("#fieldEditorText");
+  ta.value = state.board[key] || "";
+  ta.placeholder = $(cfg.input).placeholder;
+  $("#fieldEditorProposalSlot").innerHTML = "";
+  // Built fresh each time the window opens, so it reflects the language model
+  // that is configured right now and starts with no stale "rewriting…" state.
+  $("#fieldEditorWandSlot").replaceChildren(
     wandButton({
-      title: (svc) =>
-        `Restyle the render style using ${svc.label} (${svc.model}): the look only — ` +
-        `medium, lens, light and colour. Takes up to a minute on a local model, and ` +
-        `shows you the result before changing anything.`,
-      slot: () => $("#renderStyleProposalSlot"),
-      rewrite: () =>
-        API.rewrite(state.slug, {
-          field: "renderStyle",
-          text: $("#renderStyle").value,
-        }),
+      title: cfg.wand,
+      slot: () => $("#fieldEditorProposalSlot"),
+      rewrite: () => API.rewrite(state.slug, { field: key, text: $("#fieldEditorText").value }),
       onUse: (text) => {
-        $("#renderStyle").value = text;
-        state.board.renderStyle = text;
-        markDirty();
-        updateResolvedPreview();
-        toast("Render style replaced. Undo by editing it back — the old text is above.");
+        setBoardField(key, text);
+        toast(cfg.replaced);
       },
     })
   );
+  $("#fieldEditor").hidden = false;
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
 }
 
-function ensureSoundscapeWand() {
-  const wandSlot = $("#soundscapeWandSlot");
-  if (!wandSlot || wandSlot.childElementCount) return;
-  wandSlot.appendChild(
-    wandButton({
-      title: (svc) =>
-        `Restyle the background sound effects using ${svc.label} (${svc.model}). ` +
-        `Takes up to a minute on a local model, and shows you the result ` +
-        `before changing anything.`,
-      slot: () => $("#soundscapeProposalSlot"),
-      rewrite: () =>
-        API.rewrite(state.slug, {
-          field: "soundscape",
-          text: $("#soundscape").value,
-        }),
-      onUse: (text) => {
-        $("#soundscape").value = text;
-        state.board.soundscape = text;
-        markDirty();
-        updateResolvedPreview();
-        toast(
-          "Background sound effects replaced. Undo by editing it back — the old text is above."
-        );
-      },
-    })
-  );
+function closeFieldEditor() {
+  fieldEditorKey = null;
+  $("#fieldEditor").hidden = true;
+  $("#fieldEditorProposalSlot").innerHTML = "";
+}
+
+function setupFieldEditor() {
+  for (const key of Object.keys(FIELD_EDITORS)) {
+    const box = $(FIELD_EDITORS[key].input);
+    box.addEventListener("click", () => openFieldEditor(key));
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); openFieldEditor(key); }
+    });
+  }
+  $("#fieldEditorText").addEventListener("input", (e) => {
+    if (fieldEditorKey) setBoardField(fieldEditorKey, e.target.value);
+  });
+  $("#fieldEditorClose").addEventListener("click", closeFieldEditor);
+  // Close on a backdrop click only when the press also started there — a
+  // text selection dragged out of the box would otherwise end on the backdrop
+  // and close the window mid-edit.
+  const modal = $("#fieldEditor");
+  let pressedBackdrop = false;
+  modal.addEventListener("mousedown", (e) => { pressedBackdrop = e.target === modal; });
+  modal.addEventListener("click", (e) => { if (e.target === modal && pressedBackdrop) closeFieldEditor(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !modal.hidden) closeFieldEditor();
+  });
 }
 
 /* --- Settings → Soundtrack ----------------------------------------------- */
@@ -4938,65 +4912,13 @@ function renderCutSettings(host, busy) {
   details.addEventListener("toggle", () => { state.cutSettingsOpen = details.open; });
   const summary = el("summary", "cut-settings-summary");
   summary.append(
-    cardHeading("Continuity, dialogue & cut", "crossfades, fades, audio levels and scene chaining"),
+    cardHeading("Continuity & dialogue", "scene chaining and speech preparation"),
     el("span", "cut-settings-chevron"));
   summary.lastChild.setAttribute("aria-hidden", "true");
   const body = el("div", "cut-settings-body");
   details.append(summary, body);
-  const group = (title) => {
-    const g = el("div", "cut-settings-group");
-    g.appendChild(el("div", "cut-settings-group-title", title));
-    body.appendChild(g);
-    return g;
-  };
-
-  const cut = group("Cut");
-  const fields = el("div", "cut-settings-fields");
-  cut.appendChild(fields);
-  const opts = () => (state.board.assembly ||= {});
-  const number = (label, value, max, change) => {
-    const row = el("label", "cut-settings-field");
-    row.appendChild(el("span", null, label));
-    const input = el("input");
-    input.type = "number"; input.min = "0"; input.max = String(max); input.step = "0.05";
-    input.value = String(value || 0); input.disabled = busy;
-    input.addEventListener("change", () => {
-      const n = Number(input.value);
-      if (!Number.isFinite(n) || n < 0 || n > max) return;
-      change(n); markDirty();
-    });
-    row.appendChild(input); fields.appendChild(row);
-  };
-  number("Crossfade seconds (0 = straight cut)", opts().transitionSeconds, 2, n => { opts().transitionSeconds = n; });
-  number("Audio fade at scene edges (seconds)", opts().audioFadeSeconds, 2, n => { opts().audioFadeSeconds = n; });
-  // fadeBlackSeconds is the older single setting for both ends; the first
-  // change to either end splits it into the two settings.
-  const splitFade = () => {
-    const o = opts();
-    if (!("fadeBlackSeconds" in o)) return;
-    o.fadeInBlackSeconds ??= o.fadeBlackSeconds;
-    o.fadeOutBlackSeconds ??= o.fadeBlackSeconds;
-    delete o.fadeBlackSeconds;
-  };
-  number("Fade from black at the start (seconds, 0 = off)", opts().fadeInBlackSeconds ?? opts().fadeBlackSeconds, 3, n => { splitFade(); opts().fadeInBlackSeconds = n; });
-  number("Fade to black at the end (seconds, 0 = off)", opts().fadeOutBlackSeconds ?? opts().fadeBlackSeconds, 3, n => { splitFade(); opts().fadeOutBlackSeconds = n; });
-  cut.appendChild(el("div", "field-note",
-    "Crossfades overlap picture and sound and shorten the cut."));
-
-  const audio = group("Audio");
-  const normalize = el("input"); normalize.type = "checkbox";
-  normalize.checked = !!opts().normalizeAudio; normalize.disabled = busy;
-  normalize.addEventListener("change", () => { opts().normalizeAudio = normalize.checked; markDirty(); });
-  const normLabel = el("label", "field-note");
-  normLabel.append(normalize, el("span", null, " Match scene audio levels")); audio.appendChild(normLabel);
-  const music = el("button", "btn btn-sm btn-ghost", "Soundtrack settings…");
-  music.title = "Music under the whole cut — Settings → Soundtrack";
-  music.onclick = () => { openSettings(); document.querySelector('[data-settings-tab="soundtrack"]')?.click(); };
-  const musicRow = el("div", "cut-settings-actions");
-  musicRow.append(music, el("span", "field-note", "Music for the whole cut is set up in Settings → Soundtrack."));
-  audio.appendChild(musicRow);
-
-  const continuity = group("Continuity & dialogue");
+  const continuity = el("div", "cut-settings-group");
+  body.appendChild(continuity);
   const chain = el("button", "btn btn-sm", "Chain all scenes from their previous shot");
   chain.title = "Chains that already skip back to an earlier shot are kept";
   chain.disabled = busy || shots().length < 2;
@@ -5059,13 +4981,13 @@ function renderBoundaryReview(host, raw, idx) {
 
 // From the shots as planned, not any rendered clip, so it works pre-render.
 // Still-image shots contribute no clip to the cut (see assemble.py), so they
-// are excluded; trims and crossfade are applied the way assemble.py applies them.
+// are excluded; trims and each shot's crossfade are applied the way assemble.py
+// applies them (the first shot has nothing before it to crossfade from).
 function estimatedFinalStats() {
-  const transition = Math.min(2, Math.max(0, Number((state.board.assembly || {}).transitionSeconds) || 0));
-  const lengths = shots()
-    .filter((raw) => (modelCap(effectiveShotModel(raw)) || {}).kind !== "image")
-    .map((raw) => Math.max(0, (raw.frames || 0) / 24 - (raw.trimIn || 0) - (raw.trimOut || 0)));
-  const overlap = lengths.length > 1 ? transition * (lengths.length - 1) : 0;
+  const counted = shots().filter((raw) => (modelCap(effectiveShotModel(raw)) || {}).kind !== "image");
+  const lengths = counted.map((raw) => Math.max(0, (raw.frames || 0) / 24 - (raw.trimIn || 0) - (raw.trimOut || 0)));
+  const overlap = counted.slice(1)
+    .reduce((sum, raw) => sum + Math.min(2, Math.max(0, Number(raw.crossfadeSeconds) || 0)), 0);
   const seconds = Math.max(0, lengths.reduce((a, b) => a + b, 0) - overlap);
   return { clips: lengths.length, seconds, frames: Math.round(seconds * 24) };
 }
@@ -5602,6 +5524,10 @@ function renderStrip() {
   const strip = $("#strip");
   strip.innerHTML = "";
   wireDragList(strip);
+  const importer = $("#importVideoScenes");
+  if (importer) { importer.hidden = !videoRecreationEnabled(); importer.onclick = importScenesFromVideo; importer.disabled = !state.board; }
+  const recreate = $("#recreateVideo");
+  if (recreate) { recreate.hidden = !videoRecreationEnabled() || !state.info?.recreationWorkflow; recreate.onclick = recreateSourceVideo; }
 
   shots().forEach((raw, i) => {
     const shot = view(raw);
@@ -6006,6 +5932,247 @@ async function addShot() {
   }
 }
 
+async function previewRecreationMask(shot) {
+  try {
+    const path=shot.recreationMask?.path;
+    const reference=shot.referenceVideos?.[0];
+    if (!path || !reference) throw new Error("This scene has no prepared head map");
+    const response=await fetch(`/media/${path.replace(/\.bin$/, ".json")}`,{cache:"no-store"});
+    if (!response.ok) throw new Error("The head-map preview is unavailable; prepare it again");
+    const map=await response.json();
+    const modal=el("div","modal");modal.setAttribute("role","dialog");modal.setAttribute("aria-modal","true");
+    const card=el("div","modal-card video-import-card"),head=el("div","modal-head");
+    const close=el("button","btn btn-ghost btn-sm","Close");
+    const player=el("video");player.controls=true;player.preload="metadata";player.src=reference.url || `/media/${reference.path}`;
+    close.onclick=()=>{player.pause();modal.remove();};head.append(el("strong",null,"Visible head edits"),close);
+    const body=el("div","video-import-body"),stage=el("div");stage.style.position="relative";stage.style.aspectRatio=`${map.width}/${map.height}`;
+    player.style.width="100%";player.style.height="100%";player.style.objectFit="fill";
+    const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");svg.setAttribute("viewBox",`0 0 ${map.width} ${map.height}`);
+    Object.assign(svg.style,{position:"absolute",inset:"0",width:"100%",height:"100%",pointerEvents:"none",overflow:"hidden"});
+    const draw=()=>{
+      svg.replaceChildren();const frame=Math.min(map.rectangles.length-1,Math.max(0,Math.floor(player.currentTime*24)));
+      for (const [x0,y0,x1,y1] of map.rectangles[frame] || []) {
+        const ellipse=document.createElementNS(svg.namespaceURI,"ellipse");
+        for (const [key,value] of Object.entries({cx:(x0+x1)/2,cy:y0+.55*(y1-y0),rx:(x1-x0)/2,ry:.49*(y1-y0),fill:"#469eff44",stroke:"#70bdff","stroke-width":2})) ellipse.setAttribute(key,String(value));
+        svg.append(ellipse);
+      }
+    };
+    player.ontimeupdate=draw;player.onseeked=draw;player.onloadedmetadata=draw;
+    if (player.requestVideoFrameCallback) {const tick=()=>{draw();if(modal.isConnected)player.requestVideoFrameCallback(tick);};player.requestVideoFrameCallback(tick);}
+    stage.append(player,svg);body.append(stage,el("p","field-note","Blue marks the visible head edits. Body, clothing and scenery outside these regions come from the original footage. Inspect head coverage, cropped views and occlusions before a full batch."));
+    card.append(head,body);modal.append(card);document.body.append(modal);
+  } catch(error) {toast(error.message,"error");}
+}
+
+async function recreateSourceVideo() {
+  if (!state.board || !state.slug) return;
+  const slug=state.slug;
+  try {
+    await saveNow();
+    const plan=await API.recreationPlan(slug);
+    const modal=el("div","modal"); modal.setAttribute("role","dialog"); modal.setAttribute("aria-modal","true");
+    const card=el("div","modal-card video-import-card");
+    const head=el("div","modal-head"); const close=el("button","btn btn-ghost btn-sm","Close");
+    close.onclick=()=>modal.remove(); head.append(el("strong",null,"Recreate source video"),close);
+    const body=el("div","video-import-body");
+    body.append(el("p",null,`${plan.scenes.length} scenes · ${plan.seconds.toFixed(2)} seconds · ${plan.replacementScenes} Cast replacement scenes · ${plan.sourceScenes} original cutaways`));
+    for (const note of plan.notes) body.append(el("p","field-note",note));
+    body.append(el("p","field-note","Preparing backs up existing clips, restores source padding trims and hard cuts, and uses the original song at full volume. Prompts and Cast selections stay scene-specific. Current adapter takes can be reused; Render resumes missing or changed scenes."));
+    const adapter=el("select");
+    for (const [value,label] of [["akatz","Akatz Character Swap V1.5"],["head-swap","H3 Head Swap"]]) {const option=el("option",null,label);option.value=value;adapter.append(option);}
+    const steps=el("select");
+    for (const [value,label] of [["8","8 steps — fast review"],["16","16 steps — full model"]]) {const option=el("option",null,label);option.value=value;steps.append(option);}
+    body.append(field("Replacement adapter",adapter),field("New renders",steps));
+    const protect=el("input");protect.type="checkbox";
+    protect.checked=!!state.board.recreationWorkflow?.protectSource;
+    if (state.info?.recreationSourceProtection) {
+      const label=el("label","toggle");label.append(protect,el("span",null,"Protect source outside tracked heads (experimental)"));body.append(label);
+      protect.disabled=!plan.maskReady;
+      if (protect.disabled) protect.checked=false;
+      body.append(el("p","field-note",plan.maskReady
+        ? "Prepared head maps are available for every replacement scene. This uses one Cast member per pass, keeps original pixels outside the head regions and retains original scene audio. Two-person scenes need two passes. Tests can retain original identities in wide shots; check a sample before rendering a batch. Review head edges, occlusions and lip movement."
+        : `Prepared head maps are available for ${plan.maskScenes || 0} replacement scenes. Prepare maps for the remaining scenes before enabling source protection.`));
+    }
+    const message=el("p","field-note"); body.append(message);
+    const foot=el("div","modal-foot");
+    const prepare=el("button","btn","Prepare workflow"); const run=el("button","btn btn-primary","Prepare and render");
+    const apply=async(render)=>{
+      prepare.disabled=run.disabled=true;
+      message.textContent="Backing up existing takes and preparing the original soundtrack…";
+      try {
+        if (slug!==state.slug) throw new Error("Project changed; reopen the recreation workflow");
+        const result=await API.prepareRecreation(slug,adapter.value,Number(steps.value),render,state.board,protect.checked);
+        state.board=result.board; state.dirty=false;
+        modal.remove(); render();
+        toast(render?"Reference recreation started; the original song will span the complete cut":"Reference recreation prepared. Render resumes missing or changed scenes.");
+      } catch(err) {message.textContent=err.message;prepare.disabled=run.disabled=false;}
+    };
+    prepare.onclick=()=>apply(false);run.onclick=()=>apply(true);foot.append(prepare,run);card.append(head,body,foot);modal.append(card);document.body.append(modal);
+  } catch(err) {toast(err.message,"error");}
+}
+
+async function importScenesFromVideo(reference = null) {
+  if (!state.board || !state.slug) return;
+  if (!videoRecreationEnabled()) { toast("Enable Video recreation in the project sidebar first", "error"); return; }
+  if (effectiveShotModel(selectedShot()) !== "ref2va") {
+    toast("Importing video scenes requires the MiniMax H3 video engine", "error");
+    return;
+  }
+  const slug = state.slug;
+  const templateId = selectedShot()?.id;
+  const source = reference?.path && isVideoReference(reference) ? reference : await chooseMedia("Choose a video to split into scenes", "video");
+  if (!source || state.slug !== slug) return;
+  const modal = el("div", "modal");
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  modal.setAttribute("aria-label", "Import scenes from video");
+  const card = el("div", "modal-card video-import-card");
+  const header = el("div", "modal-head");
+  const close = el("button", "btn btn-ghost btn-sm", "Close");
+  close.type = "button";
+  const spacer = el("div", "header-spacer");
+  header.append(el("strong", null, "Import scenes from video"), spacer, close);
+  const body = el("div", "video-import-body");
+  const player = el("video");
+  player.src = source.url || `/media/${source.path}`;
+  player.controls = true;
+  player.preload = "metadata";
+  body.append(el("div", "field-note", source.label || source.path), player);
+  const controls = el("div", "video-import-controls");
+  const mode = select([["cuts", "Detect camera cuts"], ["fixed", "Split by length only"]], "cuts", () => invalidate());
+  mode.setAttribute("aria-label", "Split method");
+  const maximum = el("input");
+  maximum.type = "number"; maximum.min = "4"; maximum.max = "15"; maximum.step = "1"; maximum.value = "8";
+  maximum.setAttribute("aria-label", "Maximum scene length in seconds");
+  const threshold = el("input");
+  threshold.type = "number"; threshold.min = "0.01"; threshold.max = "0.9"; threshold.step = "0.01"; threshold.value = "0.15";
+  threshold.setAttribute("aria-label", "Cut detection threshold");
+  const minimum = el("input");
+  minimum.type = "number"; minimum.min = "0"; minimum.max = "2"; minimum.step = "0.1"; minimum.value = "0";
+  minimum.setAttribute("aria-label", "Group shots shorter than seconds");
+  for (const [label, input] of [["Split method", mode], ["Maximum seconds per scene", maximum], ["Cut threshold (lower finds more cuts)", threshold], ["Group shots shorter than (seconds; 0 keeps cuts)", minimum]]) {
+    const field = el("label", "field"); field.append(el("span", null, label), input); controls.appendChild(field);
+  }
+  body.append(controls, el("div", "field-note", "Every detected cut is kept by default, including rapid close-ups. Increase grouping only to merge brief shots or flashes. A black opening stays with the first visible shot. Short references are padded for H3 and trimmed back to their original timing. Preview before creating scenes; existing scenes are kept."));
+  const reuse = el("input"); reuse.type = "checkbox"; reuse.checked = !!templateId; reuse.disabled = !templateId;
+  const reuseLabel = el("label", "video-import-reuse");
+  reuseLabel.append(reuse, el("span", null, "Reuse the selected scene’s Cast, identity scope and image references"));
+  body.appendChild(reuseLabel);
+  body.appendChild(el("div", "field-note", "The Shot prompt and singing setting are not copied. After Preview split, review each scene’s framing, visible Cast, background and performance below. Singing starts off and must be enabled per scene when appropriate. Dialogue, renders and fades are not copied."));
+  const actions = el("div", "video-import-actions");
+  const preview = el("button", "btn", "Preview split"); preview.type = "button";
+  const create = el("button", "btn btn-primary", "Create scenes"); create.type = "button"; create.disabled = true;
+  const status = el("div", "field-note"); status.setAttribute("aria-live", "polite");
+  const results = el("div", "video-import-results");
+  actions.append(preview, create);
+  body.append(actions, status, results);
+  card.append(header, body); modal.appendChild(card); document.body.appendChild(modal);
+  let plan = null;
+  let sceneDirections = [];
+  let previewEnd = null;
+  player.ontimeupdate = () => { if (previewEnd !== null && player.currentTime >= previewEnd) { player.pause(); previewEnd = null; } };
+  let working = false;
+  const invalidate = () => { plan = null; sceneDirections = []; create.disabled = true; results.innerHTML = ""; };
+  maximum.onchange = threshold.onchange = minimum.onchange = reuse.onchange = invalidate;
+  const setWorking = value => {
+    working = value;
+    for (const control of [close, mode, maximum, threshold, minimum, preview, reuse]) control.disabled = value;
+    if (!templateId) reuse.disabled = true;
+    for (const control of results.querySelectorAll("input, textarea")) control.disabled = value;
+    create.disabled = value || !plan;
+  };
+  const onProgress = event => { if (event.message) status.textContent = event.message; };
+  const ensureSaved = async () => {
+    await saveNow();
+    if (state.dirty) throw new Error("Save the storyboard before importing scenes");
+    if (state.slug !== slug) throw new Error("The open storyboard changed; reopen the video import");
+    await Promise.all([...state.pendingSaves]);
+  };
+  close.onclick = () => { if (!working) { player.pause(); modal.remove(); } };
+  preview.onclick = async () => {
+    setWorking(true); invalidate();
+    try {
+      await ensureSaved();
+      const maxSeconds = Number(maximum.value);
+      if (!Number.isFinite(maxSeconds) || maxSeconds < 4 || maxSeconds > 15) throw new Error("Choose a maximum between 4 and 15 seconds");
+      const cutThreshold = Number(threshold.value);
+      if (!Number.isFinite(cutThreshold) || cutThreshold < 0.01 || cutThreshold > 0.9) throw new Error("Choose a cut threshold between 0.01 and 0.9");
+      const minSceneSeconds = Number(minimum.value);
+      if (!Number.isFinite(minSceneSeconds) || minSceneSeconds < 0 || minSceneSeconds > 2) throw new Error("Choose a grouping length between 0 and 2 seconds");
+      plan = await API.previewVideoScenes(slug, {path:source.path, mode:mode.value, maxSeconds, threshold:cutThreshold, minSceneSeconds}, onProgress);
+      status.textContent = `${plan.segments.length} scenes · ${(plan.totalFrames / 24).toFixed(2)} seconds in total · ${plan.detectedCuts} detected cuts${plan.groupedCuts ? ` · ${plan.groupedCuts} grouped` : " · rapid cuts kept"}. Click a row to preview its starting point.`;
+      const table = el("table", "video-import-table");
+      const heading = el("tr");
+      for (const title of ["Scene", "Start", "End", "Length", "Scene direction and performance"]) heading.appendChild(el("th", null, title));
+      const thead = el("thead"); thead.appendChild(heading); table.appendChild(thead);
+      const tbody = el("tbody");
+      plan.segments.forEach((segment, index) => {
+        const row = el("tr");
+        const jump = el("button", "btn btn-ghost btn-sm", String(index + 1)); jump.type = "button";
+        jump.onclick = () => { previewEnd = segment.endFrame / 24; player.currentTime = segment.startFrame / 24; };
+        const first = el("td"); first.appendChild(jump); row.appendChild(first);
+        for (const text of [videoImportTime(segment.startFrame), videoImportTime(segment.endFrame), `${((segment.endFrame - segment.startFrame) / 24).toFixed(2)}s`]) row.appendChild(el("td", null, text));
+        const direction = {startFrame:segment.startFrame, prompt:"", followReferenceSinging:false};
+        sceneDirections.push(direction);
+        const edit = el("td");
+        const detail = el("details"); detail.appendChild(el("summary", null, "Review scene"));
+        const notes = el("textarea"); notes.rows = 5; notes.maxLength = 12000;
+        notes.placeholder = "Describe this scene: close-up or wide shot; visible people and positions; setting; gaze, gestures and mouth movements. Leave blank for reference-following directions.";
+        notes.setAttribute("aria-label", `Scene ${index + 1} Shot prompt`);
+        notes.oninput = () => { direction.prompt = notes.value; };
+        detail.appendChild(notes);
+        const defaults = reuse.checked ? (shotById(templateId)?.characterIds || []) : [];
+        const castChecks = [];
+        for (const character of state.board.characters || []) {
+          const label = el("label", "cast-identity-option");
+          const check = el("input"); check.type = "checkbox"; check.checked = defaults.includes(character.id);
+          check.setAttribute("aria-label", `Scene ${index + 1} Cast ${character.name}`);
+          check.onchange = () => {
+            direction.characterIds = castChecks.filter(([input]) => input.checked).map(([, id]) => id);
+          };
+          castChecks.push([check, character.id]);
+          label.append(check, el("span", null, character.name)); detail.appendChild(label);
+        }
+        const singing = el("input"); singing.type = "checkbox";
+        singing.setAttribute("aria-label", `Scene ${index + 1} follow reference singing`);
+        singing.onchange = () => { direction.followReferenceSinging = singing.checked; };
+        const singingLabel = el("label", "cast-identity-option");
+        singingLabel.append(singing, el("span", null, "Follow reference singing / lip-sync"));
+        detail.append(singingLabel, el("div", "field-note", "Select only the Cast visible in this shot. Describe which performer sings, listens, or simply moves to the music. These directions are manual; the split detector does not analyse performance."));
+        edit.appendChild(detail); row.appendChild(edit);
+        tbody.appendChild(row);
+      });
+      table.appendChild(tbody); results.appendChild(table);
+      create.textContent = `Create ${plan.segments.length} scenes`;
+    } catch (error) { plan = null; status.textContent = error.message; }
+    finally { setWorking(false); }
+  };
+  create.onclick = async () => {
+    if (!plan || working) return;
+    setWorking(true);
+    try {
+      await ensureSaved();
+      const result = await API.createVideoScenes(slug, {plan, templateShotId:reuse.checked ? templateId : null, sceneDirections}, onProgress);
+      if (state.slug === slug) {
+        state.board = result.board;
+        state.selectedId = result.shotIds[0] || state.selectedId;
+        state.followRender = false;
+        state.scrollStripToSelected = true;
+        state.dirty = false;
+        render();
+      }
+      player.pause(); modal.remove();
+      toast(`Created ${result.shotIds.length} scenes from the reference video.`);
+    } catch (error) { status.textContent = error.message; }
+    finally { setWorking(false); }
+  };
+}
+
+function videoImportTime(frame) {
+  const seconds = frame / 24;
+  return `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(2).padStart(5, "0")}`;
+}
+
 /* --- editor -------------------------------------------------------------- */
 
 function renderEditor() {
@@ -6314,15 +6481,21 @@ function renderEditorBody() {
           { id: "sound", label: "Sound accents", has: () => (raw.soundNote || "").trim() },
         ]
       : []),
-    { id: "resolved", label: "Resolved", has: () => false },
+    { id: "resolved", label: "Prompt", has: () => false },
   ];
   if (!tabs.some((t) => t.id === state.tab)) state.tab = "prompt";
 
   const bar = el("div", "tabs");
   const panes = el("div", "tab-panes");
+  /* Everything below the tab panel — cast, Start/End frames, trim, reference
+     images, render settings — is about building the shot prompt's inputs, so
+     it is shown on the Shot prompt tab only. Dialogue, Sound accents and
+     Prompt each show just their own content. */
+  const lower = el("div", "shot-lower");
 
   const showTab = (id) => {
     state.tab = id;
+    lower.hidden = id !== "prompt";
     [...bar.children].forEach((b) => (b.dataset.on = String(b.dataset.tab === id)));
     [...panes.children].forEach((pn) => (pn.hidden = pn.dataset.tab !== id));
     if (id === "resolved") paintResolvedInto(resolved, raw);
@@ -6559,6 +6732,7 @@ function renderEditorBody() {
   // one you cannot delete.
   if (panelDubRow) panel.appendChild(panelDubRow);
   host.appendChild(panel);
+  host.appendChild(lower);
 
   // which cast members appear in this shot
   const cast = state.board.characters || [];
@@ -6603,7 +6777,7 @@ function renderEditorBody() {
           : `${withMedia.length} character reference set(s) will be included in the Ref2VA request.`;
       castPanel.appendChild(el("div", "inline-warn", mediaMsg));
     }
-    host.appendChild(castPanel);
+    lower.appendChild(castPanel);
   }
 
   // Ref2VA receives Start/End frame images (manually chosen or chained from
@@ -6691,20 +6865,50 @@ function renderEditorBody() {
           : "Ref2VA receives Start frame, End frame, and other reference images (cast, style, shot references) together as an ordered reference set — none of them pin an exact frame."
       )
     );
-    host.appendChild(refPanel);
+    lower.appendChild(refPanel);
     const trim = el("div", "panel");
-    trim.appendChild(paneHint("Trim for the final cut", "removes whole frames from each end, at this shot's 24fps"));
-    for (const [key, title] of [["trimIn", "Remove from start (frames)"], ["trimOut", "Remove from end (frames)"]]) {
-      const label = el("label", "field-note", title + " ");
+    trim.appendChild(paneHint("Trim and fades for the final cut", "trim removes whole frames at this shot's 24fps; fades are in seconds"));
+    // Small numbers, so label and box share a line and the fields sit two to a row.
+    const trimFields = el("div", "trim-fields");
+    trim.appendChild(trimFields);
+    for (const [key, title, hint] of [
+      ["trimIn", "Trim start (frames)", "Remove this many frames from the start of the clip (24 frames = 1 second)"],
+      ["trimOut", "Trim end (frames)", "Remove this many frames from the end of the clip (24 frames = 1 second)"],
+    ]) {
+      const label = el("label", "field-note trim-field", title);
+      label.title = hint;
       const input = el("input"); input.type = "number"; input.min = "0"; input.step = "1";
       input.value = String(Math.round((raw[key] || 0) * 24));
       input.addEventListener("change", () => {
         const n = Number(input.value);
         if (Number.isFinite(n) && n >= 0) { live()[key] = Math.round(n) / 24; markDirty(); }
       });
-      label.appendChild(input); trim.appendChild(label);
+      label.appendChild(input); trimFields.appendChild(label);
     }
-    trim.appendChild(el("div", "field-note", "Trims affect assembly only. Continuity references use the original final rendered frame."));
+    // Fades belong to the shot they happen in. A fade goes to or from black over
+    // the shot itself, sound included; a crossfade overlaps this shot with the
+    // one before it, so it shortens the cut and the first shot has none.
+    const fadeFields = [
+      ["fadeInSeconds", "Fade in (sec)", 3, "Fade in from black at the start of this shot, in seconds. 0 = off"],
+      ["fadeOutSeconds", "Fade out (sec)", 3, "Fade out to black at the end of this shot, in seconds. 0 = off"],
+      ...(idx > 0 ? [["crossfadeSeconds", "Crossfade in (sec)", 2, "Blend this shot into the previous one over this many seconds. 0 = a straight cut"]] : []),
+    ];
+    for (const [key, title, max, hint] of fadeFields) {
+      const label = el("label", "field-note trim-field", title);
+      label.title = hint;
+      const input = el("input"); input.type = "number"; input.min = "0"; input.max = String(max); input.step = "0.05";
+      input.value = String(raw[key] || 0);
+      input.addEventListener("change", () => {
+        const n = Number(input.value);
+        if (Number.isFinite(n) && n >= 0 && n <= max) { live()[key] = n; markDirty(); }
+        else input.value = String(live()[key] || 0);   // out of range: put the saved value back
+      });
+      label.appendChild(input); trimFields.appendChild(label);
+    }
+    trim.appendChild(el("div", "field-note",
+      "0 = off. A fade goes to or from black over this shot (the soundtrack dips with it) and never adds time. " +
+      "A crossfade blends this shot into the previous one and makes the cut shorter by that long."));
+    trim.appendChild(el("div", "field-note", "Trims and fades affect assembly only. Continuity references use the original final rendered frame."));
     // H3 always generates sound, even for a title card with nothing to hear.
     // Muting drops the clip's own audio (and any dub on it) from the cut; the
     // soundtrack keeps playing underneath. The render itself is untouched.
@@ -6721,14 +6925,14 @@ function renderEditorBody() {
                       el("span", null, "Mute this shot's audio in the final cut"));
     trim.append(muteToggle, el("div", "field-note",
       "Silences everything H3 generated for this shot (sound effects, ambience, speech). The soundtrack added at assembly still plays."));
-    host.appendChild(trim);
+    lower.appendChild(trim);
     renderBoundaryReview(host, raw, idx);
   }
 
   if (isVideoShot) {
     const refPanel = el("div", "panel");
     refPanel.style.marginTop = "var(--sp-3)";
-    refPanel.appendChild(paneHint("Reference images", null));
+    refPanel.appendChild(paneHint("References", videoRecreationEnabled() ? "Add viewpoint accepts images and videos" : "Add viewpoint accepts images"));
     refPanel.appendChild(shotReferenceImages(raw));
 
     const noteModel = effectiveShotModel(raw);
@@ -6741,7 +6945,45 @@ function renderEditorBody() {
         `add one here to include it in this shot's render. Tag an image as @name to ` +
         `address it directly in the shot prompt.`;
     refPanel.appendChild(el("div", "hint-body", note));
-    host.appendChild(refPanel);
+    if (videoRecreationEnabled()) refPanel.appendChild(el("div", "hint-body",
+      "Use Add viewpoint to select or upload images and videos. H3 accepts up to 3 video clips per scene (32 MB each). " +
+      "Describe changes in the Shot prompt, e.g. ‘Follow <Video 1>’s movement and camera, replacing the performer with Maya from Cast.’ " +
+      "A reference video’s soundtrack also guides generated audio."));
+    if (videoRecreationEnabled() && raw.referenceVideos?.length && noteModel === "ref2va") {
+      if (Array.isArray(state.info?.recreationAdapters)) {
+      const adapterOptions = [["", "Standard H3 references"], ["head-swap", "H3 Head Swap LoRA"], ["akatz", "Akatz Character Swap V1.5 LoRA"], ["source", "Keep original reference — no Cast replacement"]];
+      refPanel.appendChild(field("Replacement adapter", select(adapterOptions, raw.recreationAdapter || "", value => {
+        live().recreationAdapter = value;
+        if (!value || value === "source") { live().recreationMasked=false;live().recreationIndividual=false; }
+        markDirty(); render(); updateResolvedPreview();
+      })));
+      if (raw.recreationAdapter) {
+        const installed = state.info?.recreationAdapters?.find(item => item.id === raw.recreationAdapter);
+        refPanel.appendChild(el("div", "field-note", installed?.available
+          ? (raw.recreationAdapter === "source" ? "Keeps the source footage and motion. Use for cutaways without replacement Cast. The continuous soundtrack comes from the original video." : "Replacement adapters use vpipe. With Draft off, 8 steps uses the installed eight-step Turbo recipe and 16 steps uses the full model. Head Swap changes heads; review both identities in multi-person shots.")
+          : "This adapter needs installation in server settings before rendering."));
+      }
+      }
+      refPanel.appendChild(castIdentityControls(raw));
+      if (raw.recreationMask && raw.recreationAdapter && raw.recreationAdapter !== "source") {
+        const label=el("label","toggle"); const keep=el("input");keep.type="checkbox";keep.checked=!!raw.recreationMasked;
+        keep.disabled=!state.info?.recreationSourceProtection && !keep.checked;
+        keep.onchange=()=>{live().recreationMasked=keep.checked;live().recreationIndividual=keep.checked;markDirty();render();};
+        label.append(keep,el("span",null,"Protect source outside tracked heads (experimental)"));refPanel.append(label);
+        const preview=el("button","btn btn-sm","Preview head map…");preview.type="button";preview.onclick=()=>previewRecreationMask(raw);refPanel.append(preview);
+        if (raw.recreationMasked) {
+          refPanel.appendChild(el("div","field-note","Original body, clothing, camera and background stay outside the visible head edits. Multiple Cast members are replaced in separate passes. Inspect profiles, edges and singing; generated head performance remains approximate."));
+          refPanel.appendChild(field("Intro caption replacement",input("text",raw.recreationCaption || "",value=>{live().recreationCaption=value;markDirty();}),"Leave blank to retain source lettering."));
+        }
+      }
+      const singing = el("label", "toggle");
+      const checkbox = el("input"); checkbox.type = "checkbox";
+      checkbox.checked = !!raw.followReferenceSinging;
+      checkbox.onchange = () => { live().followReferenceSinging = checkbox.checked; markDirty(); updateResolvedPreview(); };
+      singing.append(checkbox, el("span", "toggle-track"), el("span", null, "Follow reference singing and lip-sync"));
+      refPanel.append(singing, el("div", "field-note", "Leave Dialogue empty to follow the reference clip’s vocals and mouth movements. Describe the character replacements in the Shot prompt."));
+    }
+    lower.appendChild(refPanel);
   }
 
   // params
@@ -6824,7 +7066,7 @@ function renderEditorBody() {
   if (cap && !cap.available) {
     params.appendChild(el("div", "inline-warn", `⚠ ${cap.unavailableReason}`));
   }
-  host.appendChild(params);
+  lower.appendChild(params);
 }
 
 /** The one resolution every shot renders at — a storyboard makes one video. */
@@ -8992,6 +9234,87 @@ async function generateReferenceImage({ name, description, kind }, onProgress) {
   return st.results.image;
 }
 
+const CAST_IDENTITY_OPTIONS = [
+  ["face", "Face"], ["hair", "Hair"], ["head", "Head shape"], ["body", "Body"],
+  ["clothing", "Clothing"], ["jewellery", "Jewellery"], ["makeup", "Makeup"],
+];
+
+function selectedCastIdentityParts(shot) {
+  const chosen = Array.isArray(shot.castIdentityParts) ? shot.castIdentityParts
+    : shot.castIdentityScope === "head" ? ["face", "hair", "head"] : CAST_IDENTITY_OPTIONS.map(([key]) => key);
+  return CAST_IDENTITY_OPTIONS.map(([key]) => key).filter(key => chosen.includes(key));
+}
+
+function castIdentityControls(shot) {
+  const fieldset = el("fieldset", "cast-identity");
+  fieldset.appendChild(el("legend", null, "Cast identity scope — use from Cast"));
+  const options = el("div", "cast-identity-options");
+  for (const [key, label] of CAST_IDENTITY_OPTIONS) {
+    const row = el("label", "cast-identity-option");
+    const input = el("input"); input.type = "checkbox";
+    input.checked = selectedCastIdentityParts(shot).includes(key);
+    input.setAttribute("aria-label", `Use Cast ${label}`);
+    input.onchange = () => {
+      const current = shotById(shot.id);
+      if (!current) return;
+      const chosen = new Set(selectedCastIdentityParts(current));
+      if (input.checked) chosen.add(key); else chosen.delete(key);
+      current.castIdentityParts = CAST_IDENTITY_OPTIONS.map(([part]) => part).filter(part => chosen.has(part));
+      markDirty(); updateResolvedPreview();
+    };
+    row.append(input, el("span", null, label)); options.appendChild(row);
+  }
+  fieldset.append(options, el("div", "field-note", "Checked details come from Cast; unchecked details follow the reference performer. These choices guide H3 and do not lock or track identity."));
+  return fieldset;
+}
+
+function isVideoReference(ref) {
+  const name = typeof ref === "string" ? ref : ref?.path || ref?.url || ref?.name || "";
+  return /\.(mp4|mov|webm|mkv|m4v)(?:[?#].*)?$/i.test(name);
+}
+
+function videoThumbnailUrl(ref) {
+  return ref.thumbnailUrl || `/api/video-thumbnail?path=${encodeURIComponent(ref.path || referenceKey(ref).split("?")[0])}`;
+}
+
+async function addStyleReferences() {
+  const slug = state.slug;
+  const chosen = await chooseMedia(videoRecreationEnabled() ? "Reference images and videos" : "Reference images", videoRecreationEnabled() ? "visual" : "image", "", {multi: true, generate: true});
+  if (!chosen?.length || state.slug !== slug) return;
+  (state.board.styleRefs ||= []).push(...chosen);
+  markDirty();
+  await saveNow();
+  render();
+}
+
+function shotReferenceVideos(shot) {
+  const wrap = el("div", "reference-videos");
+  if (shot.sourceVideo?.fps === 24) {
+    wrap.appendChild(el("div", "field-note", `Imported from ${videoImportTime(shot.sourceVideo.startFrame)}–${videoImportTime(shot.sourceVideo.endFrame)} of the source video.`));
+  }
+  const persist = async () => { markDirty(); render(); await saveNow(); };
+  for (const [i, ref] of (shot.referenceVideos || []).entries()) {
+    const row = el("div", "reference-video");
+    const video = el("video");
+    video.controls = true;
+    video.preload = "metadata";
+    video.src = ref.url || `/media/${ref.path}`;
+    video.poster = videoThumbnailUrl(ref);
+    video.setAttribute("aria-label", `Reference video ${i + 1}`);
+    const remove = el("button", "btn", "Remove");
+    remove.type = "button";
+    remove.onclick = async () => {
+      const current = shotById(shot.id);
+      if (!current) return;
+      current.referenceVideos.splice(i, 1);
+      await persist();
+    };
+    row.append(el("div", "field-note", `<Video ${i + 1}> · ${ref.label || ref.path}`), video, remove);
+    wrap.appendChild(row);
+  }
+  return wrap;
+}
+
 function shotReferenceImages(shot) {
   if (!Array.isArray(shot.referenceImages)) shot.referenceImages = [];
   const wrap = el("div", "ref-slots");
@@ -9047,9 +9370,11 @@ function shotReferenceImages(shot) {
     wrap.appendChild(slot);
   });
 
+  if (videoRecreationEnabled() && (shot.referenceVideos?.length || shot.sourceVideo)) wrap.appendChild(shotReferenceVideos(shot));
+
   const add = el("div", "ref-slot ref-slot-add");
   const l = el("div", "ref-slot-label");
-  l.append(el("strong", null, "Add viewpoint"), el("span", null, "click to choose · or drop images"));
+  l.append(el("strong", null, "Add viewpoint"), el("span", null, videoRecreationEnabled() ? "choose or drop images and videos" : "choose or drop images"));
   add.appendChild(l);
   add.addEventListener("click", () => addShotReferenceImage(shot));
   add.ondragover = (e) => {
@@ -9060,15 +9385,23 @@ function shotReferenceImages(shot) {
   add.ondrop = async (e) => {
     e.preventDefault();
     add.classList.remove("dropping");
-    const files = [...(e.dataTransfer.files || [])].filter((x) => x.type.startsWith("image/"));
+    const files = [...(e.dataTransfer.files || [])].filter((x) => x.type.startsWith("image/") || isVideoReference(x));
     if (!files.length) return;
+    const slug = state.slug;
     try {
-      for (const f of files) {
-        shot.referenceImages.push(await API.uploadRef(state.slug, f));
+      if (files.some(isVideoReference) && !videoRecreationEnabled()) throw new Error("Enable Video recreation in the project sidebar first");
+      if (files.some(isVideoReference) && effectiveShotModel(shot) !== "ref2va") {
+        throw new Error("Reference videos require the MiniMax H3 video engine");
       }
-      markDirty();
-      await saveNow();
-      render();
+      if ((shotById(shot.id)?.referenceVideos || []).length + files.filter(isVideoReference).length > 3) {
+        throw new Error("At most 3 reference videos per shot");
+      }
+      const chosen = [];
+      for (const f of files) {
+        if (f.size > 32 * 1024 * 1024) throw new Error("Choose files no larger than 32 MB");
+        chosen.push(await API.uploadRef(slug, f));
+      }
+      await attachShotReferences(shot, chosen, slug);
     } catch (err) {
       toast(`Upload failed: ${err.message}`, "error");
     }
@@ -9119,24 +9452,38 @@ function referenceTagControl(shot, index, ref) {
   return host;
 }
 
-async function addShotReferenceImage(shot) {
-  const chosen = await chooseImage("Choose an additional shot reference image",
-    {multi: true, generate: true, applyHints: true});
-  if (!chosen || !chosen.length) return;
-  if (!Array.isArray(shot.referenceImages)) shot.referenceImages = [];
+async function attachShotReferences(shot, chosen, slug = state.slug) {
+  const current = shotById(shot.id);
+  if (!chosen?.length || state.slug !== slug || !current) return;
+  const videos = chosen.filter(isVideoReference);
+  if (videos.length && !videoRecreationEnabled()) { toast("Enable Video recreation in the project sidebar first", "error"); return; }
+  if (videos.length && effectiveShotModel(current) !== "ref2va") {
+    toast("Reference videos require the MiniMax H3 video engine", "error");
+    return;
+  }
+  if ((current.referenceVideos || []).length + videos.length > 3) {
+    toast("At most 3 reference videos per shot", "error");
+    return;
+  }
   for (const pick of chosen) {
-    // A tag the picker suggested (a generated prop's name) is used only if this
-    // shot does not already have it; otherwise the tag the file already carries.
-    const suggested = pick.tag && !shot.referenceImages.some((r) => r.tag === pick.tag) ? pick.tag : "";
-    shot.referenceImages.push({
-      ...pick,
-      tag: referenceTagFor(pick) || suggested,
-      role: pick.role || "",
-    });
+    if (isVideoReference(pick)) {
+      (current.referenceVideos ||= []).push(pick);
+      continue;
+    }
+    const images = current.referenceImages ||= [];
+    const suggested = pick.tag && !images.some((r) => r.tag === pick.tag) ? pick.tag : "";
+    images.push({ ...pick, tag: referenceTagFor(pick) || suggested, role: pick.role || "" });
   }
   markDirty();
   await saveNow();
   render();
+}
+
+async function addShotReferenceImage(shot) {
+  const slug = state.slug;
+  const chosen = await chooseMedia(videoRecreationEnabled() ? "Choose a viewpoint image or video" : "Choose a viewpoint image", videoRecreationEnabled() ? "visual" : "image", "",
+    {multi: true, generate: true, applyHints: true});
+  await attachShotReferences(shot, chosen, slug);
 }
 
 function referenceKey(ref) {
@@ -9205,7 +9552,7 @@ async function chooseImage(title, opts = {}) {
 function groupedImageItems(items) {
   const groups = new Map();
   for (const item of items) {
-    const key = item.digest || `${item.bytes || ""}:${item.label || ""}`;
+    const key = isVideoReference(item) ? item.path : item.digest || `${item.bytes || ""}:${item.label || ""}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(item);
   }
@@ -9252,6 +9599,7 @@ function usageText(item) {
    after the character. */
 async function chooseMedia(title, kind, saveAs = "", opts = {}) {
   const isAudio = kind === "audio";
+  const includesVideo = kind === "visual" || kind === "video";
   // multi: several images can be added in one go (the result is an array);
   // generate: the popup can make a new prop/location image; applyHints: a
   // generated image comes back carrying the @tag and role its form implied.
@@ -9264,7 +9612,9 @@ async function chooseMedia(title, kind, saveAs = "", opts = {}) {
   const genBtn = $("#pickerGenerate");
   $("#pickerTitle").textContent = title;
   grid.classList.toggle("picker-list", isAudio);
-  $("#pickerFoot").textContent = isAudio
+  $("#pickerFoot").textContent = includesVideo
+    ? "Choose from your project library, upload or drop a file. Video clips must be 32 MB or smaller. Use Add viewpoint in a scene to attach an image or video; describe changes in the Shot prompt."
+    : isAudio
     ? "Audio already in your projects. Upload or drop a clip here to add it to this project's refs/. " +
       "Use a clip with no embedded cover art — a file that carries one gets read " +
       "as an image instead of a voice, and the clone is silently skipped."
@@ -9283,7 +9633,7 @@ async function chooseMedia(title, kind, saveAs = "", opts = {}) {
   pager.hidden = true;
   selbar.hidden = true;
   genPanel.hidden = true;
-  genBtn.hidden = !generate || isAudio;
+  genBtn.hidden = !generate || isAudio || kind === "video";
   modal.hidden = false;
 
   return new Promise((resolve) => {
@@ -9305,15 +9655,23 @@ async function chooseMedia(title, kind, saveAs = "", opts = {}) {
     modal.onclick = (e) => {
       if (e.target === modal) finish(null);
     };
-    const accept = isAudio
+    const accept = includesVideo
+      ? (kind === "visual" ? "image/png,image/jpeg,image/webp," : "") + ".mp4,.mov,.webm,.mkv,.m4v"
+      : isAudio
       ? "audio/wav,audio/mpeg,audio/mp4,audio/aac,audio/flac,audio/ogg,.wav,.mp3,.m4a,.aac,.flac,.ogg,.opus"
       : "image/png,image/jpeg,image/webp";
     const upload = async (f) => {
       if (!f) return;
-      const ok = isAudio ? /^audio\//.test(f.type) || /\.(wav|mp3|m4a|aac|flac|ogg|opus)$/i.test(f.name)
+      const ok = includesVideo
+        ? isVideoReference(f) || (kind === "visual" && /^image\/(png|jpeg|webp)$/.test(f.type))
+        : isAudio ? /^audio\//.test(f.type) || /\.(wav|mp3|m4a|aac|flac|ogg|opus)$/i.test(f.name)
                          : /^image\/(png|jpeg|webp)$/.test(f.type);
       if (!ok) {
-        toast(`${f.name} is not ${isAudio ? "an audio clip" : "a PNG, JPEG or WebP image"} this can use.`, "error");
+        toast(`${f.name} is not ${includesVideo ? (kind === "visual" ? "a supported image or video" : "a supported video") : isAudio ? "an audio clip" : "a PNG, JPEG or WebP image"} this can use.`, "error");
+        return;
+      }
+      if (includesVideo && f.size > 32 * 1024 * 1024) {
+        toast("Choose a file no larger than 32 MB", "error");
         return;
       }
       grid.innerHTML = "";
@@ -9406,14 +9764,26 @@ async function chooseMedia(title, kind, saveAs = "", opts = {}) {
       if (isAudio) {
         card.appendChild(el("div", "pick-audio-icon", "♪"));
       } else {
-        const im = el("img");
+        const video = isVideoReference(img);
+        const im = el(video ? "video" : "img");
         im.src = img.url;
-        im.loading = "lazy";
-        im.alt = img.label;
+        if (video) {
+          im.controls = true;
+          im.poster = videoThumbnailUrl(img);
+          im.muted = true;
+          im.preload = "metadata";
+          im.onclick = (event) => event.stopPropagation();
+          im.setAttribute("aria-label", img.label);
+        } else {
+          im.loading = "lazy";
+          im.alt = img.label;
+        }
         card.appendChild(im);
         // Style references want ~1024px on the short edge, so say what each one is.
-        im.addEventListener("load", () => {
-          if (im.naturalWidth && dims) dims.textContent = `${im.naturalWidth}×${im.naturalHeight}`;
+        im.addEventListener(video ? "loadedmetadata" : "load", () => {
+          const w = video ? im.videoWidth : im.naturalWidth;
+          const h = video ? im.videoHeight : im.naturalHeight;
+          if (w && dims) dims.textContent = `${w}×${h}`;
         });
         // Select without choosing: the box sits over the thumbnail, the rest of the card still picks.
         const box = el("label", "pick-check");
@@ -9433,8 +9803,8 @@ async function chooseMedia(title, kind, saveAs = "", opts = {}) {
         if (img.unusedDuplicatePaths && img.unusedDuplicatePaths.length) {
           const del = el("button", "pick-delete", "🗑");
           del.title = img.unusedDuplicatePaths.length > 1
-            ? `Delete ${img.unusedDuplicatePaths.length} unused duplicate images`
-            : "Delete unused image";
+            ? `Delete ${img.unusedDuplicatePaths.length} unused duplicate references`
+            : "Delete unused reference";
           del.addEventListener("click", async (e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -9444,7 +9814,7 @@ async function chooseMedia(title, kind, saveAs = "", opts = {}) {
             del.disabled = true;
             try {
               await Promise.all(
-                img.unusedDuplicatePaths.map((path) => API.deleteLibraryItem("image", path))
+                img.unusedDuplicatePaths.map((path) => API.deleteLibraryItem(kind, path))
               );
               if (img.used) {
                 img.unusedDuplicatePaths = [];
@@ -9495,6 +9865,12 @@ async function chooseMedia(title, kind, saveAs = "", opts = {}) {
           finish(null);
         }
       };
+      if (isVideoReference(img)) {
+        const use = el("button", "btn btn-sm pick-use-video", "Use video");
+        use.type = "button";
+        use.onclick = async (event) => { event.stopPropagation(); await card.onclick(event); };
+        card.appendChild(use);
+      }
       grid.appendChild(card);
     };
 
@@ -9523,7 +9899,7 @@ async function chooseMedia(title, kind, saveAs = "", opts = {}) {
       }
       const del = el("button", "btn btn-sm btn-danger", `Delete ${n}`);
       del.type = "button";
-      del.title = "Delete the selected images that no storyboard uses";
+      del.title = "Delete the selected references that no storyboard uses";
       del.addEventListener("click", deleteSelected);
       const clear = el("button", "btn btn-sm btn-ghost", "Clear");
       clear.type = "button";
@@ -9542,18 +9918,18 @@ async function chooseMedia(title, kind, saveAs = "", opts = {}) {
         return;
       }
       if (!confirm(
-        `Delete ${paths.length} unused image file${paths.length === 1 ? "" : "s"}? This cannot be undone.` +
-        (inUse ? ` ${inUse} selected image${inUse === 1 ? " is" : "s are"} used by a storyboard and will be kept.` : "")
+        `Delete ${paths.length} unused reference file${paths.length === 1 ? "" : "s"}? This cannot be undone.` +
+        (inUse ? ` ${inUse} selected reference${inUse === 1 ? " is" : "s are"} used by a storyboard and will be kept.` : "")
       )) return;
       selbar.querySelectorAll("button").forEach((b) => { b.disabled = true; });
-      const results = await Promise.allSettled(paths.map((p) => API.deleteLibraryItem("image", p)));
+      const results = await Promise.allSettled(paths.map((p) => API.deleteLibraryItem(kind, p)));
       const failed = results.filter((r) => r.status === "rejected").length;
       selected.clear();
       anchor = null;
       await load();
       toast(failed
         ? `Deleted ${paths.length - failed} of ${paths.length}; ${failed} could not be deleted.`
-        : `Deleted ${paths.length} image${paths.length === 1 ? "" : "s"}.`,
+        : `Deleted ${paths.length} reference${paths.length === 1 ? "" : "s"}.`,
         failed ? "warn" : "info");
     };
 
@@ -9566,8 +9942,8 @@ async function chooseMedia(title, kind, saveAs = "", opts = {}) {
       if (!all.length) {
         grid.appendChild(el("div", "empty-state",
           !shown.length
-            ? (isAudio ? "No audio in your projects yet — upload a clip." : "No images in your projects yet — upload one.")
-            : "No images in this project yet."));
+            ? (isAudio ? "No audio in your projects yet — upload a clip." : includesVideo ? "No references in your projects yet — upload a file." : "No images in your projects yet — upload one.")
+            : "No matching references in this project yet."));
       }
       all.slice(page * PER_PAGE, (page + 1) * PER_PAGE).forEach(addCard);
       grid.scrollTop = 0;
@@ -9587,7 +9963,7 @@ async function chooseMedia(title, kind, saveAs = "", opts = {}) {
           go("‹ Prev", -1, "Previous page"),
           el("span", "pager-status",
             all.length
-              ? `Page ${page + 1} of ${pages} · ${all.length} ${isAudio ? "clip" : "image"}${all.length === 1 ? "" : "s"}`
+              ? `Page ${page + 1} of ${pages} · ${all.length} ${isAudio || includesVideo ? "reference" : "image"}${all.length === 1 ? "" : "s"}`
               : "Nothing here"),
           go("Next ›", 1, "Next page"));
         if (others.length) {

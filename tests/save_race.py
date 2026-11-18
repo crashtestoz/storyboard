@@ -62,5 +62,28 @@ class SaveRaceTests(unittest.TestCase):
         self.assertEqual(self.tab["shots"][1]["status"], "done")
 
 
+class ExternalRevisionTests(unittest.TestCase):
+    def test_stale_tab_cannot_overwrite_external_split(self):
+        import tempfile
+        from types import SimpleNamespace
+        from server.app import Handler, BoardRevisionConflict
+        from server.store import Store
+        with tempfile.TemporaryDirectory() as tmp:
+            store=Store(Path(tmp))
+            slug, board=store.create('Split safety')
+            stale=copy.deepcopy(board)
+            board['externalEditRevision']='split-revision'
+            store.save(slug,board)
+            handler=object.__new__(Handler)
+            handler.ctx=SimpleNamespace(store=store)
+            with self.assertRaises(BoardRevisionConflict):
+                handler._save_from_page(slug,stale)
+            fresh=store.load(slug)
+            fresh['sceneDescription']='Fresh edit'
+            saved=handler._save_from_page(slug,fresh)
+            self.assertEqual(saved['sceneDescription'],'Fresh edit')
+            self.assertEqual(saved['externalEditRevision'],'split-revision')
+
+
 if __name__ == "__main__":
     unittest.main()

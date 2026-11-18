@@ -133,6 +133,18 @@ def main() -> int:
               "<Picture 1>" in job["prompt"] and "<Picture 2>" in job["prompt"])
         check("timings kept apart from vpipe's", spec.payload["timingModel"] == "h3c:ref2va")
 
+        # A motion clip travels beside stills and the native voice reference.
+        (refs / "motion.mp4").write_bytes(b"stand-in reference video")
+        shot["referenceVideos"] = [{"path": "refs/motion.mp4"}]
+        video_spec = be.prepare(shot, board, paths)
+        video_job = json.loads(Path(video_spec.payload["spec_path"]).read_text())
+        check("video reference reaches h3.c with its own media flag",
+              [r["flag"] for r in video_job["references"]] ==
+              ["--ref-image", "--ref-image", "--ref-audio", "--ref-video"])
+        check("video binding reaches h3.c prompt", "<Video 1>: Video reference" in video_job["prompt"])
+        shot.pop("referenceVideos")
+        spec = be.prepare(shot, board, paths)
+
         events = []
         result = be.run(spec, events.append, lambda: False)
         argv = (bindir / "argv.txt").read_text().splitlines()

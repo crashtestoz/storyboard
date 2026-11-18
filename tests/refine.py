@@ -600,5 +600,37 @@ class StillsTests(unittest.TestCase):
         self.assertAlmostEqual(refine.clip_seconds(self.clip, 99.0), 2.0, delta=0.05)
 
 
+class ReviewerStreamingTests(unittest.TestCase):
+    """The real Reviewer asks the model as a stream, so a thinking model's
+    minutes of silence are not a socket timeout (scene 19 died at 600s)."""
+
+    class Service:
+        def __init__(self):
+            self.streamed = []
+
+        def _reply(self, timeout):
+            from server import llm
+            self.streamed.append((llm._streaming(), timeout))
+            return '{"prompt": "v2", "checks": [{"check": "a dog", "critical": true}]}'
+
+        def complete(self, system, user, *, timeout=300.0, max_tokens=None):
+            return self._reply(timeout)
+
+    def test_every_model_call_is_streamed_with_the_idle_timeout(self):
+        svc = self.Service()
+        rev = refine.Reviewer(svc, Path("."), "a dog")
+        rev.checklist({"prompt": "p"}, {})
+        rev.revise({"prompt": "p"}, {}, "p", [{"check": "a dog", "met": False, "evidence": ""}], [])
+        self.assertEqual(svc.streamed, [(True, refine.MODEL_TIMEOUT)] * 2)
+
+    def test_stop_ends_a_call_in_flight(self):
+        from server import llm
+        rev = refine.Reviewer(self.Service(), Path("."))
+        rev.should_stop = lambda: True
+        with self.assertRaises(llm.ClientGone):
+            with llm.streaming(rev._chunk):
+                llm._STREAM.get().feed("thinking", "hmm")
+
+
 if __name__ == "__main__":
     unittest.main()

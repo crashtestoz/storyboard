@@ -83,7 +83,7 @@ of shot descriptions. Use sound accents for events specific to that shot.
 
 ## Preview and rendering
 
-The Resolved tab requests the prompt from the backend assembly function and shows
+The Prompt tab (the resolved prompt) requests the prompt from the backend assembly function and shows
 reference numbering, effective model, dialogue source, and model limitations.
 Changes to scene text, selected Cast, reference tags/roles, speaker, voice,
 direction, or dialogue source invalidate render fingerprints. Changing prompt
@@ -95,10 +95,11 @@ performance. Check the output and allow enough clip time for spoken dialogue.
 
 ## Final-cut controls
 
-The final-video panel exposes crossfade duration, per-scene edge audio fades,
-audio level matching, and a continuous looping background audio file with volume.
-The scene editor exposes trims and a side-by-side boundary review. These settings
-affect assembly only. Continuity still uses the original final rendered frame,
+Each scene's Trim panel sets its own fade in from black, fade out to black and
+crossfade from the previous scene (the first scene has none). The soundtrack in
+Settings has a continuous looping background audio file with volume, and it dips
+with a scene's fades. The scene editor also exposes trims and a side-by-side
+boundary review. These settings affect assembly only. Continuity still uses the original final rendered frame,
 so review cuts when trimming scene endings. Crossfades overlap both picture and
 sound and shorten the final duration.
 

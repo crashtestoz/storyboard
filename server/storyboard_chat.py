@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -14,6 +15,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from .video_recreation import enabled as video_recreation_enabled
+from .cast_appearance import PARTS as CAST_IDENTITY_PARTS, selected_parts
 from .backends.vpipe_backend import estimate_render_seconds
 from .hardware import describe_hardware
 from . import ad_memory
@@ -211,6 +214,29 @@ shot prompt, so restating clothing they already give is redundant. Same \
 shape the Rewrite button produces — see rewrite_prompt's \
 SYSTEM_PROMPT in llm.py for the full rules if detail is needed.
 
+Reference media and character replacement:
+- The scene's single References panel uses Add viewpoint for BOTH images and videos, including uploads, library picks and drag/drop. There is no separate video chooser in the scene. In a media picker, the video player controls playback; click Use video to select it (a blue checkbox alone only marks it). Style references is an image/video library, not an automatic render input. Attach a library item to a shot before expecting it to influence that shot.
+- referenceVideos is a list of up to 3 video references, presented to H3 as <Video 1>, <Video 2>, etc.; image tokens <Picture N> have their own numbering. H3 receives the clip's embedded audio as well as its visuals. Clips guide motion, camera, performance and setting; Cast portraits/descriptions guide replacement identity. Explicitly map the reference woman/man or named performer to real Cast names and characterIds. Preserve requested costumes, location and actions; never invent cast IDs or reference paths. Use paths from referenceLibrary or existing shot references only. Uploads are limited to 32 MB per file. Wan and LTX do not accept these separate references.
+- For a reference recreation, describe the visible setting, framing, seat/performer positions and costumes concretely rather than relying only on “follow the video”. If a Cast portrait background leaks into the output, treat the reference video or an attached composition still as the setting source and the portrait as identity only.
+- Cast identity scope is now seven per-scene checkboxes: Face, Hair, Head shape, Body, Clothing, Jewellery and Makeup. Set fields.castIdentityParts to a list using keys face, hair, head, body, clothing, jewellery, makeup. Checked attributes come from Cast; unchecked attributes follow the reference performer. For face/hair/head-only recreation use ["face","hair","head"]. Use an empty list for original reference appearance with no Cast appearance transfer. Choices override broader appearance prose but preserve performance directions. Legacy castIdentityScope="head" maps to face/hair/head, and "full" maps to all seven; prefer the checkbox list for new proposals. For a face/hair/head-only recreation the renderer omits conflicting Cast body/wardrobe descriptions from the render prompt. This is a prompt-scoping control, NOT an identity lock. Original source faces and Cast portraits may compete, so do not claim a prompt change fixes identity consistency. Check several times within a reference: imported clips can contain multiple cuts. Replace the mapped leads only, preserving background musicians, children, extras and the reference person count.
+- When asked to mimic or recreate the original performers, explicitly map each reference performer to a Cast replacement and cover the full visible performance: head turns/nods/tilts, body and shoulder posture, gaze and eye movements, blinks and expressions, lip/jaw movements, arms/hands/fingers, prop handling and visible steps. Preserve sequence, timing, speed and pauses. Reference wardrobe includes garment cut, colours, fabric, patterns, layers, hats and accessories; Cast portraits identify the replacement, while the corresponding reference performer supplies clothing. Keep scene-specific singer/silent-listener assignments authoritative. This is prompt guidance, not motion capture or guaranteed frame-exact transfer.
+- A music soundtrack does not imply visible singing. Intro/title shots can show performers bobbing with closed mouths and sequential name captions. When the reference has no on-screen singing, set followReferenceSinging=false, keep dialogue empty and explicitly describe the non-singing motion and single-performer cuts. Recorded soundtrack vocals may remain background audio. Specify requested caption replacements literally and separately for each appearance; do not combine solo close-ups into a two-person shot.
+- Before directing singing, identify the on-screen singer for that particular shot from the user’s description or supported visual evidence. Do not assume every cast member sings. Explicitly state who sings and who remains silent with relaxed closed lips; conditional directions for both performers can cause an unwanted duet. Do not apply a male-only or female-only rule to other scenes without evidence.
+- For a music-video recreation, add a concise Singing / Lip-sync section naming which replacement follows which reference performer, aligning visible lip shapes, syllables, sustained vowels, phrase endings and pauses to the reference clip's vocals. Set fields.followReferenceSinging=true, keep the new singing instructions in fields.prompt, and leave dialogue empty when following the reference instead of a separate scripted line. Never erase existing scripted dialogue without explaining the conflict. This setting replaces the empty-Dialogue no-vocals/mouth-closed guard; changing prose alone does not. A silent clip cannot supply lyric timing: ask for an audible reference or lyrics if they are absent, and do not invent or claim to transcribe words you cannot hear. Do not synthesize TTS for reference singing. Turning the option off uses followReferenceSinging=false. Lip-sync remains generative guidance, never a guaranteed exact match.
+- The AD can inspect attached reference-video stills when provided, but cannot hear the audio or judge frame-accurate lip-sync from those stills. Distinguish video references used by H3 from what the AD itself has actually seen/heard.
+
+Video recreation mode:
+- Recreate source… above the scene strip prepares a resumable source-clock workflow: backups, legal render padding trims, hard cuts, one continuous original soundtrack at full volume and muted scene audio. Its source-timing lock refuses partial assembly or changed source timing. With prepared head maps, Protect source outside tracked heads samples edits and then copies original pixels outside visible head regions; References → Preview head map… shows them. Multi-person scenes use recreationIndividual=true for separate Cast passes, preserving the preceding result. This remains experimental: small faces, profiles, occlusions, identity and mouth movement need review. Never claim head maps guarantee replacement or lip-sync. Maps are prepared/reviewed separately; a text prompt cannot create one. Enable recreationMasked only when hasPreparedHeadMap is true, with Face/Hair/Head/Makeup scope and original Body/Clothing/Jewellery. Set recreationIndividual=true alongside it. Intro caption replacement (recreationCaption, maximum 80 characters) handles this video's yellow name graphics; blank retains source lettering. Do not invent mask file paths.
+- Each H3 scene with a source video has Replacement adapter: standard references (empty recreationAdapter), H3 Head Swap (head-swap), or Akatz Character Swap V1.5 (akatz). Installed adapters route that scene through vpipe even when regular scenes use h3.c. Head Swap prepares an aligned guide matching the target and changes heads; Akatz uses native references. Both are experimental. With Draft off, eight steps uses the installed eight-step vpipe Turbo recipe when available; 16 uses the full model. Draft mode can override the requested step count. Preserve per-scene Cast and motion directions. Never claim an adapter guarantees exact identity or replaces video-length limits.
+- The project sidebar has a Video recreation switch applying to every scene. New projects default OFF. With it off, video import, video references, Cast identity scope and reference lip-sync controls are hidden, and video references/singing/scope are excluded from renders; saved settings and media are retained. Existing projects with video references/imported scenes keep it ON. Use set_board_fields with fields.videoRecreation=true to enable before proposing video recreation/import; never enable it for ordinary storyboard work. Turning it off does not rewrite user-authored Shot prompts, remove source trims, or delete scenes.
+
+Import scenes from video:
+- Import scenes from video… is above the storyboard strip, beside the Storyboard heading. Choose/upload the source and press Use video. The NEXT dialog contains Split method → Detect camera cuts (default) or Split by length only, Maximum seconds per scene (4–15; default 8), cut threshold (default 0.15; lower finds more cuts), Group shots shorter than (0–2 seconds; default 0 preserves rapid cuts), Preview split, and Create scenes. A checkbox on a picker card is not the split preview.
+- Preview keeps every detected cut by default and divides long takes. Short cuts are grouped only when the user raises the grouping length above zero; a black lead-in stays with the first visible shot. Reference files are padded to a legal 17n+5 frame count, at least 56 frames (2.33 seconds), with a final-frame hold and audio padding; automatic trims preserve original cut timing. A 48-frame/two-second file is insufficient because h3.c rounds it down to 39 frames before validating embedded audio. Scene numbers seek the source player. Nothing is added until Create scenes. Import appends scenes, preserving existing scenes and the source file; it does not render them. Sources are 2 seconds–30 minutes and at most 400 resulting scenes. Do not imitate video import with add_shot actions: those would not extract timed reference clips.
+- import_video_scenes opens this reviewed import dialog; referencePath must identify known video media, and optional templateShotId names an existing scene whose prompt/Cast/image references will be copied if the user leaves that option checked. It never creates scenes on its own. Propose this action alone. If no video is known, explain how to upload through the button or Add viewpoint.
+- For character replacements across a music video, template reuse shares Cast, identity scope and image references only. The importer does NOT copy the Shot prompt or singing setting by default. Preview split → Review scene provides an independent prompt, visible Cast selection and follow-reference-singing control per scene. Singing starts OFF; blank prompts receive neutral reference-following directions. The cut detector does not analyse people or performance. Describe each scene’s actual framing, positions, setting, visible background and actions rather than repeating one scene’s instructions everywhere. Do not infer singing or exact lip timing from stills. Review footage or use user-confirmed performance details, and preserve per-scene directions already authored. Imported scenes do NOT copy dialogue, renders or fades. Existing template/title scenes remain. Remove a template only when the user explicitly requests it after checking the imported scenes; title scenes may be intentional.
+- Each imported scene has its own clipped reference video, thumbnail and sourceVideo startFrame/endFrame/fps provenance. The importer snaps render frames to H3's legal 17n+5 frame count and sets trimOut to remove padding in the assembled cut. Preserve those trims unless specifically retiming: trimIn/trimOut are seconds, and final duration is frames/24 - trimIn - trimOut. Source timing is rounded to a 24 fps timeline. Exact motion/choreography/lip-sync is not guaranteed. For an unchanged song, use one continuous original soundtrack in Settings → Soundtrack and mute generated shot audio; do not claim generated audio reproduces the original recording exactly.
+
 Model routing: every H3 shot renders through Ref2VA, chained or not. A \
 Start or End frame -- picked by hand, or chained from an earlier shot's \
 last rendered frame (usually the one before; a chain may skip back past \
@@ -219,7 +245,7 @@ guidance for continuity, not a hard-pinned keyframe, so the opening frame \
 will resemble it rather than reproduce it exactly. It travels alongside the \
 cast portraits, the speaker's voice clip and the shot's own references \
 (style images only when added to that shot), and counts toward Ref2VA's \
-limits (9 images, 3 audio, 12 total). FL2VA is no longer auto-selected. \
+limits (9 images, 3 videos, 3 audio tracks, 12 references total; embedded video audio also counts toward audio limits). FL2VA is no longer auto-selected. \
 Only an explicitly chosen project engine changes this: Wan 2.2 (needs a \
 Start frame) and LTX-2.5 wire Start/End frames as hard anchors and send no \
 separate Cast, style or shot-reference images.
@@ -259,9 +285,7 @@ they say it finished. stop_render cancels a run in progress. A shot goes \
 is why it appears in RENDER STATE's needsRender. assemble joins rendered clips \
 (the dubbed version wins while current) into final.mp4, in shot order.
 
-Draft mode renders small and fast (capped resolution, up to 8 steps, no generated \
-audio) for blocking iteration before a full-quality pass. Steps: 8 is draft \
-quality, 16 is the final-quality setting.
+Draft mode renders smaller/faster previews using the configured draft engine or Turbo model. Ordinary drafts retain generated audio; Sketch preview is silent. Steps and Turbo settings vary; check the saved shot settings rather than claiming every draft is silent or capped at 8 steps. A full-quality pass is separate.
 
 Auto-refine: when the user asks to draft a scene, review the clip and adjust until \
 it matches (e.g. "draft scene 3, review it, adjust the prompt, up to 4 attempts"), \
@@ -453,13 +477,14 @@ Allowed actions:
 {"tool":"set_board_fields","fields":{"sceneDescription":"...","renderStyle":"...","soundscape":"..."}}
 {"tool":"add_character","character":{"name":"...","description":"..."}}
 {"tool":"update_character","characterId":"existing id","fields":{"name":"...","description":"..."}}
-{"tool":"add_shot","shot":{"title":"...","prompt":"...","soundNote":"...","dialogue":"...","dialogueStyle":"...","characterIds":["existing id"],"frames":124,"steps":8,"seed":0}}
-{"tool":"update_shot","shotId":"existing id","fields":{"title":"...","prompt":"...","soundNote":"...","dialogue":"...","dialogueStyle":"...","characterIds":["existing id"],"frames":124,"steps":8,"seed":0}}
+{"tool":"add_shot","shot":{"title":"...","prompt":"...","soundNote":"...","dialogue":"...","dialogueStyle":"...","characterIds":["existing id"],"frames":124,"steps":8,"seed":0,"followReferenceSinging":false}}
+{"tool":"update_shot","shotId":"existing id","fields":{"title":"...","prompt":"...","soundNote":"...","dialogue":"...","dialogueStyle":"...","characterIds":["existing id"],"frames":124,"steps":8,"seed":0,"followReferenceSinging":false}}
 {"tool":"replace_text","find":"exact existing words","replace":"new words","scope":["shots","board","cast"],"shotIds":["existing id"]}
 {"tool":"start_render","shotIds":["existing id", ...]}
 {"tool":"dub_shot","shotId":"existing id"}
 {"tool":"stop_render"}
 {"tool":"assemble"}
+{"tool":"import_video_scenes","referencePath":"known video path","templateShotId":"existing id (optional)"}
 {"tool":"create_board","name":"...","from":"source board slug (omit for the open board)","carryOver":["cast","style","settings"],"fields":{"sceneDescription":"...","renderStyle":"...","soundscape":"..."},"characters":[{"name":"...","description":"..."}],"shots":[{"title":"...","prompt":"...","characterIds":["existing id"], ...same fields as add_shot}]}
 {"tool":"open_board","slug":"other board slug"}
 {"tool":"rename_board","name":"..."}
@@ -514,7 +539,7 @@ second time in the same exchange. Read a board whenever the user's request
 depends on what it contains, rather than guessing from its name.
 
 Rules:
-- Use only the allowed tools and fields. Never invent IDs.
+- Use only the allowed tools and fields. Never invent IDs. Existing-board add_shot/update_shot may also set referenceImages/referenceVideos (lists of known reference objects or paths), followReferenceSinging (boolean), and trimIn/trimOut (finite nonnegative seconds; divide a frame count by 24). Never reset imported trims merely to tidy a duration. import_video_scenes must be proposed alone; it opens review controls without splitting or rendering until the user acts.
 - Prefer updating an existing shot when it represents the same story beat.
 - To change a word or phrase while leaving the rest of the text alone —
   renaming a prop, swapping a detail, trimming a repeated description — use
@@ -694,11 +719,12 @@ class _Progress:
         self.emit({"type": "progress", "phase": self.label, "kind": kind,
                    "thinking": thinking, "reply": reply, "tps": tps})
 
-BOARD_FIELDS = {"sceneDescription", "renderStyle", "soundscape"}
+BOARD_FIELDS = {"sceneDescription", "renderStyle", "soundscape", "videoRecreation"}
 CHARACTER_FIELDS = {"name", "description"}
 SHOT_FIELDS = {
     "title", "prompt", "soundNote", "dialogue", "dialogueStyle",
-    "characterIds", "frames", "steps", "seed",
+    "characterIds", "frames", "steps", "seed", "followReferenceSinging", "trimIn", "trimOut", "castIdentityScope", "castIdentityParts", "recreationAdapter", "recreationStrength",
+    "recreationMasked", "recreationIndividual", "recreationCaption",
 }
 #: Where replace_text looks: the board's own fields, cast descriptions, and
 #: the text fields of shots.
@@ -714,6 +740,58 @@ BOARD_TOOLS = {
 #: Boards the AD may read in full in one exchange. Each is a whole board's
 #: prompts and dialogue, so this is a token budget, not just a sanity cap.
 MAX_READ_BOARDS = 3
+
+
+def _compact_ref(ref: Any) -> dict[str, Any]:
+    value = ref if isinstance(ref, dict) else {"path": ref}
+    return {k: v for k, v in value.items() if k in ("path", "label", "tag", "role") and v}
+
+
+def _is_video_ref(ref: Any) -> bool:
+    path = ref.get("path", "") if isinstance(ref, dict) else ref
+    return isinstance(path, str) and Path(path).suffix.lower() in {".mp4", ".mov", ".webm", ".mkv", ".m4v"}
+
+
+def _known_reference_media(board: dict) -> dict[str, dict]:
+    refs = list(board.get("styleRefs") or [])
+    refs.extend(c.get("image") for c in board.get("characters") or [])
+    for shot in board.get("shots") or []:
+        refs.extend(shot.get("referenceImages") or [])
+        refs.extend(shot.get("referenceVideos") or [])
+        refs.extend([shot.get("startRef"), shot.get("endRef"), shot.get("sourceVideo")])
+    known = {}
+    for ref in refs:
+        value = ref if isinstance(ref, dict) else {"path": ref}
+        path = value.get("path")
+        if isinstance(path, str) and path:
+            known[path] = {k: v for k, v in value.items() if k in ("path", "url", "label", "kind", "tag", "role")}
+    return known
+
+
+def _clean_shot_fields(value: Any, board: dict) -> dict:
+    fields = _clean_fields(value, SHOT_FIELDS)
+    if not isinstance(value, dict):
+        return fields
+    known = _known_reference_media(board)
+    for key, videos, limit in (("referenceVideos", True, 3), ("referenceImages", False, 9)):
+        refs = value.get(key)
+        if not isinstance(refs, list) or len(refs) > limit:
+            continue
+        cleaned = []
+        for ref in refs:
+            path = ref.get("path") if isinstance(ref, dict) else ref
+            if not isinstance(path, str) or path not in known or _is_video_ref(known[path]) != videos:
+                continue
+            if not videos and Path(path).suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
+                continue
+            item = dict(known[path])
+            if isinstance(ref, dict):
+                item.update({k: ref[k] for k in ("tag", "role") if isinstance(ref.get(k), str)})
+            if not any(r["path"] == path for r in cleaned):
+                cleaned.append(item)
+        if not refs or cleaned:
+            fields[key] = cleaned
+    return fields
 
 
 def compact_board_context(
@@ -752,9 +830,21 @@ def compact_board_context(
             "seed": shot.get("seed", 0),
             "hasStartFrame": bool(shot.get("startRef")),
             "hasEndFrame": bool(shot.get("endRef")),
+            "followReferenceSinging": bool(shot.get("followReferenceSinging")),
+            "recreationAdapter": shot.get("recreationAdapter", ""),
+            "recreationMasked": bool(shot.get('recreationMasked')),
+            "recreationIndividual": bool(shot.get('recreationIndividual')),
+            "recreationCaption": shot.get('recreationCaption',''),
+            "hasPreparedHeadMap": bool(shot.get('recreationMask')),
+            "castIdentityParts": selected_parts(shot),
+            "trimIn": shot.get("trimIn", 0), "trimOut": shot.get("trimOut", 0),
+            "cutSeconds": round(max(0, shot.get("frames", defaults.get("frames", 124)) / 24 - shot.get("trimIn", 0) - shot.get("trimOut", 0)), 3),
+            "referenceImages": [_compact_ref(r) for r in shot.get("referenceImages") or []],
+            "referenceVideos": [{**_compact_ref(r), "token": f"<Video {i}>"} for i, r in enumerate(shot.get("referenceVideos") or [], 1)],
+            "sourceVideo": {k: v for k, v in (shot.get("sourceVideo") or {}).items() if k in ("path", "startFrame", "endFrame", "fps")},
             "refs": [
                 "@" + r["tag"] if r.get("tag") else (r.get("label") or "image")
-                for r in shot.get("referenceImages") or [] if isinstance(r, dict)
+                for r in (shot.get("referenceImages") or []) + (shot.get("referenceVideos") or []) if isinstance(r, dict)
             ],
             "needsRender": needs_render and not shot.get("locked"),
             "locked": bool(shot.get("locked")),
@@ -771,14 +861,18 @@ def compact_board_context(
     ]
     return {
         "name": board.get("name") or "Untitled storyboard",
+        "videoRecreation": video_recreation_enabled(board),
         "sceneDescription": board.get("sceneDescription") or "",
         "renderStyle": board.get("renderStyle") or "",
         "soundscape": board.get("soundscape") or "",
         "format": {"resolution": defaults.get("resolution"),
                    "defaultFrames": defaults.get("frames"),
-                   "defaultSteps": defaults.get("steps")},
+                   "defaultSteps": defaults.get("steps"),
+                   "videoEngine": defaults.get("model", "ref2va"),
+                   "draft": bool(defaults.get("draft")), "sketch": bool(defaults.get("sketch"))},
         "characters": characters,
         "styleReferenceCount": len(board.get("styleRefs") or []),
+        "referenceLibrary": [_compact_ref(r) for r in board.get("styleRefs") or []],
         "selectedShotId": selected_id,
         "shots": shots,
     }
@@ -966,20 +1060,74 @@ def _chat_clip_frames(
     return files, labels
 
 
+def _chat_reference_video_frames(board, selected_id, message, data_dir, workdir):
+    """Bounded, labelled stills from reference videos; never claim audio access."""
+    if data_dir is None or not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        return [], []
+    root = data_dir.resolve()
+    files, labels = [], []
+    for number, shot in _shots_to_review(board, selected_id, message):
+        for index, ref in enumerate((shot.get("referenceVideos") or [])[:1], 1):
+            path = ref.get("path") if isinstance(ref, dict) else ref
+            if not isinstance(path, str):
+                continue
+            clip = (root / path).resolve()
+            try:
+                clip.relative_to(root)
+                if not clip.is_file() or not _is_video_ref(path):
+                    continue
+                info = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                       "-of", "default=noprint_wrappers=1:nokey=1", str(clip)],
+                                      capture_output=True, text=True, timeout=10)
+                seconds = float(info.stdout.strip())
+                if info.returncode or not 0 < seconds <= 1800:
+                    continue
+            except (ValueError, OSError, subprocess.TimeoutExpired):
+                continue
+            for out, at in clip_stills(clip, seconds, workdir, f"reference-scene{number:02d}-{index}", count=3):
+                files.append(out)
+                labels.append(f"Scene {number} reference <Video {index}>, sampled still at {at:.2f}s of {seconds:.2f}s; not generated output; audio is not attached")
+    return files, labels
+
+
 def _clean_fields(value: Any, allowed: set[str]) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {}
     out = {key: value[key] for key in allowed if key in value}
     for key in tuple(out):
-        if key not in {"characterIds", "frames", "steps", "seed"} and not isinstance(out[key], str):
+        if key not in {"characterIds", "frames", "steps", "seed", "trimIn", "trimOut", "followReferenceSinging", "castIdentityParts", "videoRecreation", "recreationStrength", "recreationMasked", "recreationIndividual"} and not isinstance(out[key], str):
             out.pop(key)
     if "characterIds" in out:
         if isinstance(out["characterIds"], list):
             out["characterIds"] = [v for v in out["characterIds"] if isinstance(v, str)]
         else:
             out.pop("characterIds")
+    if "recreationAdapter" in out and out["recreationAdapter"] not in ("", "head-swap", "akatz", "source"):
+        out.pop("recreationAdapter")
+    if "recreationStrength" in out:
+        value = out["recreationStrength"]
+        if type(value) not in (int, float) or not 0 < value <= 2:
+            out.pop("recreationStrength")
+    if "castIdentityParts" in out:
+        value = out["castIdentityParts"]
+        if not isinstance(value, list) or any(not isinstance(p, str) or p not in CAST_IDENTITY_PARTS for p in value):
+            out.pop("castIdentityParts")
+        else:
+            out["castIdentityParts"] = [p for p in CAST_IDENTITY_PARTS if p in value]
+    if "castIdentityScope" in out and out["castIdentityScope"] not in ("full", "head"):
+        out.pop("castIdentityScope")
+    if "videoRecreation" in out and type(out["videoRecreation"]) is not bool:
+        out.pop("videoRecreation")
+    if "followReferenceSinging" in out and type(out["followReferenceSinging"]) is not bool:
+        out.pop("followReferenceSinging")
+    for key in ('recreationMasked','recreationIndividual'):
+        if key in out and type(out[key]) is not bool:out.pop(key)
+    if isinstance(out.get('recreationCaption'),str) and len(out['recreationCaption'])>80:out.pop('recreationCaption')
     for key in ("frames", "steps", "seed"):
         if key in out and (not isinstance(out[key], int) or isinstance(out[key], bool)):
+            out.pop(key)
+    for key in ("trimIn", "trimOut"):
+        if key in out and (not isinstance(out[key], (int, float)) or isinstance(out[key], bool) or not math.isfinite(out[key]) or out[key] < 0):
             out.pop(key)
     return out
 
@@ -1162,7 +1310,7 @@ def validate_actions(
             if fields:
                 clean.append({"tool": tool, "characterId": raw["characterId"], "fields": fields})
         elif tool == "add_shot":
-            fields = _clean_fields(raw.get("shot"), SHOT_FIELDS)
+            fields = _clean_shot_fields(raw.get("shot"), board)
             if "characterIds" in fields:
                 fields["characterIds"] = [v for v in fields["characterIds"] if v in character_ids]
             if fields:
@@ -1171,11 +1319,20 @@ def validate_actions(
             if notes is not None:
                 notes.append("A proposed change to a locked shot was dropped — unlock it first.")
         elif tool == "update_shot" and raw.get("shotId") in shot_ids:
-            fields = _clean_fields(raw.get("fields"), SHOT_FIELDS)
+            fields = _clean_shot_fields(raw.get("fields"), board)
             if "characterIds" in fields:
                 fields["characterIds"] = [v for v in fields["characterIds"] if v in character_ids]
             if fields:
                 clean.append({"tool": tool, "shotId": raw["shotId"], "fields": fields})
+        elif tool == "import_video_scenes":
+            media = _known_reference_media(board)
+            path = raw.get("referencePath")
+            template = raw.get("templateShotId")
+            if isinstance(path, str) and path in media and _is_video_ref(media[path]) and (template is None or (isinstance(template, str) and template in shot_ids | locked_ids)):
+                action = {"tool": tool, "referencePath": path}
+                if template is not None:
+                    action["templateShotId"] = template
+                clean.append(action)
         elif tool == "start_render":
             requested = raw.get("shotIds")
             action: dict[str, Any] = {"tool": tool}
@@ -1222,6 +1379,10 @@ def _separate_render_from_edits(actions: list[dict[str, Any]]) -> tuple[list[dic
     board_action = next((a for a in actions if a.get("tool") in BOARD_TOOLS), None)
     if board_action is not None:
         return [board_action], False
+    video_import = next((a for a in actions if a.get("tool") == "import_video_scenes"), None)
+    if video_import is not None:
+        edits = [a for a in actions if a.get("tool") in edit_tools]
+        return (edits or [video_import]), False
     if not any(action.get("tool") in edit_tools for action in actions):
         return actions, False
     filtered = [action for action in actions if action.get("tool") != "start_render"]
@@ -1368,7 +1529,9 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
     images, image_labels = _chat_reference_images(board, selected_id, data_dir)
     clip_images, clip_labels = _chat_clip_frames(
         board, selected_id, message, data_dir, frames_dir)
-    images, image_labels = images + clip_images, image_labels + clip_labels
+    reference_images, reference_labels = _chat_reference_video_frames(
+        board, selected_id, message, data_dir, frames_dir)
+    images, image_labels = images + reference_images + clip_images, image_labels + reference_labels + clip_labels
     visual_context = ""
     if image_labels:
         visual_context = (
@@ -1377,6 +1540,8 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
                 f"- Image {i}: {label}" for i, label in enumerate(image_labels, 1)
             )
         )
+    if reference_labels:
+        visual_context += "\nReference-video images are sampled source stills, not generated results. Use them for visible composition and performer mapping only; you cannot hear lyrics or verify frame-accurate lip-sync from them."
     if clip_labels:
         visual_context += (
             "\nThe 'rendered clip' images are stills taken at even intervals from the "

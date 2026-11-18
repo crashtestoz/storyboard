@@ -303,7 +303,7 @@ class Continuity(unittest.TestCase):
     def test_trim_crossfade_silent_clip_and_continuous_bed(self):
         one,two=self.root/'one.mp4',self.root/'two.mp4'
         make_clip(one,2,with_audio=True);make_clip(two,2,colour='blue',with_audio=False)
-        settings=dict(transitionSeconds=.25,audioFadeSeconds=.05,normalizeAudio=True,
+        settings=dict(fades={str(one):[.05,0,0],str(two):[0,.05,.25]},
                       backgroundPath=str(one),backgroundVolume=.1,
                       trims={str(one):[.25,.25]})
         out=self.root/'final.mp4'
@@ -338,7 +338,8 @@ class Continuity(unittest.TestCase):
         old=render_fingerprint(shot,self.board)
         cut=assemble.assembly_fingerprint(self.board)
         shot['trimIn']=.25
-        self.board['assembly']={'transitionSeconds':.2}
+        shot['fadeInSeconds']=.5
+        shot['crossfadeSeconds']=.2
         self.assertEqual(old,render_fingerprint(shot,self.board))
         self.assertNotEqual(cut,assemble.assembly_fingerprint(self.board))
 

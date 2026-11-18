@@ -29,7 +29,6 @@ Routes
                                 ``{path, name?}`` (name: file stem to save as)
 ``POST /api/transcribe``        transcribe a reference clip ``{path, engine?}``
 ``POST /api/boards/<slug>/shots/<id>/dub``  speak the shot's dialogue, mux it
-``POST /api/boards/<slug>/speak``   speak one Storyboard AD reply ``{text}``
 ``POST /api/render``            start ``{slug, shotIds?}``
 ``POST /api/render-batch``      render several projects in sequence ``{slugs}``
 ``POST /api/stills``            one opening-frame preview still ``{slug, shotId}``
@@ -120,9 +119,13 @@ SERVER_CONFIG_NAME = "server-config.json"
 # marker.
 SERVER_RENDER_FIELDS = (
     "status", "reason", "progress", "runtimeSeconds", "outputs", "validation",
-    "thumb", "logUrl", "renderedAs", "renderFingerprint", "renderedDialogueSource",
-    "stills",
+    "thumb", "logUrl", "renderedAs", "renderFingerprint", "renderedDialogueSource", "renderedWith",
+    "stills", "recreationMask",
 )
+
+
+class BoardRevisionConflict(RuntimeError):
+    """A tab predates a structural edit made outside that tab."""
 
 
 def _keep_server_render_state(board: dict, current: dict) -> None:
@@ -217,6 +220,11 @@ ALLOWED_EXTENSIONS = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".m4v": "video/x-m4v",
     # audio: character voice clips, also usable as Ref2VA soundtrack references
     ".wav": "audio/wav",
     ".mp3": "audio/mpeg",
@@ -229,6 +237,8 @@ ALLOWED_EXTENSIONS = {
 
 # content type -> extension, for the case where the filename has none
 TYPE_TO_EXT = {
+    "video/mp4": ".mp4", "video/quicktime": ".mov",
+    "video/webm": ".webm", "video/x-matroska": ".mkv", "video/x-m4v": ".m4v",
     "image/png": ".png",
     "image/jpeg": ".jpg",
     "image/webp": ".webp",
@@ -553,6 +563,8 @@ class Handler(BaseHTTPRequestHandler):
                     "stale": self._staleness(m.group(1), saved),
                 }
             )
+        except BoardRevisionConflict as exc:
+            return self._err(409, str(exc))
         except Exception as exc:  # noqa: BLE001
             return self._err(400, f"{type(exc).__name__}: {exc}")
 
@@ -606,6 +618,8 @@ class Handler(BaseHTTPRequestHandler):
         """Save the page's copy of a board, keeping what only the server owns."""
         # A stale browser tab must not recreate a deleted storyboard.
         current = self.ctx.store.load(slug)
+        if current.get("externalEditRevision") and board.get("externalEditRevision") != current["externalEditRevision"]:
+            raise BoardRevisionConflict("This storyboard was changed outside this tab. Refresh the page before saving or rendering so the updated scenes are preserved.")
         # Only the server writes the generated soundtrack's record, and it
         # does so while the page keeps autosaving its own copy of the board.
         board["soundtrackRender"] = current.get("soundtrackRender")
@@ -633,6 +647,9 @@ class Handler(BaseHTTPRequestHandler):
                                 "turbo": bool(getattr(ctx.backend, "draft_turbo", lambda: 0)()),
                                 "turboSteps": int(getattr(ctx.backend, "draft_turbo", lambda: 0)())},
                     "hardware": describe_hardware(),
+                    "recreationAdapters": ctx.backend.recreation_adapters() if hasattr(ctx.backend, "recreation_adapters") else [],
+                    "recreationWorkflow": True,
+                    "recreationSourceProtection": bool(getattr(ctx.backend,'source_protection_available',lambda:False)()),
                     "workspace": str(ctx.workspace),
                     "dataDir": str(ctx.data_dir),
                     "dataDirSource": ctx.data_dir_source,
@@ -737,6 +754,21 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return self.wfile.write(raw)
 
+        if path == "/api/video-thumbnail":
+            from .video_thumbnails import thumbnail
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            rel = (query.get("path") or [""])[0]
+            source = self._resolve_within(ctx.data_dir.resolve(), rel)
+            if source is None or not source.is_file():
+                return self._err(404, "Reference video not found")
+            try:
+                source.relative_to(ctx.store.root.resolve())
+            except ValueError:
+                return self._err(404, "Reference video not found")
+            if source.suffix.lower() not in Store.LIBRARY_EXTS["video"]:
+                raise ValueError("Choose a supported video file for a thumbnail")
+            return self._send_file(thumbnail(source), cache=True)
+
         if path == "/api/library":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             kind = (q.get("kind") or ["image"])[0]
@@ -773,6 +805,25 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 slug, board = ctx.store.create(payload.get("name") or "Untitled storyboard")
             return self._send_json({"slug": slug, "board": board}, 201)
+
+        m = re.fullmatch(r"/api/boards/([^/]+)/video-scenes/(preview|create)", path)
+        if m:
+            from . import video_scene_import
+            slug, action = m.groups()
+            board = ctx.store.load(slug)
+            engine = (board.get("defaults") or {}).get("model", "ref2va")
+            if engine in ("wan-i2v", "ltx-2.5", "krea2-still"):
+                raise ValueError("Importing video scenes requires the MiniMax H3 video engine")
+            cap = ctx.backend.capability("ref2va")
+            if not cap or not cap.available:
+                raise ValueError("The MiniMax H3 reference-video model is not available")
+            payload = self._read_json() or {}
+            busy = lambda: ctx.orch.busy or ctx.orch.stills_busy
+            if action == "preview":
+                return self._send_events(lambda emit: video_scene_import.plan_import(
+                    ctx.store, slug, payload, cap.frame_rule, emit))
+            return self._send_events(lambda emit: video_scene_import.create_scenes(
+                ctx.store, slug, payload, cap.frame_rule, emit, busy))
 
         m = re.fullmatch(r"/api/boards/([^/]+)/shots", path)
         if m:
@@ -819,9 +870,6 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/boards/([^/]+)/soundtrack", path)
         if m:
             return self._generate_soundtrack(m.group(1))
-        m = re.fullmatch(r"/api/boards/([^/]+)/speak", path)
-        if m:
-            return self._speak_ad(m.group(1))
 
         m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/lock", path)
         if m:
@@ -1246,6 +1294,19 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(payload.get("board"), dict):
                 self._save_from_page(slug, payload["board"])
             return self._send_json(ctx.orch.start(slug, payload.get("shotIds")))
+
+        if path in ('/api/recreation/plan','/api/recreation/prepare'):
+            from . import recreation_workflow
+            payload=self._read_json() or {};slug=payload.get('slug')
+            if not slug:raise ValueError('slug is required')
+            if path.endswith('/plan'):
+                return self._send_json(recreation_workflow.plan(ctx.store.load(slug)))
+            if ctx.orch.busy or ctx.orch.stills_busy:
+                return self._err(409,'Wait for the current render to finish before preparing a reference recreation')
+            if isinstance(payload.get('board'),dict):self._save_from_page(slug,payload['board'])
+            result=recreation_workflow.prepare(ctx.store,slug,payload.get('adapter','akatz'),payload.get('steps',8),payload.get('protectSource') is True)
+            if payload.get('render') is True:result['status']=ctx.orch.start(slug)
+            return self._send_json(result)
 
         if path == "/api/refine":
             payload = self._read_json() or {}
@@ -1831,19 +1892,8 @@ class Handler(BaseHTTPRequestHandler):
         result = generate_take(self.ctx, slug, shot_id, self._read_json() or {})
         return self._send_json(result, 409 if result.get("error") else 200)
 
-    def _speak_ad(self, slug: str) -> None:
-        # Local speech engines share GPU/process resources with rendering
-        # and shot dubbing, so the AD's "read this reply aloud" competes with
-        # them the same way a manual dub take does.
-        if self.ctx.orch.busy or self.ctx.orch.stills_busy:
-            return self._err(409, "Wait for the render to finish before the Storyboard AD can speak")
-        from .speech import speak_ad_reply
-        payload = self._read_json() or {}
-        result = speak_ad_reply(self.ctx, slug, payload.get("text") or "")
-        return self._send_json(result, 409 if result.get("error") else 200)
-
     def _upload_ref(self, slug: str) -> None:
-        """Raw-body image upload; the filename comes from a header.
+        """Raw-body reference media upload; the filename comes from a header.
 
         Raw body rather than multipart because the stdlib has no multipart
         parser worth using and the client is ours — ``fetch(file)`` sends the

@@ -48,6 +48,10 @@ button, input, textarea, select {
     "storyboard  storyboard storyboard"
     "rail        editor   preview";
   height: 100vh;
+  /* iOS Safari's 100vh is the viewport with the toolbars retracted, so the
+     bottom of the app sits under the browser chrome. dvh tracks what is
+     actually visible. */
+  height: 100dvh;
 }
 
 /* --- header -------------------------------------------------------------- */
@@ -224,7 +228,14 @@ textarea { resize: vertical; line-height: 1.55; min-height: 64px; }
 /* The three project-wide text boxes (scene description, render style,
    background sound) start the same height and can each be dragged taller by
    the corner handle to read all of a long text. */
-#sceneDescription, #renderStyle, #soundscape { height: calc(5 * 1.55em + 2 * var(--sp-2) + 2px); resize: vertical; }
+#sceneDescription, #renderStyle, #soundscape { height: calc(5 * 1.55em + 2 * var(--sp-2) + 2px); resize: none; cursor: pointer; }
+
+/* Rail text fields open a larger editing window on click (openFieldEditor). */
+.modal-card.field-editor-card { width: min(960px, 100%); max-height: 90vh; }
+/* .modal-body (defined further down) is a narrow-column grid for the picker;
+   the doubled selector keeps this a single full-width column whatever the order. */
+.modal-body.field-editor-body { display: flex; flex-direction: column; gap: var(--sp-3); }
+.field-editor-body textarea { flex: 1 1 auto; width: 100%; min-height: 50vh; resize: vertical; }
 
 textarea:focus, input:focus, select:focus {
   border-color: var(--accent-dim);
@@ -531,24 +542,6 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
   padding: var(--sp-3) var(--sp-4) var(--sp-4);
 }
 .cut-settings-group { display: flex; flex-direction: column; gap: var(--sp-2); }
-.cut-settings-group-title {
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  color: var(--text-dim);
-}
-.cut-settings-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: var(--sp-2) var(--sp-3);
-}
-.cut-settings-field {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: var(--sp-1);
-  font-size: var(--fs-xs);
-  color: var(--text-dim);
-}
 .cut-settings-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1011,16 +1004,21 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
 .stat-grid dt { color: var(--text-faint); white-space: nowrap; }
 .stat-grid dd { margin: 0; font-variant-numeric: tabular-nums; }
 
-/* Details card: shot stats, then this machine's live load beside them. */
+/* Details card: shot stats, then this machine's live load beside them.
+   Two equal columns, fixed. They were a wrapping flex row with the load column
+   sized to its own text, so its width changed every time a reading did
+   ("63% (30.1 / 48 GB)" vs "—") and a long model name or file name in the
+   stats column pushed the split around. minmax(0, 1fr) stops either column
+   growing to fit its content; long values wrap instead. */
 .details-stats {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
   gap: var(--sp-3) var(--sp-5);
 }
-.details-stats > .stat-grid:first-child { flex: 1 1 260px; min-width: 0; }
+.details-stats > .stat-grid { min-width: 0; grid-template-columns: auto minmax(0, 1fr); }
+.details-stats .stat-grid dd { min-width: 0; overflow-wrap: anywhere; }
 .sys-load {
-  flex: 0 0 auto;
   padding-left: var(--sp-3);
   border-left: 1px solid var(--border);
 }
@@ -1113,7 +1111,15 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
 }
 
 
-@media (max-width: 1180px) {
+/* Stacked, page-scrolling layout: narrow windows, and touch devices up to
+   iPad Pro 13" landscape (1366px), where three columns under a 100vh lock
+   cut the page off below the fold. */
+@media (max-width: 1180px), (pointer: coarse) and (max-width: 1400px) {
+  html, body {
+    height: auto;
+    overflow: auto;
+  }
+
   .app {
     grid-template-rows: var(--header-h) auto auto minmax(420px, auto) minmax(420px, auto);
     grid-template-columns: 1fr;
@@ -1125,6 +1131,7 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
       "preview";
     height: auto;
     min-height: 100vh;
+    min-height: 100dvh;
   }
 
   .rail {
@@ -1234,24 +1241,6 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
   font-size: var(--fs-xs);
   border-bottom: 1px solid var(--border);
   background: var(--bg-sunken);
-}
-
-.blade-speech {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  padding: var(--sp-2) var(--sp-4);
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-sunken);
-  font-size: var(--fs-xs);
-}
-
-.blade-speech-toggle { flex: none; white-space: nowrap; }
-
-.blade-speech select {
-  margin-left: auto;
-  max-width: 55%;
-  font-size: var(--fs-xs);
 }
 
 .blade-messages {
@@ -1456,6 +1445,22 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
 }
 
 .field-note { font-size: var(--fs-xs); color: var(--text-faint); margin-top: 3px; }
+
+/* Trim and fade settings: small numbers, two to a row, label and box on one line. */
+.trim-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2) var(--sp-4);
+  margin-top: var(--sp-2);
+}
+.trim-fields .trim-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-top: 0;
+}
+.trim-fields .trim-field input[type="number"] { width: 5em; flex: none; text-align: right; }
 /* Declared after .field-note so toggling .field-warn on top of it (same
    specificity either way) reliably wins instead of silently doing nothing. */
 .field-warn { font-size: var(--fs-xs); color: var(--warn); margin-top: 3px; }
@@ -2969,3 +2974,35 @@ textarea.ta-compact {
 .chat-refine-editor { display: flex; flex-direction: column; gap: var(--sp-2); margin: var(--sp-2) 0; font-size: 0.9em; }
 .chat-refine-editor textarea { width: 100%; resize: vertical; }
 .chat-refine-attempts input { width: 4em; margin-left: 0.4em; }
+
+.reference-videos { display: grid; gap: var(--sp-3); }
+.reference-video video { display: block; width: 100%; max-width: 480px; max-height: 270px; margin-bottom: var(--sp-2); }
+
+.style-ref video { width: 100%; height: 100%; object-fit: contain; }
+#pickerGrid:not(.picker-list) .pick video { width: 100%; aspect-ratio: 3 / 2; object-fit: contain; background: var(--bg-sunken); display: block; }
+
+.strip-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
+.video-import-card { width: min(900px, 95vw); }
+.video-import-body { padding: var(--sp-3); overflow-y: auto; display: grid; gap: var(--sp-3); }
+.video-import-body > video { width: 100%; max-height: 240px; background: #000; }
+.video-import-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--sp-3); }
+.video-import-controls .field { display: grid; gap: var(--sp-1); }
+.video-import-controls input, .video-import-controls select { width: 100%; }
+.video-import-reuse, .video-import-actions { display: flex; align-items: center; gap: var(--sp-2); }
+.video-import-results { max-height: 30vh; overflow: auto; }
+.video-import-table { width: 100%; border-collapse: collapse; text-align: left; font-size: var(--fs-sm); }
+.video-import-table th, .video-import-table td { padding: var(--sp-2); border-bottom: 1px solid var(--border); }
+
+.ref-slots > .reference-videos { grid-column: 1 / -1; }
+.pick > .pick-use-video { margin: var(--sp-2); }
+
+.cast-identity { margin: var(--sp-3) 0; padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius); }
+.cast-identity legend { padding: 0 var(--sp-1); font-size: var(--fs-sm); }
+.cast-identity-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.cast-identity-option { display: flex; gap: var(--sp-2); align-items: center; cursor: pointer; }
+
+#importVideoScenes[hidden] { display: none; }
+
+.video-import-table td { vertical-align: top; }
+.video-import-table details { min-width: 230px; }
+.video-import-table textarea { width: 100%; margin: var(--sp-2) 0; }

@@ -41,7 +41,8 @@ JUDGE_STILLS_MIN = 4        # per attempt: about one a second, first to last
 JUDGE_STILLS_MAX = 8
 JUDGE_STILL_EDGE = 512
 JUDGE_MAX_PORTRAITS = 3
-MODEL_TIMEOUT = 600.0
+MODEL_TIMEOUT = 600.0       # silence between streamed chunks, not the whole call
+MODEL_MAX_SECONDS = 1800.0  # one call, thinking included
 
 def still_count(seconds: float) -> int:
     """Stills to review a clip of *seconds* from: about one a second.
@@ -369,6 +370,21 @@ class Reviewer:
         self.service = service
         self.data_dir = data_dir
         self.requirement = requirement
+        # Set by the Orchestrator: True once the user has pressed Stop.
+        self.should_stop = lambda: False
+
+    def _chunk(self, kind: str, text: str) -> None:
+        if self.should_stop():
+            raise ClientGone()
+
+    def _ask(self, fn, *args, **kwargs) -> str:
+        """One model call, streamed. A thinking model reasons for minutes
+        before its first byte of reply; as a plain request that silence hits
+        the socket timeout (scene 19's judge died at exactly MODEL_TIMEOUT).
+        Streamed, the timeout only counts silence between chunks, and Stop can
+        end the call instead of waiting it out."""
+        with streaming(self._chunk, max_seconds=MODEL_MAX_SECONDS):
+            return fn(*args, timeout=MODEL_TIMEOUT, **kwargs)
 
     # -- 1 -------------------------------------------------------------- #
 
@@ -377,8 +393,8 @@ class Reviewer:
                 f"\n\nSHOT PROMPT (secondary — fills gaps only):\n{shot.get('prompt') or ''}"
                 f"\n\n{_brief(shot, board)}")
         for _ in range(2):
-            checks = _clean_checks(_json(self.service.complete(
-                CHECKLIST_SYSTEM, user, timeout=MODEL_TIMEOUT)).get("checks"))
+            checks = _clean_checks(_json(self._ask(
+                self.service.complete, CHECKLIST_SYSTEM, user)).get("checks"))
             if checks:
                 return checks
         raise RuntimeError("The model did not produce a usable checklist.")
@@ -418,8 +434,8 @@ class Reviewer:
         images = [p for p, _ in stills] + portraits
         doc: dict[str, Any] = {}
         for _ in range(2):
-            doc = _json(self.service.complete_with_media(
-                JUDGE_SYSTEM, user, images=images, timeout=MODEL_TIMEOUT))
+            doc = _json(self._ask(
+                self.service.complete_with_media, JUDGE_SYSTEM, user, images=images))
             if isinstance(doc.get("results"), list) and doc["results"]:
                 break
         else:
@@ -458,7 +474,7 @@ class Reviewer:
                 + f"{_brief(shot, board)}\n\nUSER REQUEST:\n{self.requirement or '(none)'}"
                 + (f"\n\nEARLIER ATTEMPTS:\n{tried}" if tried else "")
                 + (ESCALATE_NOTE if escalate else ""))
-        reply = self.service.complete(REVISE_SYSTEM, user, timeout=MODEL_TIMEOUT)
+        reply = self._ask(self.service.complete, REVISE_SYSTEM, user)
         revised = _json(reply).get("prompt")
         return revised.strip() if isinstance(revised, str) else ""
 

@@ -105,8 +105,10 @@ class DuckExpression(unittest.TestCase):
         self.assertLess(self.value(expr, 2.15), 0.3)             # stays down in the gap
 
     def test_offsets_follow_crossfades(self):
-        self.assertEqual(assembly.clip_offsets([(0, 4), (0, 4), (0, 4)], 1.0), [0.0, 3.0, 6.0])
-        self.assertEqual(assembly.clip_offsets([(0, 4), (0, 4)], 0.0), [0.0, 4.0])
+        self.assertEqual(assembly.clip_offsets([(0, 4), (0, 4), (0, 4)], [0, 1.0, 1.0]), [0.0, 3.0, 6.0])
+        self.assertEqual(assembly.clip_offsets([(0, 4), (0, 4)], [0, 0.0]), [0.0, 4.0])
+        # each crossfade is its own length
+        self.assertEqual(assembly.clip_offsets([(0, 4), (0, 4), (0, 4)], [0, 0.5, 0.0]), [0.0, 3.5, 7.5])
 
 
 class Settings(unittest.TestCase):
@@ -153,7 +155,7 @@ class Generation(unittest.TestCase):
         self.slug, board = self.store.create("Music test")
         board["shots"] = [dict(default_shot(), id="s1", title="one"),
                           dict(default_shot(), id="s2", title="two")]
-        board["assembly"] = {"transitionSeconds": 0.5}
+        board["shots"][1]["crossfadeSeconds"] = 0.5
         board["soundtrack"] = {"enabled": True, "source": "generate", "prompt": "warm strings",
                                "seed": 7, "duck": False}
         self.store.save(self.slug, board)

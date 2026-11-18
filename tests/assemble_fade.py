@@ -1,4 +1,4 @@
-"""Fade from and to black on the assembled cut, measured on real video.
+"""Per-shot fades, crossfades and the soundtrack on the assembled cut, measured on real video.
 
 Run:  python3 tests/assemble_fade.py
 """
@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from server.assemble import assemble, assembly_fingerprint  # noqa: E402
+from server.store import Store  # noqa: E402
 
 FFMPEG = shutil.which("ffmpeg")
 
@@ -49,24 +50,35 @@ def audio_peak_db(video: Path, start: float, seconds: float) -> float:
     return -91.0   # no samples at all
 
 
+def tone(path: Path, seconds: float) -> Path:
+    subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-f", "lavfi",
+                    "-i", f"sine=f=880:r=48000:d={seconds}", str(path)], check=True)
+    return path
+
+
 @unittest.skipUnless(FFMPEG, "ffmpeg not on PATH")
-class FadeToBlackTests(unittest.TestCase):
-    """The opening fades up from black and the ending fades down to it,
-    over the scenes themselves, so the cut keeps its length."""
+class ShotFadeTests(unittest.TestCase):
+    """Each shot fades itself in from and out to black, and crossfades from the
+    shot before it, over the scenes themselves, so the cut keeps its length.
+    A shot's settings are [fade in, fade out, crossfade in] seconds."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = Path(self.tmp.name)
-        # the last shot is grey so its held frame can be told from the first
-        self.parts = [("01 A", clip(d / "a.mp4", "white")), ("02 B", clip(d / "b.mp4", "gray"))]
+        self.dir = d
+        # the last shot is grey so it can be told from the first
+        self.a, self.b = clip(d / "a.mp4", "white"), clip(d / "b.mp4", "gray")
+        self.parts = [("01 A", self.a), ("02 B", self.b)]
         self.out = d / "final.mp4"
 
     def tearDown(self):
         self.tmp.cleanup()
 
+    def fades(self, a=(0, 0, 0), b=(0, 0, 0)):
+        return {"fades": {str(self.a): list(a), str(self.b): list(b)}}
+
     def test_muted_shot_is_silent_in_the_cut(self):
-        muted = str(self.parts[1][1])
-        r = assemble(self.parts, self.out, 320, 180, options={"muted": [muted]})
+        r = assemble(self.parts, self.out, 320, 180, options={"muted": [str(self.b)]})
         self.assertTrue(r.ok, r.error or r.log)
         self.assertAlmostEqual(r.seconds, 4.0, delta=0.15)        # picture kept
         self.assertGreater(audio_peak_db(self.out, 0.5, 1.0), -30)  # shot 1 still heard
@@ -80,8 +92,8 @@ class FadeToBlackTests(unittest.TestCase):
         board["shots"][1]["muteAudio"] = True
         self.assertNotEqual(assembly_fingerprint(board), before)
 
-    def test_fades_over_the_scenes_without_adding_time(self):
-        r = assemble(self.parts, self.out, 320, 180, options={"fadeBlackSeconds": 1.0})
+    def test_first_shot_in_and_last_shot_out_fade_the_cut_ends(self):
+        r = assemble(self.parts, self.out, 320, 180, options=self.fades(a=(1, 0, 0), b=(0, 1, 0)))
         self.assertTrue(r.ok, r.error or r.log)
         self.assertAlmostEqual(r.seconds, 4.0, delta=0.15)        # no held frames added
         self.assertLess(luma(self.out, 0.0), 30)                  # black at the very start
@@ -93,42 +105,84 @@ class FadeToBlackTests(unittest.TestCase):
         full = audio_peak_db(self.out, 1.2, 0.6)
         self.assertGreater(full, -30)
         self.assertLess(audio_peak_db(self.out, 0.0, 0.1), full - 15)
-        self.assertTrue(any("faded up from black" in l for l in r.log))
-        self.assertTrue(any("faded down to black" in l for l in r.log))
 
-    def test_fade_longer_than_half_the_cut_is_shortened(self):
-        r = assemble(self.parts[:1], self.out, 320, 180, options={"fadeBlackSeconds": 3})
+    def test_a_shot_in_the_middle_can_fade_in_from_black(self):
+        r = assemble(self.parts, self.out, 320, 180, options=self.fades(b=(1, 0, 0)))
+        self.assertTrue(r.ok, r.error or r.log)
+        self.assertAlmostEqual(r.seconds, 4.0, delta=0.15)
+        self.assertGreater(luma(self.out, 1.9), 200)              # shot 1 untouched to its last frame
+        self.assertLess(luma(self.out, 2.02), 30)                 # shot 2 starts from black
+        self.assertGreater(luma(self.out, 3.5), 100)              # and is up by the end
+
+    def test_a_shot_in_the_middle_can_fade_out_to_black(self):
+        r = assemble(self.parts, self.out, 320, 180, options=self.fades(a=(0, 1, 0)))
+        self.assertTrue(r.ok, r.error or r.log)
+        self.assertGreater(luma(self.out, 0.5), 200)
+        self.assertLess(luma(self.out, 1.95), 30)                 # shot 1's last frame is black
+        self.assertGreater(luma(self.out, 2.3), 100)              # shot 2 is a hard cut from it
+
+    def test_fade_longer_than_half_the_shot_is_shortened(self):
+        r = assemble(self.parts[:1], self.out, 320, 180, options={"fades": {str(self.a): [3, 3, 0]}})
         self.assertTrue(r.ok, r.error)
         self.assertAlmostEqual(r.seconds, 2.0, delta=0.15)
         self.assertGreater(luma(self.out, 1.0), 180)              # peak at the midpoint
 
     def test_fade_only_the_start(self):
-        r = assemble(self.parts, self.out, 320, 180, options={"fadeInBlackSeconds": 1.0})
+        r = assemble(self.parts, self.out, 320, 180, options=self.fades(a=(1, 0, 0)))
         self.assertTrue(r.ok, r.error)
-        self.assertAlmostEqual(r.seconds, 4.0, delta=0.15)
         self.assertLess(luma(self.out, 0.0), 30)
         self.assertGreater(luma(self.out, r.seconds - 0.05), 100)  # ends on the grey shot
 
     def test_fade_only_the_end(self):
-        r = assemble(self.parts, self.out, 320, 180, options={"fadeOutBlackSeconds": 1.0})
+        r = assemble(self.parts, self.out, 320, 180, options=self.fades(b=(0, 1, 0)))
         self.assertTrue(r.ok, r.error)
         self.assertGreater(luma(self.out, 0.0), 200)               # opens on the white shot
         self.assertLess(luma(self.out, r.seconds - 0.05), 30)
 
-    def test_each_end_overrides_the_older_single_setting(self):
-        r = assemble(self.parts, self.out, 320, 180,
-                     options={"fadeBlackSeconds": 1.0, "fadeOutBlackSeconds": 0})
-        self.assertTrue(r.ok, r.error)
-        self.assertLess(luma(self.out, 0.0), 30)
-        self.assertGreater(luma(self.out, r.seconds - 0.05), 100)
+    def test_a_shots_own_crossfade_blends_it_with_the_one_before(self):
+        r = assemble(self.parts, self.out, 320, 180, options=self.fades(b=(0, 0, 0.5)))
+        self.assertTrue(r.ok, r.error or r.log)
+        self.assertAlmostEqual(r.seconds, 3.5, delta=0.15)         # the overlap shortens the cut
+        self.assertGreater(luma(self.out, 1.4), 200)               # white before the blend
+        mid = luma(self.out, 1.75)
+        self.assertTrue(130 < mid < 235, mid)                      # halfway between white and grey
 
-    def test_with_crossfades_between_shots(self):
-        r = assemble(self.parts, self.out, 320, 180,
-                     options={"fadeBlackSeconds": 0.75, "transitionSeconds": 0.5})
+    def test_the_first_shots_crossfade_is_ignored(self):
+        r = assemble(self.parts, self.out, 320, 180, options=self.fades(a=(0, 0, 1)))
+        self.assertTrue(r.ok, r.error)
+        self.assertAlmostEqual(r.seconds, 4.0, delta=0.15)
+
+    def test_hard_cuts_and_crossfades_mix_in_one_cut(self):
+        c = clip(self.dir / "c.mp4", "white")
+        parts = self.parts + [("03 C", c)]
+        options = {"fades": {str(self.a): [0, 0, 0], str(self.b): [0, 0, 0], str(c): [0, 0, 0.5]}}
+        r = assemble(parts, self.out, 320, 180, options=options)   # cut, then crossfade
+        self.assertTrue(r.ok, r.error or r.log)
+        self.assertAlmostEqual(r.seconds, 5.5, delta=0.15)
+        self.assertGreater(luma(self.out, 1.9), 200)               # hard cut: white to grey
+        self.assertLess(luma(self.out, 2.1), 160)
+        options = {"fades": {str(self.a): [0, 0, 0], str(self.b): [0, 0, 0.5], str(c): [0, 0, 0]}}
+        r = assemble(parts, self.out, 320, 180, options=options)   # crossfade, then cut
+        self.assertTrue(r.ok, r.error or r.log)
+        self.assertAlmostEqual(r.seconds, 5.5, delta=0.15)
+
+    def test_fades_with_crossfades_between_shots(self):
+        r = assemble(self.parts, self.out, 320, 180, options=self.fades(a=(0.75, 0, 0), b=(0, 0.75, 0.5)))
         self.assertTrue(r.ok, r.error)
         self.assertAlmostEqual(r.seconds, 4.0 - 0.5, delta=0.15)
         self.assertLess(luma(self.out, 0.0), 30)
         self.assertLess(luma(self.out, r.seconds - 0.05), 30)
+
+    def test_soundtrack_follows_a_shots_fade(self):
+        bed = tone(self.dir / "bed.wav", 6.0)
+        options = {"muted": [str(self.a), str(self.b)], "backgroundPath": str(bed),
+                   "backgroundVolume": 1.0, **self.fades(b=(0, 1, 0))}
+        r = assemble(self.parts, self.out, 320, 180, options=options)
+        self.assertTrue(r.ok, r.error or r.log)
+        under = audio_peak_db(self.out, 1.0, 0.5)                    # music under the cut
+        self.assertGreater(under, -30)
+        self.assertLess(audio_peak_db(self.out, 3.45, 0.1), under - 3)         # halfway down the fade
+        self.assertLess(audio_peak_db(self.out, r.seconds - 0.06, 0.05), under - 20)  # gone at its end
 
     def test_off_by_default(self):
         r = assemble(self.parts, self.out, 320, 180, options={})
@@ -137,17 +191,69 @@ class FadeToBlackTests(unittest.TestCase):
         self.assertGreater(luma(self.out, 0.0), 200)
 
     def test_out_of_range_is_refused(self):
-        r = assemble(self.parts, self.out, 320, 180, options={"fadeBlackSeconds": 5})
+        r = assemble(self.parts, self.out, 320, 180, options=self.fades(a=(5, 0, 0)))
         self.assertFalse(r.ok)
-        self.assertIn("Fade from/to black", r.error)
-        r = assemble(self.parts, self.out, 320, 180, options={"fadeOutBlackSeconds": 5})
+        self.assertIn("fade in and fade out", r.error)
+        r = assemble(self.parts, self.out, 320, 180, options=self.fades(b=(0, 0, 3)))
         self.assertFalse(r.ok)
-        self.assertIn("Fade from/to black", r.error)
+        self.assertIn("crossfade", r.error)
 
-    def test_changing_it_changes_the_cut_fingerprint_only_when_set(self):
-        self.assertEqual(assembly_fingerprint({"assembly": {}}), assembly_fingerprint({}))
-        self.assertNotEqual(assembly_fingerprint({"assembly": {"fadeBlackSeconds": 1}}),
-                            assembly_fingerprint({"assembly": {}}))
+    def test_a_crossfade_longer_than_the_shot_is_refused(self):
+        r = assemble(self.parts, self.out, 320, 180, options=self.fades(b=(0, 0, 2)))
+        self.assertFalse(r.ok)
+        self.assertIn("too little video", r.error)
+
+    def test_fingerprint_changes_only_when_a_shot_uses_one(self):
+        board = {"shots": [{"id": "a"}, {"id": "b"}]}
+        before = assembly_fingerprint(board)
+        board["shots"][1]["fadeOutSeconds"] = 0
+        self.assertEqual(assembly_fingerprint(board), before)
+        for key in ("fadeInSeconds", "fadeOutSeconds", "crossfadeSeconds"):
+            changed = {"shots": [{"id": "a"}, {"id": "b", key: 1}]}
+            self.assertNotEqual(assembly_fingerprint(changed), before, key)
+
+
+class MigrationTests(unittest.TestCase):
+    """The old project-wide cut settings move onto the shots they meant."""
+
+    def board(self, **assembly):
+        return {"assembly": dict(assembly), "shots": [{"id": "a"}, {"id": "b"}, {"id": "c"}]}
+
+    def test_fades_go_to_the_first_and_last_shot_and_crossfade_to_all_but_the_first(self):
+        b = self.board(fadeInBlackSeconds=1, fadeOutBlackSeconds=3, transitionSeconds=0.5,
+                       audioFadeSeconds=0.1, normalizeAudio=True, backgroundVolume=0.6)
+        Store._migrate_cut_settings(b)
+        a, mid, last = b["shots"]
+        self.assertEqual((a.get("fadeInSeconds"), a.get("fadeOutSeconds")), (1, None))
+        self.assertEqual((last.get("fadeInSeconds"), last.get("fadeOutSeconds")), (None, 3))
+        self.assertNotIn("fadeInSeconds", mid)
+        self.assertEqual([s.get("crossfadeSeconds") for s in b["shots"]], [None, 0.5, 0.5])
+        self.assertEqual(b["assembly"], {"backgroundVolume": 0.6})   # unrelated settings stay
+
+    def test_the_older_single_fade_setting_covers_both_ends(self):
+        b = self.board(fadeBlackSeconds=2)
+        Store._migrate_cut_settings(b)
+        self.assertEqual(b["shots"][0]["fadeInSeconds"], 2)
+        self.assertEqual(b["shots"][-1]["fadeOutSeconds"], 2)
+
+    def test_zero_and_nonsense_values_add_nothing(self):
+        b = self.board(fadeInBlackSeconds=0, fadeOutBlackSeconds="x", transitionSeconds=True)
+        Store._migrate_cut_settings(b)
+        self.assertEqual(b["shots"], [{"id": "a"}, {"id": "b"}, {"id": "c"}])
+        self.assertEqual(b["assembly"], {})
+
+    def test_it_is_safe_to_run_twice_and_never_overwrites_a_shots_own_value(self):
+        b = self.board(fadeInBlackSeconds=1)
+        b["shots"][0]["fadeInSeconds"] = 0.25
+        Store._migrate_cut_settings(b)
+        Store._migrate_cut_settings(b)
+        self.assertEqual(b["shots"][0]["fadeInSeconds"], 0.25)
+
+    def test_boards_without_shots_or_assembly_are_left_alone(self):
+        Store._migrate_cut_settings({})
+        b = {"assembly": {"transitionSeconds": 1}, "shots": []}
+        Store._migrate_cut_settings(b)
+        self.assertEqual(b["assembly"], {})
 
 
 if __name__ == "__main__":

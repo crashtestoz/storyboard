@@ -49,6 +49,8 @@ On the left, fill in the three boxes that stay the same in every shot:
 2. **Render style.** How it should look on camera. *Example: "Photorealistic cinematic live action, soft natural light."*
 3. **Background sound effects.** The ambient sound under every clip. *Example: "Gentle waves, distant gulls, cups clinking."*
 
+Click any of the three boxes to open a larger editing window. Your changes are saved as you type, and the **Rewrite** button is in that window.
+
 ### Step 3. Add a shot
 
 Click **Add shot**. A new card appears in the storyboard strip along the top, and the shot editor opens in the middle.
@@ -157,9 +159,9 @@ Click a card in the strip, then work down the tabs in the middle.
 | **Shot prompt** | What the camera sees and what happens. |
 | **Dialogue** | What a character says, and how. |
 | **Sound accents** | Short sounds tied to this shot only. |
-| **Resolved** | A read-only view of the full text Storyboard will send, with each part labelled by where it came from. |
+| **Prompt** | A read-only view of the full text Storyboard will send, with each part labelled by where it came from. |
 
-A small blue dot on a tab means it has something in it.
+A small blue dot on a tab means it has something in it. Only **Shot prompt** shows the cast, frames, trim, reference images and render settings below the tabs; the other tabs show just their own content.
 
 ### The four-part prompt
 
@@ -180,9 +182,9 @@ Above the prompt is a version bar. Click **Save version** before a big rewrite. 
 
 ### Check what will actually be sent
 
-Open the **Resolved** tab to see the full text, split into labelled parts: scene, each character, your shot, the background sound and the shot's accents. If something odd happens in a render, this is the first place to look.
+Open the **Prompt** tab to see the full text, split into labelled parts: scene, each character, your shot, the background sound and the shot's accents. If something odd happens in a render, this is the first place to look.
 
-![The Resolved tab](images/user-guide/tab-resolved.png)
+![The Prompt tab](images/user-guide/tab-resolved.png)
 
 ---
 
@@ -326,7 +328,7 @@ Click **Copy direction** on any example, paste it into your shot prompt, then ch
 
 ## 9. Rewrite: let the AI polish your words
 
-Wherever you see a **Rewrite** button, an AI assistant will turn your rough words into a better prompt. It is available on the scene description, background sound, shot prompt, sound accents, dialogue and character description. Each field has its own style, so a rewrite of a shot prompt won't start describing characters.
+Wherever you see a **Rewrite** button (for the scene description, render style and background sound it is in the window that opens when you click the box), an AI assistant will turn your rough words into a better prompt. It is available on the scene description, background sound, shot prompt, sound accents, dialogue and character description. Each field has its own style, so a rewrite of a shot prompt won't start describing characters.
 
 > Rewrite needs the language model add-on. If the button is greyed out, hover over it to see why.
 
@@ -349,6 +351,10 @@ Choose which AI does the rewriting under **⚙ Settings → General → Prompt r
 The **Storyboard AD** (assistant director) is a chat assistant that knows your whole project. Open it with the **STORYBOARD AD** tab on the right edge.
 
 ### What you can ask the AD
+
+The AD also knows the image/video library, **Add viewpoint**, scene import and reference singing. For example: “Use the Christmas video to replace the woman with Edyta and the man with Peter, and follow the reference singing and lip-sync.” It can propose the prompt, Cast selection, known reference attachments and singing setting for review.
+
+“Split this video into scenes using this scene as the template” lets the AD open the same import dialog as **Import scenes from video…**. Review **Preview split** and press **Create scenes** there; opening the dialog does not create or render scenes. The AD sees imported source ranges and trims and is instructed to preserve them. With a vision-capable model it receives sampled reference-video stills, which support visual comparison but cannot establish lyric transcription or precise lip-sync.
 
 - "Review the board for continuity."
 - "Rewrite shot 4 to be more tense."
@@ -435,6 +441,49 @@ There's a limit to how many pictures and voice clips one shot can use, and Story
 
 ---
 
+### Creating scenes from a whole reference video
+
+Click **Import scenes from video…** above the storyboard strip, then select or upload a reference video. This feature requires MiniMax H3 and FFmpeg; it runs locally and does not render generated video.
+
+1. Choose **Detect camera cuts** (default) or **Split by length only**.
+2. Set the maximum scene length, from **4 to 15 seconds** (default 8). The cut threshold defaults to **0.15**; lower it to find more cuts, or raise it to find fewer. **Group shots shorter than** defaults to **0**, preserving every detected cut, including rapid close-ups. Increase it only when you want brief shots or flashes grouped together. A black lead-in stays with the first visible shot; long takes are split further.
+3. Click **Preview split**. Review the start/end times and lengths; each scene number seeks the source player to that boundary and playback pauses at its end. Adjust the split settings and preview again if needed; this clears per-scene review edits.
+4. **Reuse the selected scene’s Cast, identity scope and image references** shares only those settings. The Shot prompt and singing setting are not copied. Open **Review scene** on each preview row to enter its own Shot prompt, select its visible Cast and enable **Follow reference singing / lip-sync** where appropriate. Describe shot size, positions, setting, background people and which performers sing or listen. Singing starts off. The detector finds cuts; it does not identify people or analyse singing. Blank prompts receive neutral reference-following directions.
+5. Click **Create scenes**. Progress appears while the clips are prepared. New scenes are appended; existing scenes stay in place. Each new scene has its own reference clip, thumbnail, duration and trim. Dialogue, generated clips, fades and previous video references are not copied.
+
+The new scenes cover the source on a 24 fps timeline (within half a frame of the source duration). H3 renders only particular frame counts, so the importer rounds each render length up and trims the excess from the assembled cut. Video references are padded to complete H3 frame chunks, with a minimum of **56 frames (2.33 seconds)**, retaining their audio and holding the final frame. This prevents H3’s reference-frame rounding from shortening a nominal two-second clip below its audio minimum. The render is padded too, and automatic trims remove the extra time from the assembled cut. The original source stays unchanged. Rendering each shot remains a separate step, and reference motion is generative guidance rather than an exact reconstruction. The importer accepts sources from 2 seconds to 30 minutes and up to 400 resulting scenes; uploaded files retain the 32 MB limit.
+
+### Recreating a shot with a reference video
+
+The **Style references** library accepts images and videos through **+ → Upload new…** or drag and drop. To attach a library image or video to a scene, click **Add viewpoint** in **Shot prompt → References**. Choose a video with **Use video**, or select several files with the checkboxes and click **Add**. Add viewpoint also accepts drag and drop. Attached videos have playback and removal controls in the same References panel. Library files are only sent when attached to a shot.
+
+Through **Add viewpoint → Upload new…**, upload a short MP4, MOV, WebM, MKV or M4V clip (up to three per shot, 32 MB each). Each clip has a player and a **Remove** button. This requires the **MiniMax H3** engine, through either vpipe or h3.c. Other engines refuse rendering with video references attached.
+
+Describe your changes in **that shot’s prompt**. For example:
+
+> Follow <Video 1>’s camera movement and action. Replace the lead performer with Maya from Cast. Keep the street setting and lighting. Maya wears a red jacket.
+
+Define the new character’s portrait and persistent appearance in **Cast**, and select them for the shot. Put directions shared by every shot in the scene description; use each shot’s prompt for its own replacements and action. Split a longer music video into short clips and attach the corresponding clip to each shot.
+
+**Video recreation** in the project sidebar enables video import and reference-performance controls across all scenes. New projects start with it off, keeping the interface focused on regular storyboarding. Existing video projects keep it on. Switching it off hides those controls and excludes video references, reference singing and Cast appearance scope from future renders, retaining the saved files and selections. Shot prompts, imported scenes and their trim settings remain as written.
+
+After reviewing imported scenes, click **Recreate source…** beside **Import scenes from video…**. The workflow checks that all scenes cover the same original video in order. Choose Akatz or Head Swap and **8 steps — fast review** or **16 steps — full model**, then **Prepare workflow** or **Prepare and render**. Existing clips and board settings are backed up in the project's `recreation-backups` folder before changes.
+
+Preparation keeps scene-specific prompts and Cast selections, restores source padding trims and hard cuts, and extracts one continuous original soundtrack. Generated scene audio is muted, soundtrack volume is full, and assembly adds no fades, ducking or limiting to that track. **Keep original reference — no Cast replacement** preserves Cast-free cutaways. Successful current adapter takes are reused; rendering resumes missing or changed scenes. Stop uses the usual render controls, and another Render resumes the batch. Source-timing lock refuses a partial assembly or changed timing, preventing missing scenes from shifting the music. This protects timing and audio continuity; generative character replacement and visible mouth movements still need review.
+
+**Protect source outside tracked heads (experimental)** is available when the required tools and scene head maps have been prepared. **Preview head map…** shows the editable regions over the source clip. The renderer uses one Cast identity per pass and restores original pixels outside those regions. Face, hair, head and makeup can be selected; body, clothing and jewellery must remain from the source for this option. Intro caption replacement can change the original name graphic. Check a short sample first: wide-shot tests can retain the original identities, and occlusions and head edges can show artifacts. A successful render check verifies files and frames, not identity likeness or lip sync. This option is off by default.
+
+
+Imported trims are stored in seconds; the Trim controls display frames. A migration repairs padding trims written as frame counts by the original importer when their values exactly match the recorded padding. Manually changed trims remain untouched.
+
+In **References → Replacement adapter**, choose **Standard H3 references**, **H3 Head Swap LoRA**, or **Akatz Character Swap V1.5 LoRA**. Installed adapters run through vpipe even when ordinary shots use h3.c. Head Swap prepares an aligned source guide and is intended for head replacement; Akatz uses the native video-reference path. Both remain experimental, particularly with several people in one frame. With Draft off, 8 steps uses an installed matching eight-step vpipe Turbo adapter; 16 steps uses the full model. Draft mode can override the requested step count. Adapter files are registered by ID in `h3RecreationAdapters` in `server-config.json`. Turning Video recreation off disables the adapter along with the video controls.
+
+In each scene’s References panel, **Cast identity scope** offers seven checkboxes: **Face, Hair, Head shape, Body, Clothing, Jewellery and Makeup**. Checked attributes come from Cast; unchecked attributes follow the reference performer. For face/hair/head-only replacement, check Face, Hair and Head shape and leave the other boxes unchecked. Clearing every box retains the original performer’s appearance. Existing scenes keep their previous scope, and imported scenes inherit the template’s selections. Partial selections omit conflicting full Cast descriptions from the render prompt. It is a prompt scope, not face tracking or a guaranteed identity replacement. Source faces and Cast portraits can still compete; verify one short scene before a batch.
+
+For a music performance, turn on **Follow reference singing and lip-sync** in the scene’s References panel and leave Dialogue empty. H3 then receives instructions to follow the reference vocals and visible mouth movements, instead of the usual no-vocals instruction for an empty Dialogue field. This guides generation; it does not guarantee exact lyric timing.
+
+Videos guide generation; they do not lock the original choreography, timing or faces. A clip’s embedded soundtrack also guides the generated sound. To use your original song unchanged, add it in **Settings → Soundtrack** and mute each shot’s audio in the final cut. Sketch preview stylizes still-image references only; a video reference retains its original appearance. Ref2VA accepts up to 9 images, 3 videos and 3 audio tracks, 12 references in total; embedded audio also counts toward the model’s audio limits.
+
 ## 12. Shot controls: length, quality and seeds
 
 Scroll down the shot editor for the finer controls.
@@ -458,11 +507,21 @@ If a shot looks wrong, ask whether the *prompt* is the problem or you just had a
 
 Choose how many seeds to try and click **Render 4 seeds** (the number follows your choice). Storyboard renders the same shot several times with only the seed changed. If most takes show the same problem, fix the prompt. If only some do, pick a good one. Your existing clip isn't touched until you pick a take.
 
-### Trim for the final cut
+### Trim and fades for the final cut
 
 ![Trim and mute](images/user-guide/trim.png)
 
 Remove frames from the start or end of a shot (24 frames is one second) to cut a clip down when you join them. You can also mute a shot's own audio in the final video.
+
+Each shot also has its own fades, in seconds (0 means off):
+
+| Setting | What it does |
+| --- | --- |
+| **Fade in from black** | The shot starts black and fades up. Its sound fades up with it. |
+| **Fade out to black** | The shot fades down to black at its end. Its sound fades with it. |
+| **Crossfade from the previous shot** | The shot blends into the one before it. This makes the final video shorter by that many seconds. The first shot doesn't have it. |
+
+Put a fade in on your first shot and a fade out on your last for a classic open and close. The soundtrack dips with each shot's fades too. These settings only change the final video, so you can adjust them and click **Re-Assemble** without rendering again.
 
 ### Lock a shot
 
@@ -510,7 +569,7 @@ If a render looks suspect, Storyboard says so rather than hiding it. A shot is o
 2. Open **Final Video** and click **Re-Assemble** (or the **Re-Assemble** button in the top bar).
 3. Click **Download** to save it, or **Open** to view it.
 
-Shots that haven't been rendered are left out, and the video is marked **Incomplete** with the missing shots named. The **Continuity, dialogue & cut** panel has fades, crossfades and audio level settings.
+Shots that haven't been rendered are left out, and the video is marked **Incomplete** with the missing shots named. Fades and crossfades are set per shot, in each shot's **Trim and fades for the final cut** panel (section 12).
 
 ### Back up or share a project
 

@@ -8,6 +8,7 @@ this layer — orchestrator, HTTP API, front end — is written against
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from .comfyui_backend import ComfyUIBackend
 from .h3c_backend import H3cBackend
 from .mflux_backend import MfluxStills, WithMfluxStills, load_engines as load_mflux_engines
 from .vpipe_backend import VpipeBackend
+from .recreation_backend import WithRecreationAdapters
 
 __all__ = ["Backend", "VpipeBackend", "ComfyUIBackend", "H3cBackend",
            "build_backend", "BACKEND_IDS"]
@@ -42,6 +44,17 @@ def build_backend(kind: str, *, vpipe_binary: Path, workspace: Path,
                            workspace=workspace, options=h3c_options)
     else:
         raise ValueError(f"unknown backend: {kind!r} (expected one of {BACKEND_IDS})")
+    adapters = {}; masked_turbo = ''; tools_python = ''
+    if project_root is not None:
+        try:
+            recreation_config = json.loads((Path(project_root) / "server-config.json").read_text())
+            adapters = recreation_config.get("h3RecreationAdapters", {})
+            masked_turbo = recreation_config.get('h3RecreationMaskedTurbo', '')
+            tools_python = recreation_config.get('h3RecreationToolsPython', '')
+        except (OSError, ValueError):
+            pass
+    adapter_vpipe = inner if kind == "vpipe" else VpipeBackend(binary=vpipe_binary, workspace=workspace, h3_turbo=vpipe_h3_turbo)
+    inner = WithRecreationAdapters(inner, adapter_vpipe, adapters, masked_turbo, tools_python)
     if project_root is None:
         return inner
     mflux = MfluxStills(load_mflux_engines(project_root),

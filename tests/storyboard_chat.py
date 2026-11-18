@@ -583,6 +583,52 @@ class ConversationMemoryTests(unittest.TestCase):
         self.assertIn("Settings → Soundtrack", CHAT_SYSTEM_PROMPT)
 
 
+class VideoSkillsTests(unittest.TestCase):
+    def setUp(self):
+        self.board=default_board("Music")
+        self.shot=default_shot(self.board["defaults"])
+        self.board['videoRecreation'] = True
+        self.shot.update(referenceVideos=[{"path":"music/refs/clip.mp4","label":"clip.mp4"}],
+                         followReferenceSinging=True, frames=90, trimOut=.75,
+                         sourceVideo={"path":"music/refs/source.mp4","startFrame":100,"endFrame":172,"fps":24})
+        self.board["styleRefs"]=[{"path":"music/refs/source.mp4","label":"source.mp4"}]
+        self.board["shots"]=[self.shot]
+
+    def test_context_names_video_tokens_singing_and_import_timing(self):
+        ctx=compact_board_context(self.board,self.shot['id'])
+        shot=ctx['shots'][0]
+        self.assertTrue(shot['followReferenceSinging'])
+        self.assertEqual(shot['referenceVideos'][0]['token'],'<Video 1>')
+        self.assertEqual(shot['sourceVideo']['startFrame'],100)
+        self.assertEqual(shot['trimOut'],.75)
+        self.assertEqual(shot['cutSeconds'],3)
+        self.assertEqual(ctx['referenceLibrary'][0]['path'],'music/refs/source.mp4')
+
+    def test_ad_can_update_singing_trim_and_known_video_references(self):
+        actions=validate_actions([{'tool':'update_shot','shotId':self.shot['id'],'fields':{
+            'followReferenceSinging':True,'trimOut':18,'referenceVideos':[{'path':'music/refs/source.mp4','url':'evil'}]}}],self.board)
+        fields=actions[0]['fields']
+        self.assertTrue(fields['followReferenceSinging'])
+        self.assertEqual(fields['trimOut'],18)
+        self.assertNotIn('url',fields['referenceVideos'][0])
+        bad=validate_actions([{'tool':'update_shot','shotId':self.shot['id'],'fields':{
+            'followReferenceSinging':'true','trimIn':-3,'referenceVideos':[{'path':'invented.mp4'}]}}],self.board)
+        self.assertEqual(bad,[])
+
+    def test_import_opens_review_for_known_video_only(self):
+        valid={'tool':'import_video_scenes','referencePath':'music/refs/source.mp4','templateShotId':self.shot['id']}
+        self.assertEqual(validate_actions([valid],self.board),[valid])
+        self.assertEqual(validate_actions([{**valid,'referencePath':'invented.mp4'}],self.board),[])
+        self.assertEqual(validate_actions([{**valid,'templateShotId':'invented'}],self.board),[])
+        from server.storyboard_chat import _separate_render_from_edits
+        edit={'tool':'update_shot','shotId':self.shot['id'],'fields':{'prompt':'New'}}
+        self.assertEqual(_separate_render_from_edits([edit,valid])[0],[edit])
+
+    def test_knowledge_explains_actual_ui_and_singing_constraints(self):
+        for text in ('Add viewpoint','Use video','Detect camera cuts','followReferenceSinging=true','trimOut','no separate video chooser','cannot hear the audio'):
+            self.assertIn(text,CHAT_SYSTEM_PROMPT)
+
+
 class ClipReviewTests(unittest.TestCase):
     """The AD sees the rendered clip as evenly spaced, time-labelled frames."""
 
@@ -641,6 +687,19 @@ class ClipReviewTests(unittest.TestCase):
         self.assertEqual(_chat_clip_frames(self.board, None, "review scene 1", self.data, out), ([], []))
         self.board["shots"][0]["outputs"] = ["/media/../../etc/clip.mp4"]
         self.assertIsNone(_rendered_clip(self.board["shots"][0], self.data))
+
+    def test_ad_samples_reference_video_without_claiming_audio_access(self):
+        from server.storyboard_chat import _chat_reference_video_frames
+        shot=self.render(1)
+        shot['referenceVideos']=[{'path':'review/shots/01/clip.mp4'}]
+        work=Path(self.tmp.name)/'reference-review'
+        work.mkdir()
+        files,labels=_chat_reference_video_frames(self.board,shot['id'],'review source',self.data,work)
+        self.assertEqual(len(files),3)
+        self.assertTrue(all(p.is_file() for p in files))
+        self.assertTrue(all('reference <Video 1>' in label and 'audio is not attached' in label for label in labels))
+        shot['referenceVideos']=[{'path':'../../outside.mp4'}]
+        self.assertEqual(_chat_reference_video_frames(self.board,shot['id'],'',self.data,work),([],[]))
 
     def test_chat_sends_clip_frames_with_the_message(self):
         self.render(1)

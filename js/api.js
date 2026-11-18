@@ -158,6 +158,11 @@ const API = {
   setMfluxModel: (engine, model) =>
     req("POST", "/api/server-settings", { mfluxModel: { engine, model } }),
 
+  previewVideoScenes: (slug, options, onProgress) =>
+    reqEvents(`/api/boards/${encodeURIComponent(slug)}/video-scenes/preview`, options, onProgress),
+  createVideoScenes: (slug, options, onProgress) =>
+    reqEvents(`/api/boards/${encodeURIComponent(slug)}/video-scenes/create`, options, onProgress),
+
   addShot: (slug, patch) =>
     req("POST", `/api/boards/${encodeURIComponent(slug)}/shots`, patch || {}),
 
@@ -196,13 +201,10 @@ const API = {
 
   prepareDialogue: (slug) => req("POST", "/api/prepare-dialogue", { slug }),
 
-  // Speaks one Storyboard AD reply aloud, in whatever voice the board's
-  // defaults name (see `adSpeakerId`). Returns {audioUrl, seconds, ...}.
-  speak: (slug, text) =>
-    req("POST", `/api/boards/${encodeURIComponent(slug)}/speak`, { text }),
-
   render: (slug, shotIds, board) =>
     req("POST", "/api/render", { slug, shotIds, board }),
+  recreationPlan: (slug) => req("POST", "/api/recreation/plan", {slug}),
+  prepareRecreation: (slug, adapter, steps, render, board, protectSource = false) => req("POST", "/api/recreation/prepare", {slug, adapter, steps, render, board, protectSource}),
 
   // Seed comparison: the same shot at several seeds, rendered into takes
   // beside it — never over its own clip until one is picked.

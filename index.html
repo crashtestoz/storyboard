@@ -79,37 +79,37 @@
     <aside class="rail">
 
       <section class="panel">
+        <label class="toggle">
+          <input type="checkbox" id="videoRecreation">
+          <span class="toggle-track"></span>
+          <span>Video recreation</span>
+        </label>
+        <div class="field-note">Enable for this project to import video scenes and mimic reference performances.</div>
+      </section>
+
+      <section class="panel">
         <div class="pane-head pane-head-with-note">
           <div class="card-heading"><span class="card-heading-title">Scene description</span><span class="card-heading-desc">reused every shot</span></div>
-          <div class="header-spacer"></div>
-          <span id="sceneWandSlot"></span>
         </div>
-        <textarea id="sceneDescription" rows="5"
+        <textarea id="sceneDescription" rows="5" readonly title="Click to edit in a larger window"
           placeholder="Subject appearance and scene details that should stay true across every shot."></textarea>
-        <div class="proposal-slot" id="sceneProposalSlot"></div>
       </section>
 
       <section class="panel">
         <div class="pane-head pane-head-with-note">
           <div class="card-heading"><span class="card-heading-title">Render style</span><span class="card-heading-desc">reused in every shot</span></div>
-          <div class="header-spacer"></div>
-          <span id="renderStyleWandSlot"></span>
         </div>
-        <textarea id="renderStyle" rows="5"
+        <textarea id="renderStyle" rows="5" readonly title="Click to edit in a larger window"
           placeholder="e.g. Photorealistic cinematic live action, natural textures and lighting."></textarea>
-        <div class="proposal-slot" id="renderStyleProposalSlot"></div>
         <div class="field-note">Applied to video generation together with the Scene description. Create Image follows this style unless its image setting overrides it.</div>
       </section>
 
       <section class="panel">
         <div class="pane-head pane-head-with-note">
           <div class="card-heading"><span class="card-heading-title">Background sound effects</span><span class="card-heading-desc">rendered by H3 into every shot · music goes in Settings → Soundtrack</span></div>
-          <div class="header-spacer"></div>
-          <span id="soundscapeWandSlot"></span>
         </div>
-        <textarea id="soundscape" rows="5"
+        <textarea id="soundscape" rows="5" readonly title="Click to edit in a larger window"
           placeholder="The ambient bed under every clip — e.g. “Deep engine roar, rushing wind, the hiss of spray off the water.” Appended after each shot's own description, which is where H3 expects sound cues."></textarea>
-        <div class="proposal-slot" id="soundscapeProposalSlot"></div>
         <label class="toggle rail-toggle">
           <input type="checkbox" id="soundscapeInShots" checked>
           <span class="toggle-track"></span>
@@ -127,7 +127,7 @@
 
       <section class="panel">
         <div class="pane-head pane-head-with-note">
-          <div class="card-heading"><span class="card-heading-title">Style references</span><span class="card-heading-desc">a library; add one to a shot's Reference images to include it in that render</span></div>
+          <div class="card-heading"><span class="card-heading-title">Style references</span><span class="card-heading-desc" id="styleRefsHint">images; use Add viewpoint in a scene to attach one</span></div>
         </div>
         <div class="style-refs" id="styleRefs"></div>
       </section>
@@ -139,6 +139,8 @@
       <div class="strip-wrap">
         <div class="strip-head">
           <div class="card-heading" style="margin:0"><span class="card-heading-title">Storyboard</span><span class="card-heading-desc">drag to reorder · scroll horizontally</span></div>
+          <button class="btn btn-sm" type="button" id="importVideoScenes">Import scenes from video…</button>
+          <button class="btn btn-sm" type="button" id="recreateVideo" hidden>Recreate source…</button>
         </div>
         <div class="strip" id="strip"></div>
       </div>
@@ -168,17 +170,6 @@
             aria-label="Close Storyboard AD">×</button>
         </header>
         <div class="blade-context" id="bladeContext"></div>
-        <div class="blade-speech" id="bladeSpeech">
-          <label class="toggle blade-speech-toggle" id="bladeSpeechToggleWrap">
-            <input type="checkbox" id="bladeSpeechToggle">
-            <span class="toggle-track"></span>
-            <span>Read replies aloud</span>
-          </label>
-          <select id="bladeSpeechVoice" title="Voice the Storyboard AD speaks replies in">
-            <option value="">Engine default voice</option>
-          </select>
-          <audio id="bladeSpeechAudio" hidden></audio>
-        </div>
         <div class="blade-messages" id="bladeMessages" aria-live="polite"></div>
         <form class="blade-composer" id="bladeComposer">
           <textarea id="bladeInput" rows="3"
@@ -218,6 +209,23 @@
       <div class="modal-select" id="pickerSelect" hidden></div>
       <div class="modal-pager" id="pickerPager" hidden></div>
       <div class="modal-foot" id="pickerFoot"></div>
+    </div>
+  </div>
+
+  <div id="fieldEditor" class="modal" hidden>
+    <div class="modal-card field-editor-card" role="dialog" aria-modal="true" aria-labelledby="fieldEditorTitle">
+      <div class="modal-head">
+        <span id="fieldEditorTitle">Edit</span>
+        <span class="hint-inline" id="fieldEditorSub"></span>
+        <div class="header-spacer"></div>
+        <span id="fieldEditorWandSlot"></span>
+        <button class="btn btn-sm btn-primary" id="fieldEditorClose" type="button">Done</button>
+      </div>
+      <div class="modal-body field-editor-body">
+        <textarea id="fieldEditorText" spellcheck="true"></textarea>
+        <div class="proposal-slot" id="fieldEditorProposalSlot"></div>
+      </div>
+      <div class="modal-foot">Changes are saved as you type. Press Esc or Done to close.</div>
     </div>
   </div>
 

@@ -36,11 +36,11 @@ const result = await evaluate(`(async () => {
     assert(preview.model === 'ref2va' && preview.references[0].name === 'Previous scene', 'Resolved preview identifies reference');
     const host = document.createElement('div'); document.body.appendChild(host);
     renderCutSettings(host,false);
-    const crossfade = [...host.querySelectorAll('label')].find(e => e.textContent.includes('Crossfade'));
-    crossfade.querySelector('input').value = '0.25';
-    crossfade.querySelector('input').dispatchEvent(new Event('change'));
+    assert(![...host.querySelectorAll('label')].some(e => e.textContent.includes('Crossfade')), 'Fades and crossfade are per shot, not in the project panel');
+    state.board.shots[1].crossfadeSeconds = .25;
+    markDirty();
     await saveNow();
-    assert((await API.getBoard(slug)).board.assembly.transitionSeconds === .25, 'Cut settings persist');
+    assert((await API.getBoard(slug)).board.shots[1].crossfadeSeconds === .25, 'Per-shot crossfade persists');
     const prepare = [...host.querySelectorAll('button')].find(e => e.textContent === 'Prepare all dialogue');
     assert(prepare, 'Batch speech action exists');
     const status = await API.prepareDialogue(slug);

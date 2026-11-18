@@ -23,6 +23,9 @@ import hashlib
 import json
 import re
 import shutil
+from .cast_appearance import selected_parts
+from .video_recreation import enabled as video_recreation_enabled, effective_shot, repair_imported_timing
+from urllib.parse import urlencode
 import subprocess
 import time
 import uuid
@@ -182,6 +185,9 @@ def _collect_media_usages(board: dict[str, Any]) -> dict[str, list[str]]:
         for ref_idx, ref in enumerate(shot.get("referenceImages") or [], start=1):
             _add_usage(usages, ref, f"Shot reference {ref_idx}",
                        index=idx, shot=shot)
+        _add_usage(usages, shot.get("sourceVideo"), "Video import source", index=idx, shot=shot)
+        for ref_idx, ref in enumerate(shot.get("referenceVideos") or [], start=1):
+            _add_usage(usages, ref, f"Video reference {ref_idx}", index=idx, shot=shot)
         for cid in shot.get("characterIds") or []:
             ch = characters.get(cid)
             if not ch:
@@ -277,6 +283,7 @@ def render_fingerprint(shot: dict[str, Any], board: dict[str, Any], *,
     fingerprints recorded under it can be recognised (see
     ``matches_pre_library_fix``); nothing else should pass it.
     """
+    shot = effective_shot(shot, board)
     defaults = board.get("defaults") or {}
     legacy = _library_refs is not None
     library = list(_library_refs or [])
@@ -305,7 +312,7 @@ def render_fingerprint(shot: dict[str, Any], board: dict[str, Any], *,
         "dialogueVoice": shot.get("dialogueVoice", ""),
         "dubMode": shot.get("dubMode", "mix"),
         "voices": [{"id": c.get("id"), "voice": _ref_key(c.get("voice")), "voiceText": c.get("voiceText", "")} for c in board.get("characters", []) if c.get("id") in wanted or c.get("id") == shot.get("speakerId")],
-        "referenceMetadata": [{"tag": r.get("tag", ""), "role": r.get("role", "")} for r in ([shot.get("startRef"), shot.get("endRef")] + (shot.get("referenceImages") or []) + library + [c.get("image") for c in board.get("characters", []) if c.get("id") in wanted]) if isinstance(r, dict)],
+        "referenceMetadata": [{"tag": r.get("tag", ""), "role": r.get("role", "")} for r in ([shot.get("startRef"), shot.get("endRef")] + (shot.get("referenceImages") or []) + (shot.get("referenceVideos") or []) + library + [c.get("image") for c in board.get("characters", []) if c.get("id") in wanted]) if isinstance(r, dict)],
         "prompt": (shot.get("prompt") or "").strip(),
         "dialogue": (shot.get("dialogue") or "").strip(),
         "soundNote": (shot.get("soundNote") or "").strip(),
@@ -319,6 +326,14 @@ def render_fingerprint(shot: dict[str, Any], board: dict[str, Any], *,
         "referenceImages": [
             _ref_key(r) for r in (shot.get("referenceImages") or [])
         ],
+        **({"recreationAdapter": shot["recreationAdapter"], "recreationStrength": shot.get("recreationStrength", 1.0)} if shot.get("recreationAdapter") else {}),
+        **({'recreationMasked': True, 'recreationIndividual':bool(shot.get('recreationIndividual')), 'recreationMask': shot.get('recreationMask'),
+            'recreationCaption':shot.get('recreationCaption','')} if shot.get('recreationMasked') else {}),
+        **({"referenceVideos": [_ref_key(r) for r in shot["referenceVideos"]]}
+           if shot.get("referenceVideos") else {}),
+        **({"followReferenceSinging": True} if shot.get("followReferenceSinging") else {}),
+        **({"castIdentityParts": selected_parts(shot)} if isinstance(shot.get("castIdentityParts"), list)
+           else ({"castIdentityScope": "head"} if shot.get("castIdentityScope") == "head" else {})),
         "model": (requested_model := shot.get("model") or defaults.get("model") or "ref2va"),
         # Mirrors vpipe_backend.py's _effective_video_model / app.js's
         # effectiveShotModel: krea2-still, wan-i2v and ltx-2.5 are explicit
@@ -440,6 +455,12 @@ def default_shot(defaults: dict[str, Any] | None = None) -> dict[str, Any]:
         "startRef": None,
         "endRef": None,
         "referenceImages": [],
+        "referenceVideos": [],
+        "followReferenceSinging": False,
+        "recreationAdapter": "",
+        "recreationStrength": 1.0,
+        "castIdentityScope": "full",
+        "castIdentityParts": None,
         # No per-shot "model" field -- the video engine is a project-wide
         # choice (board.defaults.model). H3 always renders through Ref2VA;
         # Start/End frame (manually chosen or chained from a previous shot's
@@ -499,6 +520,7 @@ def default_board(name: str) -> dict[str, Any]:
         "schema": SCHEMA,
         "name": name or "Untitled storyboard",
         "sceneDescription": "",
+        "videoRecreation": False,
         "renderStyle": "",
         "soundscape": "",
         "characters": [],
@@ -517,7 +539,6 @@ def default_board(name: str) -> dict[str, Any]:
             "stillsSeed": 0,
             "tts": "none",
             "llm": "",       # "" means: use the server's default service
-            "adSpeakerId": "",   # cast member whose voice the AD borrows to speak
         },
         "shots": [],
         "finalVideo": None,
@@ -633,6 +654,8 @@ class Store:
     #: in a project's refs/ could not be linked to a character at all.
     LIBRARY_EXTS = {
         "image": {".png", ".jpg", ".jpeg", ".webp"},
+        "video": {".mp4", ".mov", ".webm", ".mkv", ".m4v"},
+        "visual": {".png", ".jpg", ".jpeg", ".webp", ".mp4", ".mov", ".webm", ".mkv", ".m4v"},
         "audio": {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus"},
     }
 
@@ -680,9 +703,12 @@ class Store:
                     "label": path.name,
                     "project": project,
                     "kind": kind,
+                    **({"thumbnailUrl": "/api/video-thumbnail?" + urlencode({
+                        "path": rel_name, "v": f"{path.stat().st_mtime_ns}-{path.stat().st_size}"
+                    })} if path.suffix.lower() in self.LIBRARY_EXTS["video"] else {}),
                     "used": bool(uses),
                     "uses": uses,
-                    "digest": _file_digest(path) if kind == "image" else "",
+                    "digest": _file_digest(path) if path.suffix.lower() in self.LIBRARY_EXTS["image"] else "",
                     "bytes": path.stat().st_size,
                     "modifiedAt": path.stat().st_mtime,
                 }
@@ -1141,13 +1167,14 @@ class Store:
                 changed = changed or new is not ch["image"]
                 ch["image"] = new
         for shot in board.get("shots") or []:
-            for key in ("startRef", "endRef"):
+            for key in ("startRef", "endRef", "sourceVideo"):
                 if shot.get(key):
                     new = self._rehome_ref(slug, shot[key])
                     changed = changed or new is not shot[key]
                     shot[key] = new
-            if isinstance(shot.get("referenceImages"), list):
-                shot["referenceImages"] = rehome_list(shot["referenceImages"])
+            for key in ("referenceImages", "referenceVideos"):
+                if isinstance(shot.get(key), list):
+                    shot[key] = rehome_list(shot[key])
         return changed
 
     # -- import / export -------------------------------------------------- #
@@ -1282,6 +1309,7 @@ class Store:
         so read defensively: never KeyError on a board written by an older
         version or edited by hand.
         """
+        board.setdefault("videoRecreation", video_recreation_enabled(board))
         board.setdefault("schema", SCHEMA)
         board.setdefault("name", "Untitled storyboard")
         board.setdefault("sceneDescription", "")
@@ -1321,10 +1349,8 @@ class Store:
         defaults.setdefault("stillsSeed", 0)
         defaults.setdefault("tts", "none")
         defaults.setdefault("llm", "")
-        # Which cast member's reference voice the Storyboard AD borrows when
-        # reading its replies aloud — "" means the TTS engine's own default
-        # voice, since the AD is not itself a character with a recorded clip.
-        defaults.setdefault("adSpeakerId", "")
+        # The Storyboard AD no longer reads replies aloud; drop the old setting.
+        defaults.pop("adSpeakerId", None)
 
         for ch in board.get("characters") or []:
             ch.setdefault("id", new_id("c"))
@@ -1337,6 +1363,7 @@ class Store:
         shots = board.setdefault("shots", [])
         seen: set[str] = set()
         for shot in shots:
+            repair_imported_timing(shot)
             shot.setdefault("id", new_id())
             while shot["id"] in seen:
                 shot["id"] = new_id()
@@ -1370,6 +1397,7 @@ class Store:
             shot.setdefault("startRef", None)
             shot.setdefault("endRef", None)
             shot.setdefault("referenceImages", [])
+            shot.setdefault("referenceVideos", [])
             # No per-shot override exists -- only the project-wide
             # defaults.model above. H3 always renders through Ref2VA, and
             # Start/End frame anchors are derived, never stored, so a
@@ -1395,4 +1423,41 @@ class Store:
             shot.setdefault("renderFingerprint", None)
             shot.setdefault("dialogueSpokenText", "")
             shot.setdefault("dialogueSpokenStyle", "")
+        self._migrate_cut_settings(board)
         return board
+
+    @staticmethod
+    def _migrate_cut_settings(board: dict[str, Any]) -> None:
+        """Move the old project-wide cut settings onto the shots they meant.
+
+        Fades and crossfades are now set per shot (its Trim panel). Fade from
+        black was the start of the cut, so it is the first shot's fade in; fade
+        to black the last shot's fade out; the project crossfade is every
+        shot's crossfade from the one before. Audio-edge fades and "match scene
+        audio levels" no longer exist and are dropped. Runs on every load but
+        only does anything while an old key is still there.
+        """
+        assembly = board.get("assembly")
+        if not isinstance(assembly, dict):
+            return
+        old = {k: assembly.pop(k) for k in (
+            "transitionSeconds", "audioFadeSeconds", "fadeInBlackSeconds",
+            "fadeOutBlackSeconds", "fadeBlackSeconds", "normalizeAudio") if k in assembly}
+        shots = [s for s in board.get("shots") or [] if isinstance(s, dict)]
+        if not old or not shots:
+            return
+
+        def seconds(value):
+            return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else 0
+
+        both = old.get("fadeBlackSeconds")
+        fade_in = seconds(old.get("fadeInBlackSeconds", both))
+        fade_out = seconds(old.get("fadeOutBlackSeconds", both))
+        cross = seconds(old.get("transitionSeconds"))
+        if fade_in:
+            shots[0].setdefault("fadeInSeconds", fade_in)
+        if fade_out:
+            shots[-1].setdefault("fadeOutSeconds", fade_out)
+        if cross:
+            for shot in shots[1:]:
+                shot.setdefault("crossfadeSeconds", cross)

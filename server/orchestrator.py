@@ -41,6 +41,7 @@ from . import assemble as assembly
 from . import refine as refining
 from .backends.base import Backend, ProgressEvent, ShotPaths
 from .dubbing import mux_speech
+from .llm import ClientGone
 from .render_timings import RenderTimings
 from .store import (
     Store, artifact_filename, default_shot, last_saved_frame, render_fingerprint, slugify,
@@ -1152,6 +1153,8 @@ class Orchestrator:
                     "engine": spec.payload.get("engine") or getattr(self.backend, "id", ""),
                     "steps": spec.payload.get("steps"),
                     "turbo": bool(spec.payload.get("turbo")),
+                    **({'sourceProtection':True} if spec.payload.get('sourceProtection') else {}),
+                    **({'identityPasses':spec.payload['identityPasses']} if spec.payload.get('identityPasses') else {}),
                     # The clip's own geometry: a locked shot reports these
                     # rather than the project's current size (see
                     # render_record.py). Frames is the clip's length, which
@@ -1541,10 +1544,15 @@ class Orchestrator:
             with self._lock:
                 self._refine.update(fields)
 
+        if isinstance(reviewer, refining.Reviewer):
+            reviewer.should_stop = self._cancel.is_set
+
         def work() -> None:
             try:
                 self._refine_loop(slug, shot_id, idx, reviewer, root, note,
                                   max_attempts, pass_percent, draft, checks, critical)
+            except ClientGone:      # Stop pressed while the model was answering
+                note(stopReason="stopped")
             except Exception as exc:  # noqa: BLE001 - reported to the UI
                 note(stopReason="error", stopDetail=f"{type(exc).__name__}: {exc}")
             finally:
@@ -2031,6 +2039,9 @@ class Orchestrator:
     def _pick_thumb(self, spec) -> str | None:
         # a still's own output, else the middle frame of the clip (most
         # settled — the first and last frames of a short clip are the least)
+        if spec.payload.get('thumbnail_path'):
+            thumbnail=Path(spec.payload['thumbnail_path'])
+            if thumbnail.is_file():return self._as_url(thumbnail)
         for p in spec.expected_outputs:
             if p.suffix.lower() in (".jpeg", ".jpg", ".png") and p.exists():
                 return self._as_url(p)

@@ -47,8 +47,9 @@ dub.
    current takes. Render batches perform the same server-side preparation before
    generating video. Native speech is generated during the video render.
 5. Review adjacent scene endings/openings in the scene editor. Set start/end
-   trims there; set crossfade duration, edge audio fades, level matching, and an
-   optional looping background audio file in the final-video panel.
+   trims there, along with each scene's fade in, fade out and crossfade from
+   the previous scene. Set an optional looping background audio file in
+   Settings → Soundtrack.
 6. Render all, or re-assemble existing clips when only cut settings changed.
 
 Selected-scene renders automatically include missing or stale prerequisites,
@@ -172,7 +173,7 @@ Original proposal, for reference:
 Extend `_reference_bindings` and `_ref2va_references` in
 `storyboard/server/backends/vpipe_backend.py` to include the continuity frame.
 Use the same manifest for encoder inputs, numbered prompt references, and the
-Resolved view so labels cannot drift from actual input order.
+Prompt tab so labels cannot drift from actual input order.
 
 Keep these roles explicit in the prompt:
 

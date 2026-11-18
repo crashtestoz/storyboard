@@ -131,7 +131,7 @@ def plan(board: dict[str, Any], project_dir: Path) -> dict[str, Any]:
         return out
     if missing:
         return out
-    options = {"transitionSeconds": (board.get("assembly") or {}).get("transitionSeconds"),
+    options = {"fades": assembly.clip_fades(board, project_dir),
                "trims": assembly.clip_trims(board, project_dir)}
     try:
         _, total = assembly.cut_timings([clip for _, clip in parts], options)
