@@ -6848,7 +6848,7 @@ function renderEditorBody() {
           ? "Wan 2.2 wires Start frame directly to the model's image-to-video input, and requires one — this checkpoint has no text-only mode, and rendering without a Start frame set will fail. End frame is not sent — Wan has no port for one. Separate Cast, style and shot-reference images are not sent either."
           : modelNow === "ltx-2.5"
           ? "LTX-2.5 has a genuine text-only mode, so Start/End frame are optional here — but when set, each is wired straight to the model as a hard anchor (the opening/closing frame IS that picture), not a soft reference. Separate Cast, style and shot-reference images are not sent — describe appearance in the prompt instead."
-          : "The Start frame is described to H3 as the clip's first frame, and the clip opens close to it when the prompt's opening composition agrees with it. Cast portraits and shot references set identity and look for the whole clip."
+          : "The Start frame is described to H3 as the clip's first frame and the End frame as its last. The clip opens (or ends) close to that picture when the prompt describes a composition that agrees with it. Cast portraits and shot references set identity and look for the whole clip."
       )
     );
     lower.appendChild(refPanel);
