@@ -3573,7 +3573,7 @@ function renderRefineBlock(r, turn) {
   box.appendChild(el("div", "chat-refine-head",
     live ? `Auto-refine · scene ${r.number} — ${r.phase || "working"}`
          : `Auto-refine · scene ${r.number} — ${{
-             passed: "passed", "max-attempts": "ran out of attempts", "no-change": "nothing left to change",
+             passed: "passed", "max-attempts": "ran out of attempts", "draft-only": "passed as a draft only", "no-change": "nothing left to change",
              stopped: "stopped", "render-failed": "render failed", error: "error",
            }[r.stopReason] || "finished"}`));
   if (r.checks && r.checks.length) {
@@ -3607,12 +3607,14 @@ function renderRefineBlock(r, turn) {
         `${ok}/${crit.length} critical`));
     }
     if (a.reseeded) row.appendChild(el("span", "chat-refine-tag", "new seed"));
+    if (a.full && a.confirms) row.appendChild(el("span", "chat-refine-tag", `full quality · confirms #${a.confirms}`));
+    else if (a.full && r.draft) row.appendChild(el("span", "chat-refine-tag", "full quality"));
     if (isBest) row.appendChild(el("span", "chat-refine-tag", "best"));
     box.appendChild(row);
     if (a.clipUrl) {
       const play = el("details", "chat-refine-clip");
       remember(play, `clip${a.n}`);
-      play.appendChild(el("summary", null, "Play draft"));
+      play.appendChild(el("summary", null, a.full ? "Play clip" : "Play draft"));
       let video = null;
       // The <video> is only built once opened, so a long run is not N players.
       const mount = () => {

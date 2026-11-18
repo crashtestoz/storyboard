@@ -130,6 +130,37 @@ class RefineLoopTests(unittest.TestCase):
         self.refine(FakeReviewer([100]), draft=False)
         self.assertEqual(self.backend.prepared[0][1], False)
 
+    # A Turbo draft is a different model from the final, so a pass on one is
+    # confirmed with a full-quality render before the run calls it a pass.
+    def test_turbo_draft_pass_is_confirmed_at_full_quality(self):
+        self.backend.draft_turbo = lambda: 4
+        r = self.refine(FakeReviewer([50, 100, 100], ["v2"]), max_attempts=2)
+        self.assertEqual(self.backend.prepared, [("Something happens, take 2.", True),
+                                                 ("v2", True), ("v2", False)])
+        self.assertEqual((r["stopReason"], r["best"]), ("passed", 3))
+        self.assertEqual([(a["full"], a["confirms"]) for a in r["attempts"]],
+                         [(False, None), (False, None), (True, 2)])
+        self.assertEqual(r["proposal"]["fields"], {"prompt": "v2"})
+
+    def test_failed_confirmation_carries_on_at_full_quality(self):
+        self.backend.draft_turbo = lambda: 4
+        r = self.refine(FakeReviewer([100, 50, 100], ["v2"]), max_attempts=3)
+        self.assertEqual([d for _, d in self.backend.prepared], [True, False, False])
+        self.assertEqual((r["stopReason"], r["best"]), ("passed", 3))
+        self.assertIn("(full quality)", r["summary"])
+
+    def test_draft_only_pass_is_reported_as_such(self):
+        self.backend.draft_turbo = lambda: 4
+        r = self.refine(FakeReviewer([100, 50]), max_attempts=1)
+        self.assertEqual(r["stopReason"], "draft-only")
+        self.assertEqual(r["best"], 2)          # the full-quality render is the evidence
+        self.assertIsNone(r["proposal"])
+        self.assertIn("passed as a Turbo draft", r["summary"])
+
+    def test_without_turbo_a_draft_pass_stands(self):
+        r = self.refine(FakeReviewer([100]))
+        self.assertEqual((r["stopReason"], len(r["attempts"])), ("passed", 1))
+
     def test_max_attempts_is_the_stop_value(self):
         rev = FakeReviewer([50, 50, 50, 50], ["v2", "v3", "v4"])
         r = self.refine(rev, max_attempts=3)

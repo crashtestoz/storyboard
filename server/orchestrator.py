@@ -1579,7 +1579,18 @@ class Orchestrator:
         seed = None       # None: the shot's own; set once the prompt alone stops helping
         reseeded = False
         history: list[dict[str, Any]] = []
-        for n in range(1, max_attempts + 1):
+        # A Turbo draft runs a different model from the one that renders the
+        # final: fewer steps on a LoRA that trades away some of what the full
+        # model knows about composition. A prompt that passes there has not
+        # been shown to work, so it gets one full-quality render -- on top of
+        # the attempts asked for -- before the run calls it a pass. If that
+        # misses, the attempts left are full quality too: a draft has just
+        # been shown not to predict the final for this shot.
+        turbo_draft = draft and bool(getattr(self.backend, "draft_turbo", lambda: 0)())
+        full, confirming = not draft, False
+        n = 0
+        while True:
+            n += 1
             if self._cancel.is_set():
                 note(stopReason="stopped")
                 return
@@ -1591,13 +1602,16 @@ class Orchestrator:
                 self._queued_because[rid] = f"auto-refine attempt {n} of {max_attempts}"
             attempt: dict[str, Any] = {"n": n, "prompt": prompt, "score": None, "results": [],
                                        "overall": "", "clipUrl": None, "status": "rendering",
-                                       "reason": "", "reseeded": reseeded, "seed": seed}
+                                       "reason": "", "reseeded": reseeded, "seed": seed,
+                                       "full": full, "confirms": n - 1 if confirming else None}
             with self._lock:
                 self._refine["attempts"].append(attempt)
-            note(state="rendering", phase=f"Attempt {n} of {max_attempts}: rendering a "
-                                           f"{'draft' if draft else 'full-quality'} clip")
-            clip = self._refine_render(slug, shot_id, idx, prompt, root / f"attempt-{n}", run, draft,
-                                       seed)
+            note(state="rendering", phase=(
+                f"Attempt {n}: confirming attempt {n - 1}'s prompt at full quality" if confirming
+                else f"Attempt {n} of {max_attempts}: rendering a "
+                     f"{'full-quality' if full else 'draft'} clip"))
+            clip = self._refine_render(slug, shot_id, idx, prompt, root / f"attempt-{n}", run,
+                                       not full, seed)
             if self._cancel.is_set():
                 note(stopReason="stopped")
                 return
@@ -1619,10 +1633,15 @@ class Orchestrator:
                                results=verdict["results"], overall=verdict["overall"])
             history.append(dict(attempt))
             if refining.is_pass(verdict["results"], verdict["score"], pass_percent):
+                if turbo_draft and not full:
+                    full, confirming = True, True
+                    max_attempts += 1       # the confirming render is not one of the user's
+                    continue                # same prompt, same seed, full model
                 note(stopReason="passed")
                 return
-            if n == max_attempts:
-                note(stopReason="max-attempts")
+            was_confirming, confirming = confirming, False
+            if n >= max_attempts:
+                note(stopReason="draft-only" if was_confirming else "max-attempts")
                 return
             if self._cancel.is_set():
                 note(stopReason="stopped")
@@ -1703,19 +1722,27 @@ class Orchestrator:
                 if a["status"] in ("rendering", "reviewing"):
                     a["status"] = "interrupted"
             reviewed = [a for a in r["attempts"] if a["score"] is not None]
-            best = max(reviewed, key=lambda a: (*refining.rank(a), a["n"]), default=None)
+            # Once anything has been rendered on the full model, only those
+            # attempts say what the final will look like.
+            proven = [a for a in reviewed if a.get("full")] or reviewed
+            best = max(proven, key=lambda a: (*refining.rank(a), a["n"]), default=None)
             has_critical = any(refining.critical_counts(a["results"])[1] for a in reviewed)
             reason = r["stopReason"] or "stopped"
             r["stopReason"], r["state"], r["phase"] = reason, "finished", ""
             r["best"] = best["n"] if best else None
             name = f"Scene {r['number']}"
-            scores = ", ".join(f"{a['n']}: {a['score']}%" for a in reviewed) or "none reviewed"
+            mixed = len({bool(a.get("full")) for a in reviewed}) > 1
+            scores = ", ".join(
+                f"{a['n']}: {a['score']}%" + (" (full quality)" if mixed and a.get("full") else "")
+                for a in reviewed) or "none reviewed"
             lead = {
                 "passed": f"{name} {'met every critical check' if has_critical else 'passed its checklist'}"
                           f" on attempt {reviewed[-1]['n'] if reviewed else '?'}.",
                 "max-attempts": f"{name} used all {r['maxAttempts']} attempts without meeting "
                                 + ("every critical check." if has_critical
                                    else f"{r['passPercent']}% of its checks."),
+                "draft-only": f"{name} passed as a Turbo draft, but the same prompt on the full "
+                              "model did not, and no attempts were left to fix it.",
                 "no-change": f"{name}: the model had nothing further to change.",
                 "stopped": f"{name}: stopped.",
                 "render-failed": f"{name}: a draft render failed — {r['stopDetail'] or 'see the render log'}.",
@@ -1723,7 +1750,9 @@ class Orchestrator:
             }.get(reason, f"{name}: finished.")
             text = f"{lead} Scores by attempt — {scores}."
             first = reviewed[0] if reviewed else None
-            if best and first and best["n"] != first["n"] and refining.rank(best) > refining.rank(first):
+            changed = bool(best and first) and (
+                best["prompt"].strip() != first["prompt"].strip() or best.get("seed") is not None)
+            if changed and refining.rank(best) > refining.rank(first):
                 fields = {"prompt": best["prompt"]}
                 if best.get("seed") is not None:
                     fields["seed"] = best["seed"]
