@@ -269,8 +269,8 @@ def test_dialogue_prompting() -> None:
           prompt)
     shot["startRef"] = {"kind": "chain", "from": "s0", "resolved": "x/f.png"}
     prompt = _resolved_prompt(shot, board, with_audio=True, model="ref2va")
-    check("a chained silent shot is told the previous dialogue has ended",
-          "previous scene's dialogue has already ended" in prompt,
+    check("a chained silent shot says nobody speaks, and who keeps quiet",
+          "Nobody speaks in this shot: <Subject 1> keeps lips closed throughout." in prompt,
           prompt)
     check("the no-dialogue sentence is audio-only",
           "There is no dialogue" not in _resolved_prompt(shot, board, with_audio=False, model="ref2va"),
@@ -285,8 +285,8 @@ def test_dialogue_prompting() -> None:
     ]
     shot["prompt"] = "A tracking shot follows Kira from behind."
     prompt = _resolved_prompt(shot, board, with_audio=True, model="ref2va")
-    check("a Ref2VA shot reference set is called out as primary visual context",
-          "shot reference image set is the primary visual reference" in prompt,
+    check("a Ref2VA shot reference is defined as the setting",
+          "is the setting shown in <Picture 1>" in prompt,
           prompt)
     check("a rear-view shot gets no hard-coded camera constraint added",
           "Camera constraint" not in prompt and "facing away" not in prompt,
@@ -297,11 +297,10 @@ def test_dialogue_prompting() -> None:
     check("shot-local Ref2VA references retain shared soundscape",
           "Deep engine roar." in prompt,
           prompt)
-    check("image-backed Ref2VA characters retain Cast details with scene priority",
-          "focused pilot in a worn flight jacket" in prompt and
-          "use the character portrait and Cast description together" in prompt and
-          "Ignore pose and background in the portrait or Cast description" in prompt and
-          "any explicit appearance changes" in prompt,
+    check("image-backed Ref2VA characters are subjects with their Cast details; the shot can change clothing",
+          "is Kira, the character shown in <Picture 2>: a focused pilot in a worn flight jacket" in prompt and
+          "fully_preserved - the identity, face, hair and build" in prompt and
+          "Clothing is retained unless the description of the shot gives different clothing" in prompt,
           prompt)
 
 

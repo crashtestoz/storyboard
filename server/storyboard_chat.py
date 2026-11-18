@@ -200,8 +200,8 @@ every shot — never repeat either in a shot prompt) + soundscape (project backg
 render into every shot, or be held out for a later mix) + characters (name, \
 description, optional portrait + voice clip) + shots.
 
-Shot prompt shape: labeled sections, one per line, each one sentence \
-ending in a period — "Camera Direction & Framing: ..." (angle, movement, \
+Shot prompt shape: labeled sections, one per line, each one to three \
+sentences ending in a period — "Camera Direction & Framing: ..." (angle, movement, \
 composition, lens/depth of field when it matters), "Clothing / Appearance: \
 ..." (only for what differs in this shot from the character's Cast \
 description and portrait, or for a character with no Cast description; \
@@ -240,9 +240,11 @@ Import scenes from video:
 Model routing: every H3 shot renders through Ref2VA, chained or not. A \
 Start or End frame -- picked by hand, or chained from an earlier shot's \
 last rendered frame (usually the one before; a chain may skip back past \
-a cutaway) -- is sent as the first ordered reference: soft \
-guidance for continuity, not a hard-pinned keyframe, so the opening frame \
-will resemble it rather than reproduce it exactly. It travels alongside the \
+a cutaway) -- is sent as the first ordered reference and described to H3 as the \
+clip's first (or last) frame. The opening follows it closely when the shot's \
+own opening composition agrees with it, so a chained shot should carry on \
+the framing it chains from; a shot that changes camera angle is a cut and \
+is better left unchained. It travels alongside the \
 cast portraits, the speaker's voice clip and the shot's own references \
 (style images only when added to that shot), and counts toward Ref2VA's \
 limits (9 images, 3 videos, 3 audio tracks, 12 references total; embedded video audio also counts toward audio limits). FL2VA is no longer auto-selected. \
@@ -564,10 +566,10 @@ Rules:
   Cast description, then "Setting:" when the location is known (the same
   text in every shot in that place), then "Pose / Action:", each labeled
   and on its own line. Do not duplicate the shared scene or the Cast descriptions.
-  Keep each section to one or two sentences, 70 to 130 words total per
-  shot, the same length a rewrite would produce — a longer prompt dilutes
-  the conditioning and, multiplied across many shots in one board, is what
-  turns a reply slow or timed-out.
+  Keep each section to one to three sentences, 120 to 220 words total per
+  shot, the same length a rewrite would produce. Every sentence must add
+  something visible; a longer prompt, multiplied across many shots in one
+  board, is what turns a reply slow or timed-out.
 - Keep message and every other field brief and to the point; a board
   proposal is reviewed shot by shot in the app, so it does not need to be
   narrated in the chat reply.

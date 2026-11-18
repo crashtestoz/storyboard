@@ -78,9 +78,10 @@ class Continuity(unittest.TestCase):
         refs = _ref2va_references(shot, self.board, paths)
         self.assertEqual([Path(r).name for r in refs], ['previous.png','portrait.png','voice.wav'])
         prompt = _resolved_prompt(shot,self.board,model='ref2va')
-        self.assertIn('<Picture 1>: Previous scene', prompt)
-        self.assertIn('<Picture 2>: Fern', prompt)
-        self.assertIn('speaks aloud', prompt)
+        self.assertIn('<Picture 1> is the first frame of [Shot 1], the final frame of the preceding shot.', prompt)
+        self.assertIn('<Subject 1> is Fern, the character shown in <Picture 2>', prompt)
+        self.assertIn('<Audio 1> is the voice-timbre reference for <Subject 1> (S1).', prompt)
+        self.assertIn('<Subject 1> (S1) says: <d>[English] Hello</d>', prompt)
         self.assertTrue(_has_downstream_chain(self.board['shots'][0], self.board))
         # Overwriting a chain-sourced Start frame with a manually chosen one
         # is just an ordinary edit now -- there is no second field left to
@@ -190,10 +191,9 @@ class Continuity(unittest.TestCase):
         prepare_recording(ctx, self.slug, 's1')  # must not raise
 
         prompt = _resolved_prompt(shot, board, model='ref2va')
-        self.assertIn('in a voice that fits the character and scene', prompt)
-        self.assertNotIn('natural jaw and lip movement', prompt)
-        self.assertNotIn('dubbed separately', prompt)
-        self.assertIn('Dialogue priority:', prompt)
+        self.assertIn('(S1) says: <d>[English] Hello</d>', prompt)
+        self.assertNotIn('<Audio 1>', prompt)           # no clip to clone from
+        self.assertNotIn('silently mouths', prompt)     # and not left for a dub
 
     def test_native_dialogue_with_no_voice_does_not_relay_a_stale_dub(self):
         # Regression guard for the voiceClonedNatively -> nativeDialogueSpoken

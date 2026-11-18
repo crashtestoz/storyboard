@@ -52,7 +52,7 @@ from typing import Any
 
 FORMATS = ("legacy", "h3-ir")
 
-_format = "legacy"
+_format = "h3-ir"
 
 # The four paragraph labels this app's own prompt rewriter used to ask for.
 # They are not part of H3's format, so a prompt written that way is turned
@@ -180,6 +180,8 @@ def build(shot: dict, project: dict) -> str:
             ch = s["cast"]
             name = (ch.get("name") or "").strip() or "the character"
             desc = _one_line(ch.get("description") or "")
+            if desc.lower().startswith(name.lower() + ":"):
+                desc = desc[len(name) + 1:].strip()
             definitions.append(_sentence(
                 f"{s['label']} is {name}, the character shown in {s['picture']}"
                 + (f": {desc}" if desc else "")
@@ -412,6 +414,8 @@ def _describe_unpictured(ch: dict) -> str:
     desc = _one_line(ch.get("description") or "")
     if not desc:
         return ""
+    if name and desc.lower().startswith(name.lower() + ":"):
+        return _sentence(desc)
     if not name or desc.lower().startswith(name.lower()):
         return _sentence(desc)
     if re.match(r"(?:an?|the)\s", desc, re.I):

@@ -59,8 +59,9 @@ class ReferenceVideos(unittest.TestCase):
         self.assertNotIn('mouth closed',prompt)
         self.assertNotIn('no vocal sounds of any kind',prompt)
         self.assertNotEqual(before,render_fingerprint(self.shot,self.board))
+        # With no reference video this is an ordinary shot, in H3's own layout.
         self.shot['referenceVideos'] = []
-        self.assertIn('mouth closed',_resolved_prompt(self.shot,self.board,model='ref2va'))
+        self.assertIn('lips closed',_resolved_prompt(self.shot,self.board,model='ref2va'))
 
     def test_non_singing_reference_keeps_background_music_and_separate_appearances(self):
         prompt = _resolved_prompt(self.shot,self.board,model='ref2va')
@@ -110,7 +111,7 @@ class ReferenceVideos(unittest.TestCase):
         prompt = _resolved_prompt(self.shot,self.board,model='ref2va')
         self.assertNotIn('Reference performance priority',prompt)
         self.assertNotIn('Cast appearance selection priority',prompt)
-        self.assertIn('nobody speaks',prompt)
+        self.assertIn('Nobody speaks',prompt)
         self.assertNotEqual(before,render_fingerprint(self.shot,self.board))
         self.assertEqual(self.shot,saved)
         self.board['videoRecreation'] = True

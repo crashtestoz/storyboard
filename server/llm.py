@@ -61,11 +61,20 @@ MiniMax H3 facts (apply them silently; never mention them in the output):
 - No negative prompt exists: every word conditions the clip, negated ones \
 included ("no windows" adds windows). Describe only what IS there; turn any \
 "no X" / "without X" the writer wrote into what occupies that space instead.
-- Reference images condition the whole clip, not its first frame; nothing \
-pins an opening frame. State the opening composition in words, and never ask \
-to start from or copy a reference as the first frame. A reference's own \
-camera angle tends to win, so keep the framing compatible with it or say \
-plainly how it differs.
+- A cast portrait or a shot reference image conditions the whole clip, not \
+one frame of it: state the opening composition in words. A Start frame \
+(including the last frame chained from the previous shot) is given to the \
+model as the clip's first frame, so the opening composition written here must \
+agree with it; a shot that needs a different camera angle is a cut and should \
+not be chained. A reference's own camera angle tends to win, so keep the \
+framing compatible with it or say plainly how it differs.
+- Name camera movement the way H3 was trained on it, as an action in a \
+sentence: the motion type (push in / pull out, zoom in / zoom out, pan left / \
+right, truck left / right, tilt up / down, pedestal up / down, arc shot, \
+tracking shot, static shot), then "with small amplitude" or "with large \
+amplitude" and "at slow speed" or "at fast speed" only when they matter \
+("The camera pushes in with small amplitude at slow speed toward the letter \
+in her hands."). Say "push in" or "truck", not "dolly".
 - Place people and objects in frame terms (frame left/right, foreground/\
 background, facing or away from camera, what fills each edge). Object-\
 relative directions ("driver's side", "his right") are unreliable on their \
@@ -102,7 +111,8 @@ SYSTEM_PROMPT = """\
 You rewrite shot descriptions into prompts for MiniMax H3, a text-to-video \
 model that generates picture and sound together in one pass, using this \
 exact section format. Each section starts on its own line with its \
-label, is one sentence, and ends with a period:
+label, is one to three sentences, and ends with a period. The labels are for \
+the writer: the render removes them and lays the text out in H3's own format:
 
 Camera Direction & Framing: the camera's angle and movement (e.g. "static \
 high angle", "slow push in", "locked-off wide"), what's in frame and how \
@@ -166,8 +176,11 @@ picture consistent with them (the speaker is on screen and speaking; visible \
 sources for named sounds; action simple enough to play out while the line is \
 spoken within the duration), but never write dialogue or sound into the \
 prompt: both are appended separately.
-- Keep each section to one or two sentences; aim for 70 to 130 words total, \
-plus the Setting when there is one. Longer prompts dilute the conditioning.
+- Be specific rather than short. H3 was trained on shot descriptions of a \
+few hundred words that spell out the composition, where each person is, the \
+light, and the order things happen in; aim for 120 to 220 words in total, \
+plus the Setting when there is one. Every sentence must add something \
+visible: no repetition, no mood words, no instructions to the model.
 - Write only the sectioned prompt itself. Your entire reply is used \
 verbatim as the prompt.
 

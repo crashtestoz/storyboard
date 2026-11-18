@@ -22,44 +22,45 @@ class SceneLayers(unittest.TestCase):
                          dialogue='Yes, sir.', dialogueStyle='Quietly.', dialogueSource='native', soundNote='Metal footsteps.')
     def test_layers_and_mapping(self):
         prompt = _resolved_prompt(self.shot,self.board,model='ref2va')
-        for part in ['Shared corridor.', 'Brushed steel plating.', 'Walk through <Picture 1>.', 'Ventilation.', 'Metal footsteps.', 'Quietly.']:
+        for part in ['Shared corridor.', 'Brushed steel plating.', 'Walk through <Subject 2> (the corridor).', '<Subject 2> is the corridor shown in <Picture 1>', 'Ventilation.', 'Metal footsteps.', 'Quietly.']:
             self.assertIn(part,prompt)
         refs = _ref2va_references(self.shot,self.board,ShotPaths(Path('/tmp'),Path('/tmp/shot'),'shot',Path('/tmp')))
         self.assertEqual([Path(r).name for r in refs], ['room.png','steel.png','voice.wav'])
         self.shot['referenceImages'].insert(0,dict(path='other.png'))
-        self.assertIn('Walk through <Picture 2>.',_resolved_prompt(self.shot,self.board,model='ref2va'))
+        self.assertIn('is the corridor shown in <Picture 2>',_resolved_prompt(self.shot,self.board,model='ref2va'))
     def test_recording_excludes_voice_reference(self):
         self.shot['dialogueSource']='recording'
         self.assertFalse(_clones_voice(self.shot,self.board,'ref2va'))
         p=_resolved_prompt(self.shot,self.board,model='ref2va')
-        self.assertIn('dubbed separately',p)
+        self.assertIn('silently mouths the words',p)
+        self.assertNotIn('<Audio 1>',p)
         refs=_ref2va_references(self.shot,self.board,ShotPaths(Path('/tmp'),Path('/tmp/shot'),'shot',Path('/tmp')))
         self.assertNotIn('/tmp/voice.wav',refs)
         self.assertEqual(default_shot()['dialogueSource'],'recording')
 
     def test_native_dialogue_overrides_quiet_soundscape(self):
         prompt = _resolved_prompt(self.shot, self.board, model='ref2va')
-        self.assertIn('speaks aloud, with the voice identity of the reference clip', prompt)
-        self.assertIn('Dialogue priority:', prompt)
+        self.board['soundscape'] = 'Quiet room, no speech.'
+        prompt = _resolved_prompt(self.shot, self.board, model='ref2va')
+        self.assertIn('<Subject 1> (S1) speaks with the voice timbre referenced from <Audio 1>.', prompt)
+        self.assertIn('<Subject 1> (S1) says: <d>[English] Yes, sir.</d>', prompt)
     def test_voice_direction_comes_last_and_overrides_the_clip(self):
         self.shot['dialogueStyle'] = 'Anxious, voice breaking with disappointment.'
         prompt = _resolved_prompt(self.shot, self.board, model='ref2va')
-        direction = prompt.rindex('Voice direction for')
-        self.assertGreater(direction, prompt.rindex('reference voice clip sets only who they sound like'))
-        self.assertIn('How the line sounds comes only from this direction', prompt)
-        self.assertTrue(prompt.endswith('It also overrides the tone, volume and pace of the reference voice clip.'))
-        self.assertIn('Anxious, voice breaking with disappointment. How the line', prompt)
-        self.assertNotIn('sets how they sound', prompt)
+        # The clip gives the timbre only; the delivery is the shot's own direction.
+        self.assertIn('without copying the original signal, its words or its delivery', prompt)
+        direction = prompt.index('How <Subject 1> (S1) delivers the line: Anxious, voice breaking with disappointment.')
+        self.assertGreater(direction, prompt.index('speaks with the voice timbre referenced from <Audio 1>'))
+        self.assertLess(direction, prompt.index('<d>[English]'))
 
     def test_tagged_reference_is_named_by_its_tag(self):
         self.shot['referenceImages'].append(dict(path='headset.png', tag='vr-headset'))
         prompt = _resolved_prompt(self.shot, self.board, model='ref2va')
-        self.assertIn('vr-headset reference;', prompt)
-        self.assertNotIn('reference reference', prompt)
+        self.assertIn('is the vr headset shown in <Picture 2>', prompt)
 
     def test_no_direction_no_override_line(self):
         self.shot['dialogueStyle'] = ''
-        self.assertNotIn('Voice direction', _resolved_prompt(self.shot, self.board, model='ref2va'))
+        self.assertNotIn('delivers the line', _resolved_prompt(self.shot, self.board, model='ref2va'))
 
     def test_unknown_and_duplicate_tags(self):
         self.shot['prompt']='Look at @missing.'
@@ -114,7 +115,8 @@ class SceneLayers(unittest.TestCase):
         shot['startRef'] = {'path': 'opening.png'}
         self.assertEqual(_effective_video_model(shot, self.board)[0], 'ref2va')
         prompt = _resolved_prompt(shot, self.board, model='ref2va')
-        self.assertIn('ordered visual references rather than hard-pinned keyframes', prompt)
+        self.assertIn('<Picture 1> is the first frame of [Shot 1].', prompt)
+        self.assertIn('[keyframe completion + reference generation', prompt)
         self.assertNotIn('Picture 1 is the Start frame at 0.00 seconds', prompt)
         bindings = _reference_bindings(shot, self.board, 'ref2va')
         self.assertTrue(any(b['name'] == 'Start frame' for b in bindings))
@@ -128,7 +130,7 @@ class SceneLayers(unittest.TestCase):
         bindings = _reference_bindings(shot, self.board, 'ref2va')
         self.assertTrue(any(b['name'] == 'Previous scene' for b in bindings))
         prompt = _resolved_prompt(shot, self.board, model='ref2va')
-        self.assertIn('Continue naturally from the previous scene reference', prompt)
+        self.assertIn('continuing directly from the end of the preceding shot', prompt)
 
     def test_fl2va_dormant_path_still_builds_its_own_prompt(self):
         # FL2VA is left in place, unreachable through automatic routing, but

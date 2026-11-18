@@ -123,7 +123,7 @@ class EstimateTests(unittest.TestCase):
 
 
 class OnlyThisLineTests(unittest.TestCase):
-    """Native speech is told to stay to the scripted line, once."""
+    """Native speech stays to the scripted line, once (H3's own layout)."""
 
     def prompt(self, **shot):
         from server.backends.vpipe_backend import _resolved_prompt
@@ -140,9 +140,9 @@ class OnlyThisLineTests(unittest.TestCase):
 
     def test_native_line_says_nothing_else_and_how_long_it_takes(self):
         p = self.prompt(dialogueSource="native", frames=243)
-        self.assertIn("Ray speaks only this one line, exactly once", p)
-        self.assertIn("never what they say", p)                 # cloned voice clip
-        self.assertIn("about 3 seconds of this 10-second clip", p)
+        self.assertIn("Ray (S1) says: <d>[English] We aren't going anywhere without you, Sam.</d>", p)
+        self.assertIn("Ray then closes their lips and says nothing more.", p)
+        self.assertIn("about 3 seconds of the 10-second video", p)
 
     def test_non_speaking_cast_is_told_to_stay_silent(self):
         from server.backends.vpipe_backend import _resolved_prompt
@@ -156,19 +156,21 @@ class OnlyThisLineTests(unittest.TestCase):
                  speakerId=ray["id"], dialogue="Come on, get in!", dialogueSource="native")
         board["shots"] = [s]
         p = _resolved_prompt(s, board, with_audio=True, model="ref2va")
-        self.assertIn("Sam is on screen but silent", p)
-        self.assertNotIn("Ray is on screen but silent", p)
+        self.assertIn("Sam never speaks, lips closed throughout.", p)
+        self.assertNotIn("Ray never speaks", p)
+        self.assertNotIn("(S2)", p)                          # no speaker ID for the silent one
         self.assertIn("Sam: blue raincoat", p)               # still cast for the picture
-        self.assertNotIn("previous scene's dialogue has already ended", p)
+        self.assertNotIn("Nobody is speaking as the shot opens", p)
 
     def test_chained_shot_opens_without_speech(self):
         p = self.prompt(dialogueSource="native", frames=124,
                         startRef={"kind": "chain", "from": "x", "resolved": "b/shots/01/frames/frame-0123.png"})
-        self.assertIn("this clip opens with no speech at all, and nobody talks until Ray starts the line", p)
+        self.assertIn("Nobody is speaking as the shot opens.", p)
 
     def test_dubbed_line_is_not_told_to_speak(self):
         p = self.prompt(dialogueSource="recording", frames=124)
-        self.assertNotIn("speaks only this one line", p)
+        self.assertNotIn("<d>", p)
+        self.assertIn("silently mouths the words", p)
 
 
 if __name__ == "__main__":
