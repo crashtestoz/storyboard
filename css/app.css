@@ -505,6 +505,17 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
   gap: 4px;
 }
 
+/* Settings: rarely-changed fields folded under one line. */
+.settings-more { margin-top: var(--sp-3); }
+.settings-more > summary {
+  cursor: pointer;
+  color: var(--text-muted, var(--text-faint));
+  font-size: var(--fs-sm, 0.85rem);
+  padding: var(--sp-1) 0;
+}
+.settings-more > summary:hover { color: var(--text); }
+.settings-more[open] > summary { margin-bottom: var(--sp-2); }
+
 /* Final video tab: the cut settings card. The whole heading row is the
    toggle; the chevron turns when it opens. */
 .cut-settings { padding: 0; }

@@ -1884,12 +1884,6 @@ function wireChrome() {
     render();
   });
 
-  $("#sketchToggle").addEventListener("change", (e) => {
-    state.board.defaults.sketch = e.target.checked;
-    markDirty();
-    render();
-  });
-
   $("#stillsSize").addEventListener("change", (e) => {
     state.board.defaults.stillsSize = e.target.value;
     markDirty();
@@ -4196,8 +4190,7 @@ function renderRail() {
   $("#draftNote").textContent = turboOn
     ? (draftOn ? "Rendering drafts" : "Drafts render") + ` at the full ${cw}×${ch} ` +
       `on the Turbo LoRA (${state.info.backend.turboSteps} steps) — fast but flatter than a final. Final ` +
-      `renders use each scene's own step count on the full model. Sketch ` +
-      `previews still render small.`
+      `renders use each scene's own step count on the full model.`
     : draftOn
     ? `Rendering at ${dw}×${dh}, at each scene's own step count, dialogue and ` +
       `sound effects included. Clip length and seed are unchanged, so the ` +
@@ -4205,25 +4198,6 @@ function renderRail() {
     : `Drafts render at ${dw}×${dh} — only the size drops; steps, clip length ` +
       `and seed stay as set — to check framing, motion, dialogue and sound ` +
       `quickly. Full frame dumps are skipped unless needed for chaining.`;
-
-  // sketch preview — a draft-only sub-option, so it is disabled without one
-  const skt = $("#sketchToggle");
-  const sketchOn = !!state.board.defaults.sketch;
-  skt.checked = sketchOn;
-  skt.disabled = !draftOn;
-  $("#sketchToggleWrap").classList.toggle("disabled", !draftOn);
-  const minFrames = cap && cap.frameRule ? cap.frameRule.minimum : 39;
-  $("#sketchNote").textContent = !draftOn
-    ? `Only applies while Draft mode is on.`
-    : sketchOn
-    ? `Rendering just ${minFrames} frames as a rough pencil-sketch, silent, ` +
-      `then holding them to fill the shot's full length — real motion and ` +
-      `camera move from the actual model, sampled far more coarsely, at a ` +
-      `fraction of the time.`
-    : `Renders only ${minFrames} frames — a rough pencil-sketch pass, ` +
-      `silent — then stretches them to the shot's full length by holding ` +
-      `frames, so composition and camera move are cheap to check before a ` +
-      `full draft.`;
 
   // video engine — a project-wide override of automatic Ref2VA routing (see
   // effectiveShotModel). Only alternate ENGINES belong here; H3's own mode
@@ -4250,6 +4224,8 @@ function renderRail() {
   const rawEngine = state.board.defaults.model || "";
   const chosenEngine = rawEngine === "ref2va" ? "" : rawEngine;
   engineSel.value = chosenEngine;
+  // With one engine there is nothing to choose: h3.c only runs MiniMax H3.
+  $("#videoEngineField").hidden = engineSel.options.length < 2 && !chosenEngine;
   const engineNote = $("#videoEngineNote");
   const engineCap = chosenEngine ? modelCap(chosenEngine) : null;
   if (!chosenEngine) {
@@ -6287,6 +6263,12 @@ function renderEditorBody() {
         el("span", "field-note",
            `🎙 spoken directly in the render, in ${speaker.name}’s cloned voice — no separate dub needed`)
       );
+    } else if (raw.dialogueSource === "native") {
+      // H3 speaks the line itself, so there is no dub to generate or mix.
+      dubRow.appendChild(
+        el("span", "field-note",
+           "🎙 spoken directly in the render — add a voice clip to the speaker in Cast to keep the same voice in every shot")
+      );
     } else {
       // The video model is asked not to generate its own dialogue, but it does
       // not always listen — leaving a second, mumbled voice under the real
@@ -6613,7 +6595,9 @@ function renderEditorBody() {
     const dp = el("div");
     const source = el("select");
     source.setAttribute("aria-label", "Dialogue source");
-    for (const [value, label] of [["recording", "Use separate Dialogue recording (TTS)"], ["native", "H3 native speech (needs cast voice reference)"], ["auto", "Legacy automatic selection"]]) {
+    // "auto" is how older boards stored it; it is only offered to a shot that still has it.
+    for (const [value, label] of [["recording", "Use separate Dialogue recording (TTS)"], ["native", "H3 native speech (cast voice clip keeps the voice consistent)"], ["auto", "Legacy automatic selection"]]) {
+      if (value === "auto" && raw.dialogueSource && raw.dialogueSource !== "auto") continue;
       const option = el("option", null, label); option.value = value; source.appendChild(option);
     }
     source.value = raw.dialogueSource || "auto";

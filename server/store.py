@@ -1339,7 +1339,9 @@ class Store:
         defaults.setdefault("frames", 124)
         defaults.setdefault("steps", 8)
         defaults.setdefault("draft", False)
-        defaults.setdefault("sketch", False)
+        # Sketch preview was a setting once. With Turbo drafts it bought
+        # nothing a draft does not, so its switch is gone and it stays off.
+        defaults["sketch"] = False
         # Briefly a toggle; drafts now always keep each shot's step count.
         defaults.pop("draftFullSteps", None)
         defaults.setdefault("stillsSize", "small")

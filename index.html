@@ -436,8 +436,8 @@
           </div>
         </div>
         <div class="field" id="resNoteField"></div>
-        <div class="field">
-          <label>Video engine <span class="hint-inline">for every shot without a per-shot override</span></label>
+        <div class="field" id="videoEngineField">
+          <label>Video engine <span class="hint-inline">for every shot</span></label>
           <select id="videoEngine"></select>
           <div class="field-note" id="videoEngineNote"></div>
         </div>
@@ -476,12 +476,6 @@
           <span>Render drafts</span>
         </label>
         <div class="cast-note" id="draftNote" style="margin-top:var(--sp-2)"></div>
-        <label class="toggle" id="sketchToggleWrap" style="margin-top:var(--sp-3)">
-          <input type="checkbox" id="sketchToggle">
-          <span class="toggle-track"></span>
-          <span>Sketch preview <span class="hint-inline">— pencil outlines, silent, fastest</span></span>
-        </label>
-        <div class="cast-note" id="sketchNote" style="margin-top:var(--sp-2)"></div>
         </section>
         </div>
         <div class="settings-pane" data-settings-pane="audio">
@@ -545,6 +539,8 @@
           </select>
         </div>
         <div class="field-note" id="stillsSizeNote"></div>
+        <details class="settings-more" id="stillsAdvanced">
+        <summary>Engine, steps and seed</summary>
         <div class="field">
           <label for="stillsEngine">Engine <span class="hint-inline">for this project · mflux engines are shared by every project on this Mac</span></label>
           <div class="rename-row">
@@ -606,6 +602,7 @@
           <input type="number" id="stillsSeed" min="1" step="1" placeholder="Random">
         </div>
         <div class="field-note" id="stillsSeedNote"></div>
+        </details>
         </section>
         </div>
 
