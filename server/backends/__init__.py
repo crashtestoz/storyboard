@@ -51,6 +51,9 @@ def build_backend(kind: str, *, vpipe_binary: Path, workspace: Path,
             adapters = recreation_config.get("h3RecreationAdapters", {})
             masked_turbo = recreation_config.get('h3RecreationMaskedTurbo', '')
             tools_python = recreation_config.get('h3RecreationToolsPython', '')
+            # "legacy" or "h3-ir": how a plain Ref2VA shot's prompt is laid out.
+            from . import h3_prompt
+            h3_prompt.set_format(recreation_config.get("promptFormat"))
         except (OSError, ValueError):
             pass
     adapter_vpipe = inner if kind == "vpipe" else VpipeBackend(binary=vpipe_binary, workspace=workspace, h3_turbo=vpipe_h3_turbo)

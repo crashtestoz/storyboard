@@ -1694,8 +1694,16 @@ def _resolved_prompt(
     project: dict,
     with_audio: bool = True,
     model: str = "",
+    fmt: str | None = None,
 ) -> str:
-    """Parts in the order MiniMax H3's own examples use.
+    """The prompt a shot is rendered with.
+
+    A plain Ref2VA shot can be written in the layout H3 was trained on
+    instead (``promptFormat`` in server-config.json, or ``fmt`` here); see
+    ``h3_prompt``. Everything below describes the older assembly, which a
+    video recreation shot and every other model still use.
+
+    Parts in the order MiniMax H3's own examples use.
 
     1. the project scene description — subject and style, every shot
     1b. the cast this shot uses — "Name: description", so the shot prompt can
@@ -1728,6 +1736,9 @@ def _resolved_prompt(
     would only compete with the visual description.
     """
     shot = effective_shot(shot, project)
+    from . import h3_prompt
+    if h3_prompt.applies(shot, with_audio, model, fmt):
+        return h3_prompt.build(shot, project)
     parts = []
     if model in ("fl2va", "ltx-2.5"):
         # FL2VA's and LTX-2.5's image inputs are true first/last-frame
