@@ -46,6 +46,9 @@ DEFAULTS: dict[str, Any] = {
     "duckRelease": 0.5,
     # Ask H3 to leave music out of each shot's generated audio.
     "noMusicInShots": False,
+    # An uploaded song that scenes with a sung line perform to: each renders
+    # against its own stretch of the file (see server/song_sync.py).
+    "lipSync": False,
 }
 
 # One generation at a time: two would compete for the same unified memory.
@@ -82,6 +85,7 @@ def settings(board: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError):
         s["seed"] = 0
     s["duck"] = bool(s["duck"])
+    s["lipSync"] = bool(s["lipSync"])
     s["duckDb"] = _clamp(s["duckDb"], 0, 30, 12.0)
     s["duckAttack"] = _clamp(s["duckAttack"], 0, 2, 0.15)
     s["duckRelease"] = _clamp(s["duckRelease"], 0, 5, 0.5)

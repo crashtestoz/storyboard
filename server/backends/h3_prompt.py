@@ -50,6 +50,8 @@ import os
 import re
 from typing import Any
 
+from .. import song_sync
+
 FORMATS = ("legacy", "h3-ir")
 
 _format = "h3-ir"
@@ -147,7 +149,12 @@ def build(shot: dict, project: dict) -> str:
     line = _one_line(shot.get("dialogue") or "")
     speaker = vb.speaker_for(shot, project) if line else None
     has_picture = bool(bindings)
-    clones = bool(line) and vb._clones_voice(shot, project, "ref2va") and has_picture
+    # A sung line performed to the uploaded soundtrack (see song_sync): the
+    # song is the clip's audio, so there is no voice to clone and no line
+    # for H3 to time by itself.
+    sings = bool(line) and has_picture and song_sync.window(shot, project) is not None
+    clones = (bool(line) and not sings
+              and vb._clones_voice(shot, project, "ref2va") and has_picture)
     aloud = bool(line) and (
         vb._clones_voice(shot, project, "ref2va")
         or vb._speaks_line_aloud(shot, project, "ref2va")
@@ -225,6 +232,15 @@ def build(shot: dict, project: dict) -> str:
             f"{end_token} ({last_shot} last frame): fully_preserved - {last_shot} ends on the "
             f"composition, subject positions, setting and lighting of {end_token}."
         )
+    if sings:
+        definitions.append(
+            f"<Audio 1> is the song that plays through the whole video; its lead vocal "
+            f"is sung by {who(speaker)} (S1)."
+        )
+        retention.append(
+            "<Audio 1>: fully_copy - <Audio 1> is reused 1:1 as the target video's "
+            "complete final audio track."
+        )
     if clones:
         definitions.append(
             f"<Audio 1> is the voice-timbre reference for {who(speaker)} (S1)."
@@ -261,7 +277,7 @@ def build(shot: dict, project: dict) -> str:
     if end_token and end_token != start_token:
         tail.append(f"The shot ends on {end_token}.")
     tail.extend(_speech(shot, project, cast, speaker, who, line, clones, aloud,
-                        speaker_on_screen, chained))
+                        speaker_on_screen, chained, sings))
 
     if _SHOT_MARK.search(body):
         # The prompt already lays out its own shots: keep them, one per line.
@@ -282,6 +298,10 @@ def build(shot: dict, project: dict) -> str:
     ) if p) or "Natural ambience of the place and the physical sounds of the actions shown."
     music = ("N/A" if vb.no_music_in_shots(project)
              else "Only the music the soundscape above describes, if any.")
+    if sings:
+        # The reused song is the whole track: nothing is composed around it.
+        soundscape = "The complete audio track is <Audio 1>, copied unchanged."
+        music = "N/A"
 
     if not (definitions or retention):
         # Nothing is referenced: this is the base guide's text-only layout,
@@ -302,8 +322,10 @@ def build(shot: dict, project: dict) -> str:
         tasks.append("reference generation")
     if clones:
         tasks.append("audio reference")
+    if sings:
+        tasks.append("audio reuse")
     summary = _summary(shot, cast, who, subjects, marks, start_token, end_token,
-                       chained, clones, speaker, line, aloud)
+                       chained, clones, speaker, line, aloud, sings)
 
     return "\n\n".join([
         "subject_definitions:\n" + "\n".join(definitions),
@@ -316,7 +338,7 @@ def build(shot: dict, project: dict) -> str:
 
 
 def _summary(shot, cast, who, subjects, marks, start_token, end_token, chained,
-             clones, speaker, line, aloud) -> str:
+             clones, speaker, line, aloud, sings=False) -> str:
     from ..length_estimate import FPS
 
     seconds = int(shot.get("frames") or 0) / FPS
@@ -339,7 +361,9 @@ def _summary(shot, cast, who, subjects, marks, start_token, end_token, chained,
         )
     if end_token and end_token != start_token:
         parts.append(f"It ends on {end_token}.")
-    if line and aloud:
+    if sings:
+        parts.append(f"{who(speaker)} sings along with the song in <Audio 1>.")
+    elif line and aloud:
         parts.append(
             f"{who(speaker)} speaks one line"
             + (", with <Audio 1> as the voice-timbre reference." if clones else ".")
@@ -350,7 +374,7 @@ def _summary(shot, cast, who, subjects, marks, start_token, end_token, chained,
 
 
 def _speech(shot, project, cast, speaker, who, line, clones, aloud,
-            speaker_on_screen, chained) -> list[str]:
+            speaker_on_screen, chained, sings=False) -> list[str]:
     """The sentences about speaking, in the guide's form: the speaker and
     how they sound outside ``<d>``, only the words inside it."""
     from ..length_estimate import FPS, dialogue_seconds
@@ -363,6 +387,17 @@ def _speech(shot, project, cast, speaker, who, line, clones, aloud,
                 f"keep{'s' if len(names) == 1 else ''} lips closed throughout."]
 
     talker = who(speaker)
+    if sings:
+        # The song sets the timing, so no start time, lead-in or "then closes
+        # their lips": the line is simply the words of the vocal being sung.
+        language = _one_line(shot.get("dialogueLanguage") or project.get("dialogueLanguage") or "") or "English"
+        out = [f"{talker} (S1) sings the lead vocal of <Audio 1> throughout, lips and jaw "
+               f"forming every word exactly in time with the song: <d>[{language}] {line}</d>"]
+        silent = [who(c) for c in cast if c is not speaker]
+        if silent:
+            out.append(f"{_join(silent)} never sing{'s' if len(silent) == 1 else ''} or "
+                       f"speak{'s' if len(silent) == 1 else ''}, lips closed throughout.")
+        return out
     if not aloud:
         # The line is recorded separately and laid over the clip afterwards.
         return [f"{talker} silently mouths the words \"{line}\" with natural jaw and lip "

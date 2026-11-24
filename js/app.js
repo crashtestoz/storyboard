@@ -4801,6 +4801,15 @@ function renderSoundtrackSettings() {
       f.appendChild(upload("Soundtrack audio file", (r) => { cut().backgroundAudio = r; }));
     }
     host.appendChild(f);
+    host.appendChild(toggle("Scenes with a line sing to this soundtrack (lip-sync)", !!s.lipSync, (on) => {
+      s.lipSync = on; soundtrackChanged();
+    }));
+    host.appendChild(el("div", "field-note",
+      "For a music video. Each scene with lyrics in Dialogue (H3 native speech) and its own audio muted in the " +
+      "final cut is rendered against its own part of the song, so the singer's lips follow the real vocal. Put " +
+      "the words sung in that part of the song in Dialogue. A scene whose audio is not muted keeps its spoken " +
+      "line as usual. It changes the shot prompt, and moving or trimming an earlier scene changes which part " +
+      "later scenes sing, so they need rendering again."));
   }
 
   host.appendChild(el("div", "card-heading-title soundtrack-subhead", "Mix"));

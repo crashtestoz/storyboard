@@ -56,6 +56,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from .. import song_sync
 from ..dubbing import speaker_for
 from ..soundtrack.board import no_music_in_shots
 from ..video_recreation import effective_shot
@@ -2129,7 +2130,24 @@ def _ref2va_references(
     # cast member's voice clip would just be a second, unlabelled candidate
     # voice for the same line, which is exactly the kind of ambiguity that
     # caused H3 to blend/duplicate a voice instead of cloning one cleanly.
-    if include_audio_refs and shot.get("dialogueSource", "auto") != "recording" and (shot.get("dialogue") or "").strip():
+    # A line sung to the uploaded soundtrack (see song_sync) sends its own
+    # stretch of the song instead: that is the clip's audio, and a voice clip
+    # beside it would be a second voice competing with the vocal. Only with
+    # the trained prompt layout, which is what labels it "fully_copy" -- and
+    # only with a picture, the same condition the prompt builder applies.
+    from . import h3_prompt
+    song = (song_sync.window(shot, project)
+            if include_audio_refs and (images or videos)
+            and h3_prompt.applies(shot, True, "ref2va") else None)
+    if song:
+        segment = song_sync.extract(song, paths.data_dir, paths.abs_dir / song_sync.SEGMENT_NAME)
+        if segment is None:
+            raise ValueError(
+                "This scene sings to the soundtrack, but its part of the song could not be "
+                "cut from the soundtrack file. Check the file in Settings -> Soundtrack."
+            )
+        sounds.append(str(segment))
+    elif include_audio_refs and shot.get("dialogueSource", "auto") != "recording" and (shot.get("dialogue") or "").strip():
         speaker = speaker_for(shot, project)
         if speaker:
             add_sound(speaker.get("voice"))

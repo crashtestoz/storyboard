@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Singing to the soundtrack (server/song_sync.py).
+
+A scene with a sung line performs to its own stretch of an uploaded song:
+checks which stretch that is, that the prompt labels the song as the clip's
+reused audio track, that the stretch (not the voice clip) is what gets sent,
+and that the render fingerprint follows the song and the scene's position.
+
+Run:  python3 tests/song_sync.py
+"""
+
+from __future__ import annotations
+
+import copy
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from server import song_sync                                        # noqa: E402
+from server.backends.base import ShotPaths                          # noqa: E402
+from server.backends.vpipe_backend import _ref2va_references, _resolved_prompt  # noqa: E402
+from server.store import render_fingerprint                         # noqa: E402
+
+
+def board(**soundtrack):
+    cast = [{"id": "c1", "name": "Gwen", "image": {"path": "b/refs/gwen.png"},
+             "description": "A woman with platinum curls.", "voice": {"path": "b/refs/gwen.wav"}}]
+
+    def shot(sid, frames, **more):
+        base = {"id": sid, "frames": frames, "characterIds": ["c1"], "prompt": "Gwen sings on a stage.",
+                "dialogueSource": "native", "dialogue": "", "muteAudio": True}
+        base.update(more)
+        return base
+
+    shots = [
+        shot("intro", 124),                                    # 0.000 - 5.167, nobody sings
+        shot("verse", 192, trimOut=0.5, dialogue="Born on a Tuesday."),      # 5.167 - 12.667
+        shot("chorus", 192, trimIn=0.25, dialogue="Nothing on me."),         # 12.667 - 20.417
+    ]
+    return {
+        "characters": cast, "shots": shots, "defaults": {"model": "ref2va"},
+        "assembly": {"backgroundAudio": {"path": "b/refs/song.wav", "contentHash": "abc123"}},
+        "soundtrack": {"enabled": True, "source": "upload", "lipSync": True, **soundtrack},
+    }
+
+
+def ir(b, s):
+    return _resolved_prompt(s, b, model="ref2va", fmt="h3-ir")
+
+
+class Window(unittest.TestCase):
+    def test_start_is_where_the_clip_falls_in_the_song(self):
+        b = board()
+        verse = song_sync.window(b["shots"][1], b)
+        self.assertAlmostEqual(verse["start"], 124 / 24, places=3)
+        self.assertAlmostEqual(verse["seconds"], 8.0, places=3)
+        # The chorus is cut in 0.25 s late, so its first frame is 0.25 s earlier in the song.
+        chorus = song_sync.window(b["shots"][2], b)
+        self.assertAlmostEqual(chorus["start"], 124 / 24 + 7.5 - 0.25, places=3)
+
+    def test_the_longest_scene_stays_within_the_reference_audio_limit(self):
+        # 362 frames run 15.083 s; H3 rejects reference audio over 15 s.
+        b = board()
+        b["shots"][1]["frames"] = 362
+        self.assertEqual(song_sync.window(b["shots"][1], b)["seconds"], 15.0)
+
+    def test_a_crossfade_pulls_the_scene_earlier(self):
+        b = board()
+        b["shots"][2]["crossfadeSeconds"] = 1.0
+        self.assertAlmostEqual(song_sync.window(b["shots"][2], b)["start"],
+                               124 / 24 + 7.5 - 1.0 - 0.25, places=3)
+
+    def test_only_sung_lines_on_an_uploaded_lip_sync_soundtrack(self):
+        b = board()
+        self.assertIsNone(song_sync.window(b["shots"][0], b))           # no line
+        recorded = dict(b["shots"][1], dialogueSource="recording")
+        self.assertIsNone(song_sync.window(recorded, b))                # dubbed afterwards
+        heard = dict(b["shots"][1], muteAudio=False)
+        self.assertIsNone(song_sync.window(heard, b))                   # a spoken line that is kept
+        for off in ({"lipSync": False}, {"enabled": False}, {"source": "generate"}):
+            self.assertIsNone(song_sync.window(board(**off)["shots"][1], board(**off)), off)
+        nofile = board()
+        nofile["assembly"] = {}
+        self.assertIsNone(song_sync.window(nofile["shots"][1], nofile))
+
+
+class Prompt(unittest.TestCase):
+    def test_the_song_is_the_reused_audio_track(self):
+        b = board()
+        text = ir(b, b["shots"][1])
+        self.assertIn("[reference generation + audio reuse]", text)
+        self.assertIn("<Audio 1> is the song that plays through the whole video; its lead vocal "
+                      "is sung by <Subject 1> (S1).", text)
+        self.assertIn("<Audio 1>: fully_copy - <Audio 1> is reused 1:1", text)
+        self.assertIn("<Subject 1> (S1) sings the lead vocal of <Audio 1> throughout", text)
+        self.assertIn("<d>[English] Born on a Tuesday.</d>", text)
+        self.assertIn("overall_soundscape:\nThe complete audio track is <Audio 1>, copied unchanged.", text)
+        self.assertTrue(text.rstrip().endswith("non_diegetic_music:\nN/A"))
+
+    def test_no_spoken_line_timing_or_voice_clone(self):
+        b = board()
+        text = ir(b, b["shots"][1])
+        for phrase in ("says:", "At about 00:", "voice-timbre", "speaks one line", "closes their lips"):
+            self.assertNotIn(phrase, text)
+
+    def test_a_scene_whose_own_audio_is_kept_still_speaks(self):
+        b = board()
+        b["shots"][1]["muteAudio"] = False
+        text = ir(b, b["shots"][1])
+        self.assertIn("says: <d>[English] Born on a Tuesday.</d>", text)
+        self.assertNotIn("fully_copy", text)
+
+    def test_off_leaves_the_spoken_line_as_it_was(self):
+        b = board(lipSync=False)
+        text = ir(b, b["shots"][1])
+        self.assertIn("says: <d>[English] Born on a Tuesday.</d>", text)
+        self.assertNotIn("audio reuse", text)
+        self.assertNotIn("fully_copy", text)
+
+    def test_a_scene_without_a_line_is_untouched(self):
+        b = board()
+        self.assertEqual(ir(b, b["shots"][0]), ir(board(lipSync=False), b["shots"][0]))
+
+
+class References(unittest.TestCase):
+    def setUp(self):
+        # Resolved: references come back as real paths, and macOS temp folders are symlinked.
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        refs = self.tmp / "b" / "refs"
+        refs.mkdir(parents=True)
+        (refs / "gwen.png").write_bytes(b"png")
+        (refs / "gwen.wav").write_bytes(b"wav")
+        # 20 s: silent for the first 10, a tone for the rest.
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "aevalsrc='0.5*sin(2*PI*440*t)*gte(t,10)':d=20:s=48000",
+                        str(refs / "song.wav")], check=True)
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+
+    def paths(self, n):
+        d = self.tmp / "b" / "shots" / f"{n:02d}"
+        d.mkdir(parents=True, exist_ok=True)
+        return ShotPaths(workspace=self.tmp, abs_dir=d, rel_dir=f"b/shots/{n:02d}", data_dir=self.tmp)
+
+    def loudness(self, path, start, seconds):
+        out = subprocess.run(["ffmpeg", "-v", "info", "-ss", str(start), "-t", str(seconds), "-i", str(path),
+                              "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True).stderr
+        return float(out.split("mean_volume:")[1].split("dB")[0])
+
+    def test_the_scene_sends_its_stretch_of_the_song_not_the_voice_clip(self):
+        b = board()
+        refs = _ref2va_references(b["shots"][1], b, self.paths(2))
+        segment = self.paths(2).abs_dir / song_sync.SEGMENT_NAME
+        self.assertEqual(refs, [str(self.tmp / "b/refs/gwen.png"), str(segment)])
+        length = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                       "-of", "csv=p=0", str(segment)], capture_output=True, text=True).stdout)
+        self.assertAlmostEqual(length, 8.0, places=2)
+        # The verse covers 5.167-13.167 s of the song: the tone starts 4.83 s into the stretch.
+        self.assertLess(self.loudness(segment, 0, 4.5), -60)
+        self.assertGreater(self.loudness(segment, 5.2, 2.5), -20)
+
+    def test_off_sends_the_voice_clip_as_before(self):
+        b = board(lipSync=False)
+        self.assertEqual(_ref2va_references(b["shots"][1], b, self.paths(2)),
+                         [str(self.tmp / "b/refs/gwen.png"), str(self.tmp / "b/refs/gwen.wav")])
+
+    def test_a_missing_song_file_stops_the_render_with_a_reason(self):
+        b = board()
+        (self.tmp / "b/refs/song.wav").unlink()
+        with self.assertRaisesRegex(ValueError, "could not be cut from the soundtrack"):
+            _ref2va_references(b["shots"][1], b, self.paths(2))
+
+    def test_a_stretch_past_the_end_of_the_song_is_padded(self):
+        b = board()
+        b["shots"][0]["frames"] = 362            # pushes the chorus to 22.6-30.6 s, past the 20 s song
+        segment = song_sync.extract(song_sync.window(b["shots"][2], b), self.tmp, self.tmp / "late.wav")
+        length = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                       "-of", "csv=p=0", str(segment)], capture_output=True, text=True).stdout)
+        self.assertAlmostEqual(length, 8.0, places=2)
+
+
+class Fingerprint(unittest.TestCase):
+    def test_follows_the_setting_the_song_and_the_scene_position(self):
+        b = board()
+        on = render_fingerprint(b["shots"][2], b)
+        self.assertNotEqual(on, render_fingerprint(board(lipSync=False)["shots"][2], board(lipSync=False)))
+
+        other_song = copy.deepcopy(b)
+        other_song["assembly"]["backgroundAudio"]["contentHash"] = "def456"
+        self.assertNotEqual(on, render_fingerprint(other_song["shots"][2], other_song))
+
+        moved = copy.deepcopy(b)
+        moved["shots"][1]["trimOut"] = 1.0       # an earlier scene got shorter
+        self.assertNotEqual(on, render_fingerprint(moved["shots"][2], moved))
+        # ... which does not touch a scene before the change.
+        self.assertEqual(render_fingerprint(b["shots"][1], b) != render_fingerprint(moved["shots"][1], moved),
+                         False)
+
+    def test_a_scene_without_a_line_keeps_its_fingerprint(self):
+        b, off = board(), board(lipSync=False)
+        self.assertEqual(render_fingerprint(b["shots"][0], b), render_fingerprint(off["shots"][0], off))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

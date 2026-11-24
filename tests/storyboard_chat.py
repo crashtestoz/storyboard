@@ -720,5 +720,106 @@ class ClipReviewTests(unittest.TestCase):
         self.assertFalse(any(p.exists() for p in sent["images"]))
 
 
+class MusicVideoTests(unittest.TestCase):
+    """Laying scenes along the user's own song: the AD is told how, sees
+    where each scene sits in it, and gives lengths in seconds."""
+
+    def setUp(self):
+        self.board = default_board("Nothing on Me")
+        gwen = default_character("Gwen", "Platinum curls.")
+        self.board["characters"] = [gwen]
+        intro, verse = default_shot(self.board["defaults"]), default_shot(self.board["defaults"])
+        intro.update(title="Intro", frames=124, muteAudio=True)
+        verse.update(title="Verse", frames=192, trimOut=0.5, muteAudio=True, characterIds=[gwen["id"]],
+                     dialogue="Born on a Tuesday.", dialogueSource="native")
+        self.board["shots"] = [intro, verse]
+        self.board["assembly"] = {"backgroundAudio": {"path": "b/refs/song.mp3", "label": "song.mp3"}}
+        self.board["soundtrack"] = {"enabled": True, "source": "upload", "lipSync": True}
+
+    def test_prompt_teaches_the_music_video_workflow(self):
+        for phrase in ("Music video sung to the user's own song", "You cannot hear the song",
+                       "cutSeconds", "muteAudio", 'dialogueSource "native"', "lips stay closed",
+                       "needs no Cast voice clip", "soundtrack.cutLength"):
+            self.assertIn(phrase, CHAT_SYSTEM_PROMPT)
+
+    def test_context_shows_the_song_and_where_each_scene_sits_in_it(self):
+        context = compact_board_context(self.board)
+        self.assertEqual(context["soundtrack"],
+                         {"enabled": True, "source": "upload", "file": "song.mp3", "lipSync": True,
+                          "cutLength": round(124 / 24 + 7.5, 3)})
+        intro, verse = context["shots"]
+        self.assertEqual(intro["cutStart"], 0)
+        self.assertNotIn("singsToSoundtrack", intro)          # nobody sings: left out, like other false flags
+        self.assertEqual(verse["cutStart"], round(124 / 24, 3))
+        self.assertTrue(verse["singsToSoundtrack"])
+        self.assertTrue(verse["muteAudio"])
+        self.assertEqual(verse["cutSeconds"], 7.5)
+
+    def test_a_board_without_a_song_carries_none_of_it(self):
+        plain = default_board("Plain")
+        plain["shots"] = [default_shot(plain["defaults"])]
+        context = compact_board_context(plain)
+        self.assertEqual(context["soundtrack"], {"enabled": False})
+        for key in ("cutStart", "singsToSoundtrack", "muteAudio"):
+            self.assertNotIn(key, context["shots"][0])
+
+    def test_cut_seconds_becomes_legal_frames_and_a_trim(self):
+        gid = self.board["characters"][0]["id"]
+        (action,) = validate_actions([{"tool": "add_shot", "shot": {
+            "title": "Chorus", "prompt": "Gwen sings.", "dialogue": "Nothing on me.", "characterIds": [gid],
+            "dialogueSource": "native", "muteAudio": True, "cutSeconds": 7.9167}}], self.board)
+        shot = action["shot"]
+        self.assertEqual((shot["frames"], shot["trimIn"], shot["trimOut"]), (192, 0.0, 0.0833))
+        self.assertEqual(shot["frames"] % 17, 5)
+        self.assertNotIn("cutSeconds", shot)
+        self.assertEqual((shot["dialogueSource"], shot["muteAudio"]), ("native", True))
+        # Longer than a clip can be: capped at the 15-second limit, nothing trimmed.
+        (long,) = validate_actions([{"tool": "update_shot", "shotId": self.board["shots"][0]["id"],
+                                     "fields": {"cutSeconds": 20}}], self.board)
+        self.assertEqual((long["fields"]["frames"], long["fields"]["trimOut"]), (362, 0.0))
+
+    def test_cut_end_lays_new_scenes_end_to_end_without_drift(self):
+        # The cut so far ends at 124/24 + 7.5 = 12.667 s. Ends copied from a lyric file:
+        ends = ["0:19.1", 23.0, "[00:26.9]", 31.8]
+        actions = validate_actions([{"tool": "add_shot", "shot": {
+            "title": f"Scene {i}", "prompt": "Gwen sings.", "dialogue": "La la.", "cutEnd": end}}
+            for i, end in enumerate(ends)], self.board)
+        at = 124 / 24 + 7.5
+        for action, end in zip(actions, [19.1, 23.0, 26.9, 31.8]):
+            shot = action["shot"]
+            self.assertEqual(shot["frames"] % 17, 5)
+            self.assertNotIn("cutEnd", shot)
+            at += shot["frames"] / 24 - shot["trimIn"] - shot["trimOut"]
+            self.assertLess(abs(at - end), 0.5 / 24 + 1e-6)      # within half a frame, every time
+        # ... and a new scene on a singing board is muted and voiced by the video model.
+        self.assertEqual({(a["shot"]["muteAudio"], a["shot"]["dialogueSource"]) for a in actions},
+                         {(True, "native")})
+
+    def test_new_scene_defaults_only_on_a_board_that_sings(self):
+        self.board["soundtrack"]["lipSync"] = False
+        (action,) = validate_actions([{"tool": "add_shot", "shot": {
+            "title": "Plain", "prompt": "A wide shot.", "dialogue": "Hello."}}], self.board)
+        self.assertNotIn("muteAudio", action["shot"])
+        self.assertNotIn("dialogueSource", action["shot"])
+        # An explicit choice on a singing board is kept.
+        self.board["soundtrack"]["lipSync"] = True
+        (action,) = validate_actions([{"tool": "add_shot", "shot": {
+            "title": "Greeting", "prompt": "She waves.", "dialogue": "Good evening.", "muteAudio": False}}], self.board)
+        self.assertFalse(action["shot"]["muteAudio"])
+
+    def test_a_cut_end_before_the_cut_so_far_is_reported(self):
+        notes = []
+        (action,) = validate_actions([{"tool": "add_shot", "shot": {
+            "title": "Late", "prompt": "Gwen sings.", "cutEnd": 5.0}}], self.board, notes=notes)
+        self.assertNotIn("frames", action["shot"])
+        self.assertTrue(any("already" in n for n in notes))
+
+    def test_bad_values_for_the_new_fields_are_dropped(self):
+        sid = self.board["shots"][0]["id"]
+        actions = validate_actions([{"tool": "update_shot", "shotId": sid, "fields": {
+            "dialogueSource": "sung", "muteAudio": "yes", "cutSeconds": -3, "title": "Intro B"}}], self.board)
+        self.assertEqual(actions, [{"tool": "update_shot", "shotId": sid, "fields": {"title": "Intro B"}}])
+
+
 if __name__ == "__main__":
     unittest.main()

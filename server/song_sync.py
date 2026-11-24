@@ -1,0 +1,126 @@
+"""Singing to the soundtrack: a scene with a sung line performs to its own
+stretch of an uploaded song instead of a voice H3 invents.
+
+Left to itself H3 times a line however it likes, so in a music video the
+lips drift against the real vocal: measured on one eight-second chorus, the
+first line landed 0.6 s early and the second 0.3 s late, which no single
+shift of the clip can fix. H3's Ref2VA prompt guide has a trained answer,
+the ``audio reuse`` task: an ``<Audio N>`` marked ``fully_copy`` becomes the
+clip's own audio track and the subject performs to it.
+
+This module only answers *which* part of the song a shot covers. The prompt
+(``backends/h3_prompt.py``), the reference list
+(``backends/vpipe_backend._ref2va_references``) and the render fingerprint
+(``store.render_fingerprint``) all ask it, so they cannot disagree.
+
+On when the board's soundtrack is an uploaded file with ``lipSync`` set
+(Settings -> Soundtrack). A shot takes part when it has a line that the video
+model voices itself and its own audio is muted in the final cut. A recorded
+(dubbed) line is laid over the clip afterwards and is not a performance of
+the song; and a scene whose audio is kept is one where the words are meant to
+be heard as H3 says them -- a spoken greeting over the intro, say -- rather
+than mimed to a vocal that is not there. A singing scene has to be muted
+anyway: its clip carries its stretch of the song, and the soundtrack plays
+the whole song over the cut.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Any
+
+FPS = 24
+SEGMENT_NAME = "song-segment.wav"
+# H3 refuses reference audio longer than this, and its longest clip (362
+# frames) runs 15.083 s: such a scene gets the first 15 s of its stretch.
+MAX_SECONDS = 15.0
+
+
+def _seconds(value: Any) -> float:
+    try:
+        number = float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if number == number and number > 0 else 0.0
+
+
+def enabled(board: dict[str, Any]) -> bool:
+    """Is this board's soundtrack an uploaded song that scenes sing to?"""
+    s = board.get("soundtrack")
+    if not isinstance(s, dict) or not s.get("enabled") or not s.get("lipSync"):
+        return False
+    if s.get("source") != "upload":
+        return False
+    return bool(((board.get("assembly") or {}).get("backgroundAudio") or {}).get("path"))
+
+
+def cut_start(shot_id: str, board: dict[str, Any]) -> float | None:
+    """Where the shot with *shot_id* begins in the assembled cut, in seconds.
+
+    The same arithmetic as the final cut: each clip keeps its frames less its
+    trims, and a shot that crossfades in from the one before overlaps it by
+    that long (the first clip has nothing to crossfade from).
+    """
+    at = 0.0
+    for index, shot in enumerate(board.get("shots") or []):
+        if index:
+            at -= _seconds(shot.get("crossfadeSeconds"))
+        if shot.get("id") == shot_id:
+            return at
+        at += max(0.0, int(shot.get("frames") or 0) / FPS
+                  - _seconds(shot.get("trimIn")) - _seconds(shot.get("trimOut")))
+    return None
+
+
+def window(shot: dict[str, Any], board: dict[str, Any]) -> dict[str, Any] | None:
+    """The stretch of the song this shot performs: ``{path, start, seconds,
+    hash}``, or None when the shot does not sing to the soundtrack.
+
+    ``start`` is where the clip's first frame falls in the song, so the part
+    a trim-in later removes is still sung in time; it is negative when that
+    frame falls before the song starts.
+    """
+    if not enabled(board):
+        return None
+    if not (shot.get("dialogue") or "").strip() or shot.get("dialogueSource", "auto") == "recording":
+        return None
+    if not shot.get("muteAudio"):
+        return None
+    frames = int(shot.get("frames") or 0)
+    at = cut_start(shot.get("id") or "", board)
+    if at is None or frames <= 0:
+        return None
+    ref = (board.get("assembly") or {}).get("backgroundAudio") or {}
+    return {
+        "path": ref["path"],
+        "start": round(at - _seconds(shot.get("trimIn")), 4),
+        "seconds": round(min(frames / FPS, MAX_SECONDS), 4),
+        "hash": ref.get("contentHash") or "",
+    }
+
+
+def extract(song: dict[str, Any], data_dir: Path, out: Path) -> Path | None:
+    """Write the shot's stretch of the song to *out* and return it, or None
+    when the song file is missing or ffmpeg cannot cut it."""
+    source = Path(data_dir) / song["path"]
+    if not source.is_file():
+        return None
+    out.parent.mkdir(parents=True, exist_ok=True)
+    start, seconds = float(song["start"]), float(song["seconds"])
+    argv = ["ffmpeg", "-v", "error", "-y"]
+    if start > 0:
+        argv += ["-ss", f"{start:.4f}"]
+    argv += ["-i", str(source)]
+    filters = []
+    if start < 0:
+        # The clip opens before the song does: lead in with silence.
+        filters.append(f"adelay={round(-start * 1000)}:all=1")
+    # Pad past the end of the song so the track always covers the whole clip.
+    filters.append(f"apad=whole_dur={seconds:.4f}")
+    argv += ["-af", ",".join(filters), "-t", f"{seconds:.4f}", "-ar", "48000", "-ac", "2", str(out)]
+    try:
+        done = subprocess.run(argv, capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out if done.returncode == 0 and out.is_file() else None

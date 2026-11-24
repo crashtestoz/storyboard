@@ -292,6 +292,18 @@ Under **Mix** you can set the music volume and switch on **Duck the music under 
 
 > **Mute a shot's own audio.** If a shot's built-in sound clashes with your music, open that shot's trim settings and switch on **Mute this shot's audio in the final cut** ([section 12](#12-shot-controls-length-quality-and-seeds)).
 
+### Music videos: singing to your song
+
+With **Use my own audio file**, switch on **Scenes with a line sing to this soundtrack (lip-sync)**. Each scene that has lyrics in Dialogue with **H3 native speech**, and has **Mute this shot's audio in the final cut** switched on, is then rendered against its own part of the song, so the singer's lips follow the real vocal instead of a tune H3 makes up.
+
+- Lay the scenes out so their lengths add up along the song, and put in each scene's Dialogue the words sung in that part of it.
+- Muting is what marks a scene as singing. Its clip carries its part of the song, and the soundtrack plays the whole song over the cut, so the clip's own audio has to stay out.
+- A scene whose audio is not muted keeps its line as ordinary speech, for example a spoken greeting over the intro.
+- Scenes with an empty Dialogue are not affected: nobody sings in them.
+- A scene's part of the song depends on the length and trims of every scene before it. Change an earlier scene and the later singing scenes show as changed and need rendering again.
+
+This needs MiniMax H3 with at least one picture in the scene, such as a cast portrait. It guides the performance; check the lips on a short scene before rendering a whole video.
+
 ---
 
 ## 8. Camera and framing

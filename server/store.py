@@ -34,6 +34,7 @@ from pathlib import Path
 from pathlib import PurePosixPath
 from typing import Any
 
+from . import song_sync
 from .soundtrack.board import no_music_in_shots
 
 BOARD_FILE = "storyboard.json"
@@ -373,6 +374,12 @@ def render_fingerprint(shot: dict[str, Any], board: dict[str, Any], *,
         payload["renderStyle"] = render_style
     if no_music_in_shots(board):
         payload["noMusicInShots"] = True
+    # A scene singing to the soundtrack renders against its own stretch of
+    # the song, so the song and where the scene sits in it decide the clip.
+    # Only present when it applies, like the two above.
+    song = song_sync.window(shot, board)
+    if song:
+        payload["songSync"] = {"audio": song["hash"] or song["path"], "start": song["start"]}
     if legacy:
         payload["styleRefs"] = [_ref_key(r) for r in library]
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
