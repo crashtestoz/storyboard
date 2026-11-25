@@ -426,6 +426,13 @@ def _speech(shot, project, cast, speaker, who, line, clones, aloud,
     # whenever the clip has room for one.
     spare = clip - spoken if clip and spoken else 0.0
     lead_in = min(1.5, max(0.5, spare / 3)) if spare >= 1.0 else 0.0
+    # A line that belongs late in the shot (an arrest after a long action)
+    # carries its own start time in ``dialogueAt``; the automatic lead-in
+    # would otherwise start it during the action that comes first.
+    late = _line_start(shot, clip)
+    if late:
+        lead_in = late
+        out.append(f"Nobody speaks during the first {late:.0f} seconds of the video.")
     when = f"At about 00:{lead_in:06.3f}, " if lead_in else ""
     out.append(f"{when}{talker} (S1) {verb}: <d>[{language}] {line}</d>")
     silent = [who(c) for c in cast if c is not speaker]
@@ -440,6 +447,16 @@ def _speech(shot, project, cast, speaker, who, line, clones, aloud,
         out.append(f"The line takes about {spoken:.0f} seconds of the {clip:.0f}-second "
                    "video; the rest of it has no speech.")
     return out
+
+
+def _line_start(shot: dict, clip: float) -> float:
+    """The shot's own start time for its line (``dialogueAt``, seconds), or
+    0 when it has none or the time does not fall inside the clip."""
+    try:
+        at = float(shot.get("dialogueAt") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return at if clip and 0 < at < clip else 0.0
 
 
 def _describe_unpictured(ch: dict) -> str:

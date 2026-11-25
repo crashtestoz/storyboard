@@ -333,6 +333,8 @@ def render_fingerprint(shot: dict[str, Any], board: dict[str, Any], *,
         **({"referenceVideos": [_ref_key(r) for r in shot["referenceVideos"]]}
            if shot.get("referenceVideos") else {}),
         **({"followReferenceSinging": True} if shot.get("followReferenceSinging") else {}),
+        # Only present when set, so shots without it keep their fingerprint.
+        **({"dialogueAt": shot["dialogueAt"]} if shot.get("dialogueAt") else {}),
         **({"castIdentityParts": selected_parts(shot)} if isinstance(shot.get("castIdentityParts"), list)
            else ({"castIdentityScope": "head"} if shot.get("castIdentityScope") == "head" else {})),
         "model": (requested_model := shot.get("model") or defaults.get("model") or "ref2va"),

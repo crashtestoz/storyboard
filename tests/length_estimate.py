@@ -167,6 +167,16 @@ class OnlyThisLineTests(unittest.TestCase):
                         startRef={"kind": "chain", "from": "x", "resolved": "b/shots/01/frames/frame-0123.png"})
         self.assertIn("Nobody is speaking as the shot opens.", p)
 
+    def test_a_late_line_starts_when_the_shot_says(self):
+        p = self.prompt(dialogueSource="native", frames=362, dialogueAt=9.8)
+        self.assertIn("At about 00:09.800, Ray (S1) says:", p)
+        self.assertIn("Nobody speaks during the first 10 seconds of the video.", p)
+        early = self.prompt(dialogueSource="native", frames=362)
+        self.assertIn("At about 00:01.500, Ray (S1) says:", early)
+        self.assertNotIn("Nobody speaks during the first", early)
+        # a time outside the clip is ignored
+        self.assertIn("At about 00:00.", self.prompt(dialogueSource="native", frames=124, dialogueAt=30))
+
     def test_dubbed_line_is_not_told_to_speak(self):
         p = self.prompt(dialogueSource="recording", frames=124)
         self.assertNotIn("<d>", p)
