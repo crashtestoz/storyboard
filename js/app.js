@@ -4100,7 +4100,11 @@ function renderRail() {
       img.setAttribute("aria-label", r.label || "Video reference");
     } else {
       img.alt = r.label || "";
-      img.addEventListener("click", () => openLightbox(img.src, img.alt));
+      img.addEventListener("click", () => openLightbox(img.src, img.alt, true));
+      // The tile is a scaled-down view: say what size the picture really is.
+      img.addEventListener("load", () => {
+        if (img.naturalWidth) d.title = `${r.label || r.path} (${img.naturalWidth}×${img.naturalHeight}) - click to view large`;
+      });
     }
     d.appendChild(img);
     const x = el("button", "clear-ref", "✕");
@@ -7559,8 +7563,9 @@ const STILL_PHASE_ORDER = ["start"];
 
 /* A generic full-size viewer, built on demand rather than living in
    index.html, since nothing about it is specific to any one dialog. */
-function openLightbox(src, alt) {
-  const overlay = el("div", "lightbox-overlay");
+/* large: show the picture at 800x800 or more (style references). */
+function openLightbox(src, alt, large) {
+  const overlay = el("div", large ? "lightbox-overlay lightbox-large" : "lightbox-overlay");
   const img = el("img", "lightbox-img");
   img.src = src;
   img.alt = alt || "";

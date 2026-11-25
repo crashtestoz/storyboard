@@ -1113,6 +1113,22 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
   border-radius: var(--radius);
   box-shadow: 0 8px 40px rgba(0, 0, 0, 0.5);
 }
+/* A style reference opens at 800x800 or more, whatever its own size and
+   however small the window: the rail tile is only 54px of picture, and the
+   point of opening it is to see what is in it. A window too small for 800px
+   scrolls instead of shrinking the picture (start-aligned with auto margins,
+   so the overflow can be scrolled to; centred overflow cannot). */
+.lightbox-overlay.lightbox-large {
+  overflow: auto;
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.lightbox-overlay.lightbox-large .lightbox-img {
+  flex: none;
+  margin: auto;
+  min-width: 800px;
+  min-height: 800px;
+}
 .stills-label {
   text-align: center;
   font-size: var(--fs-xs);
