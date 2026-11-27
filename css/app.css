@@ -1063,6 +1063,8 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
 
 /* --- stills --------------------------------------------------------------- */
 .cast-generate { display: flex; gap: var(--sp-2); align-items: center; margin-top: var(--sp-2); }
+/* Image and voice sit side by side: a wrapped label would push one slot lower than the other. */
+#castEditor .field-row .field-action-head > label { white-space: nowrap; }
 
 .stills-status {
   color: var(--text-dim);
@@ -2811,6 +2813,7 @@ textarea.ta-compact {
   border-radius: var(--radius, 6px);
 }
 .soundtrack-status audio { width: 100%; margin-top: var(--sp-2); }
+.soundtrack-player { display: block; width: 100%; margin-top: var(--sp-2); }
 .soundtrack-subhead { display: block; margin: var(--sp-4) 0 var(--sp-2); }
 #soundtrackSettings .toggle { margin-top: var(--sp-3); }
 #soundtrackSettings > .field-note { margin-bottom: var(--sp-2); }

@@ -668,15 +668,23 @@
         </div>
         <div class="field-row">
           <div class="field">
-            <label>Reference image <span class="hint-inline">optional</span></label>
+            <!-- The button sits in the label row, above the picture slot: under the slot it
+                 fell below the bottom of the dialog on a window under about 830px tall. -->
+            <div class="field-action-head">
+              <label>Reference image <span class="hint-inline">optional</span></label>
+              <div class="header-spacer"></div>
+              <button class="btn btn-sm" id="castGenerateImage" type="button">Generate image</button>
+            </div>
             <div class="ref-slot" id="castImage"></div>
             <div class="cast-generate">
-              <button class="btn btn-sm" id="castGenerateImage" type="button">Generate image</button>
               <span class="field-note" id="castGenerateNote"></span>
             </div>
           </div>
           <div class="field">
-            <label>Reference voice <span class="hint-inline">optional</span></label>
+            <div class="field-action-head">
+              <label>Reference voice <span class="hint-inline">optional</span></label>
+              <div class="header-spacer"></div>
+            </div>
             <div class="ref-slot" id="castVoice"></div>
           </div>
         </div>

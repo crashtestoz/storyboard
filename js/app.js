@@ -4801,6 +4801,14 @@ function renderSoundtrackSettings() {
       remove.onclick = () => { delete cut().backgroundAudio; soundtrackChanged({ repaint: true }); };
       row.append(el("span", "field-note", ref.label || ref.path.split("/").pop()), remove);
       f.appendChild(row);
+      if (ref.url) {
+        // Play the uploaded file back here, so it can be checked without leaving Settings.
+        const player = el("audio", "soundtrack-player");
+        player.controls = true; player.preload = "none";
+        // A replaced file can keep its name: the content hash stops the browser playing the old one.
+        player.src = ref.contentHash && !ref.url.includes("?") ? `${ref.url}?v=${ref.contentHash.slice(0, 12)}` : ref.url;
+        f.appendChild(player);
+      }
     } else {
       f.appendChild(upload("Soundtrack audio file", (r) => { cut().backgroundAudio = r; }));
     }
@@ -5300,6 +5308,8 @@ async function editCharacter(existing) {
     genBtn.dataset.running = "1";
     genBtn.disabled = true;
     genNote.textContent = "Generating…";
+    // The progress line is under the picture slot, which can be below the fold.
+    genNote.scrollIntoView({ block: "nearest", behavior: "smooth" });
     try {
       const image = await generateReferenceImage(
         { name, description, kind: "character" },
