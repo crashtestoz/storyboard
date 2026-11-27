@@ -778,6 +778,27 @@ class MusicVideoTests(unittest.TestCase):
                                      "fields": {"cutSeconds": 20}}], self.board)
         self.assertEqual((long["fields"]["frames"], long["fields"]["trimOut"]), (362, 0.0))
 
+    def test_the_line_start_inside_a_scene_can_be_set_and_cleared(self):
+        self.assertIn("dialogueAt", CHAT_SYSTEM_PROMPT)
+        verse = self.board["shots"][1]
+
+        def proposed(value):
+            actions = validate_actions([{"tool": "update_shot", "shotId": verse["id"],
+                                         "fields": {"dialogueAt": value, "title": "Verse"}}], self.board)
+            return actions[0]["fields"]
+
+        self.assertEqual(proposed(3.7)["dialogueAt"], 3.7)
+        self.assertEqual(proposed(2)["dialogueAt"], 2.0)
+        self.assertEqual(proposed(0)["dialogueAt"], 0.0)                    # clears it
+        for bad in ("3.7", True, -1, 15.5, float("nan"), None):
+            self.assertNotIn("dialogueAt", proposed(bad))
+        # Unset, the context leaves it out; set, the AD sees it and the clip counts as changed.
+        self.assertNotIn("dialogueAt", compact_board_context(self.board)["shots"][1])
+        before = render_fingerprint(verse, self.board)
+        verse["dialogueAt"] = 3.7
+        self.assertEqual(compact_board_context(self.board)["shots"][1]["dialogueAt"], 3.7)
+        self.assertNotEqual(render_fingerprint(verse, self.board), before)
+
     def test_cut_end_lays_new_scenes_end_to_end_without_drift(self):
         # The cut so far ends at 124/24 + 7.5 = 12.667 s. Ends copied from a lyric file:
         ends = ["0:19.1", 23.0, "[00:26.9]", 31.8]

@@ -211,7 +211,7 @@ Click **+ Add character**.
 | 1 | **Name** (required) | The name you'll use in your prompts. Keep it short and unique. |
 | 2 | **Description** (required) | Age, build, hair, clothes: whatever must stay consistent. Click **Rewrite** to have the AI draft one from the portrait. |
 | 3 | **Voice** | How they sound: "low, dry, slightly gravelly, unhurried". Added to every line they speak. |
-| 4 | **Reference image** | A portrait. Upload one, pick one from your project, or click **Generate image**. |
+| 4 | **Reference image** | A portrait. Upload one, pick one from your project, or click **Generate image**, which sits beside the field's label. Progress shows under the picture. |
 | 5 | **Reference voice** | A short clip of the voice you want, for cloning. |
 | 6 | **What the voice clip says** | The words spoken in that clip. Click **Transcribe** to fill it in automatically. |
 | 7 | **Save** | Saves the character. |
@@ -242,9 +242,12 @@ Open the **Dialogue** tab to give a character a spoken line.
 | --- | --- |
 | **Dialogue source** | *Who* makes the voice. See the table below. |
 | **Spoken words** | The exact line. Use **Rewrite** to adapt it to the speaker's style. |
+| **Line starts at (sec into the clip)** | *When* the line begins, counted from the start of the clip. Leave it at 0 and Storyboard gives the line a short lead-in by itself. |
 | **Voice direction** | *How* it's said: "tired, quiet, slight smile". This is guidance only and isn't spoken aloud. |
 
 If a shot has more than one character, pick who is speaking from the list.
+
+> **A line that comes late.** If something has to happen first (a character walks in, then speaks), set **Line starts at** to the second where the line should begin, for example `4`. The character keeps their lips closed until then. The time has to fall inside the clip. Changing it means the shot needs rendering again.
 
 ### Two ways to make speech
 
@@ -286,6 +289,8 @@ Go to **⚙ Settings → Soundtrack**. Turn on **Add a soundtrack to the final c
 
 ![The Soundtrack settings](images/user-guide/settings-soundtrack.png)
 
+Once you have uploaded your own file, a small player appears under it, so you can listen to it without leaving Settings.
+
 The generator doesn't know film or composer names. Write "slow, tense strings and a low pulse", not "like a famous film theme". The **Rewrite** button turns a reference like that into a proper description.
 
 Under **Mix** you can set the music volume and switch on **Duck the music under dialogue**, which lowers the music whenever someone speaks.
@@ -300,6 +305,7 @@ With **Use my own audio file**, switch on **Scenes with a line sing to this soun
 - Muting is what marks a scene as singing. Its clip carries its part of the song, and the soundtrack plays the whole song over the cut, so the clip's own audio has to stay out.
 - A scene whose audio is not muted keeps its line as ordinary speech, for example a spoken greeting over the intro.
 - Scenes with an empty Dialogue are not affected: nobody sings in them.
+- If a scene starts well before its vocal comes in (the lights go down, then the last line), set **Line starts at** on its Dialogue tab to the second where the singing begins. The singer keeps their lips closed until then. Leave it at 0 when the scene starts just before its first word.
 - A scene's part of the song depends on the length and trims of every scene before it. Change an earlier scene and the later singing scenes show as changed and need rendering again.
 
 This needs MiniMax H3 with at least one picture in the scene, such as a cast portrait. It guides the performance; check the lips on a short scene before rendering a whole video.
@@ -371,6 +377,7 @@ The AD also knows the image/video library, **Add viewpoint**, scene import and r
 - "Review the board for continuity."
 - "Rewrite shot 4 to be more tense."
 - "Add a shot where Mara walks into the café."
+- "In shot 5, make the line start two seconds in."
 - "What's wrong with shot 7?"
 
 The AD never changes your project on its own. Its suggested edits arrive as a card with **Apply changes** and **Discard**. It can't start renders or record voices. It will point you at the right button instead.

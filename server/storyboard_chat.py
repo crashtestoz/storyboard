@@ -231,6 +231,7 @@ Music video sung to the user's own song (no reference video):
 - You cannot hear the song. Scene timing must come from the user: lyrics with line start times (an .lrc file from the song generator, or a list like "0:15.7 Born on a Tuesday"), plus the song's length. Without times, ask for them; never guess where a line falls. Use the words as sung in the recording, which can differ from the written lyrics (lines skipped or repeated).
 - Lay scenes end to end along the song so their cut lengths add up to the song's length. One scene per one or two sung lines is typical (about 6–10 seconds); 15 seconds is the limit. Start each singing scene about 0.4 seconds before its first word. For each new scene give "cutEnd": the time in the song where that scene ends, in seconds or as "m:ss.s" copied from the lyric times (usually the next scene's first word less 0.4 seconds). The app measures from where the scene before it ended and sets a legal frame count and trim, so there is no subtraction for you to do. To change the length of a scene that already exists, give "cutSeconds" (its length in the cut) instead. New scenes on such a board are created muted, and with native speech when they have dialogue, unless you set muteAudio or dialogueSource yourself. Each shot's cutStart in the context is where it begins in the song (it ends at cutStart + cutSeconds), and soundtrack.cutLength is the length of the whole cut so far, which should match the song's length when the layout is complete. Changing one scene's length moves every later scene's stretch of the song, so when retiming, change a neighbour by the opposite amount to keep the rest in place.
 - A singing scene: dialogue = exactly the words sung in that stretch (one line per lyric line, plain punctuation, no section tags), dialogueSource "native", the singer in characterIds. Set muteAudio true on every scene of the video, singing or not, unless its own spoken line is meant to be heard: the soundtrack carries the song over the whole cut.
+- When a singing scene starts more than about a second before its first word (it opens on an action, a pause or an instrumental beat), set dialogueAt to the line's start time in the song minus the scene's cutStart, so the singer keeps their lips closed until the vocal comes in. Leave it unset when the scene starts just before its first word: a wrong time makes the singer miss the opening words.
 - Stretches with no vocal (intro, breaks, outro tail), and lines sung too fast to mouth clearly (roughly more than four syllables a second), are scenes with empty dialogue. Say in Pose / Action that lips stay closed.
 - The usual shape: choruses are the performance (one consistent stage Setting, reused word for word, the singer at a microphone), while verses, pre-choruses and the bridge cut away to the singer in other places that illustrate those particular words. Open and close on the performance so the video has bookends. Vary shot size and camera movement between neighbouring scenes; choruses can repeat a setting but not a framing.
 - Writing the shot prompt for a singing scene: say that the character sings (into the handheld microphone on stage; "sings along to the song, with no microphone" in a cutaway), and tie one or two actions to particular words ("On the second line she points at the camera"). Keep the words themselves out of the prompt — they belong in dialogue. Do not describe the music, the beat or the vocal style; the song supplies those. One person singing per scene; anyone else keeps lips closed.
@@ -551,7 +552,7 @@ second time in the same exchange. Read a board whenever the user's request
 depends on what it contains, rather than guessing from its name.
 
 Rules:
-- Use only the allowed tools and fields. Never invent IDs. Existing-board add_shot/update_shot may also set referenceImages/referenceVideos (lists of known reference objects or paths), followReferenceSinging (boolean), trimIn/trimOut (finite nonnegative seconds; divide a frame count by 24), dialogueSource ("native": the video model voices the line itself, or "recording": a separate TTS take is laid over the clip), muteAudio (boolean: leave the scene's own audio out of the final cut) cutSeconds (the scene's length in the cut, up to 15; the app sets frames and trims to match, so give cutSeconds instead of frames when a scene must last an exact time) and, on add_shot only, cutEnd (where the new scene ends in the cut, in seconds or "m:ss.s"; the app sets its length from where the previous scene ended). Never reset imported trims merely to tidy a duration. import_video_scenes must be proposed alone; it opens review controls without splitting or rendering until the user acts.
+- Use only the allowed tools and fields. Never invent IDs. Existing-board add_shot/update_shot may also set referenceImages/referenceVideos (lists of known reference objects or paths), followReferenceSinging (boolean), trimIn/trimOut (finite nonnegative seconds; divide a frame count by 24), dialogueSource ("native": the video model voices the line itself, or "recording": a separate TTS take is laid over the clip), muteAudio (boolean: leave the scene's own audio out of the final cut), dialogueAt (seconds from the start of the scene's clip to where its line begins, for a line that belongs after an opening action or pause instead of in the first second; it must fall inside the clip, and 0 clears it so the app picks its usual short lead-in; on a scene marked singsToSoundtrack it is where the vocal comes in, and the singer keeps their lips closed until then), cutSeconds (the scene's length in the cut, up to 15; the app sets frames and trims to match, so give cutSeconds instead of frames when a scene must last an exact time) and, on add_shot only, cutEnd (where the new scene ends in the cut, in seconds or "m:ss.s"; the app sets its length from where the previous scene ended). Never reset imported trims merely to tidy a duration. import_video_scenes must be proposed alone; it opens review controls without splitting or rendering until the user acts.
 - Prefer updating an existing shot when it represents the same story beat.
 - To change a word or phrase while leaving the rest of the text alone —
   renaming a prop, swapping a detail, trimming a repeated description — use
@@ -737,7 +738,7 @@ SHOT_FIELDS = {
     "title", "prompt", "soundNote", "dialogue", "dialogueStyle",
     "characterIds", "frames", "steps", "seed", "followReferenceSinging", "trimIn", "trimOut", "castIdentityScope", "castIdentityParts", "recreationAdapter", "recreationStrength",
     "recreationMasked", "recreationIndividual", "recreationCaption",
-    "dialogueSource", "muteAudio",
+    "dialogueSource", "muteAudio", "dialogueAt",
 }
 #: MiniMax H3's clip lengths: 17n + 5 frames, from 22 up to h3.c's 362 (15 s).
 CUT_FPS, CUT_MIN_FRAMES, CUT_MAX_FRAMES = 24, 22, 362
@@ -921,6 +922,8 @@ def compact_board_context(
             "castIdentityParts": selected_parts(shot),
             "trimIn": shot.get("trimIn", 0), "trimOut": shot.get("trimOut", 0),
             "muteAudio": bool(shot.get("muteAudio")),
+            # Only when set: seconds into the clip where the line starts.
+            **({"dialogueAt": shot["dialogueAt"]} if shot.get("dialogueAt") else {}),
             # Only on a board whose scenes sing to an uploaded song: where the
             # scene starts in that song, and whether it performs to it.
             **({"cutStart": round(song_sync.cut_start(shot.get("id") or "", board) or 0, 3),
@@ -1184,7 +1187,7 @@ def _clean_fields(value: Any, allowed: set[str]) -> dict[str, Any]:
         return {}
     out = {key: value[key] for key in allowed if key in value}
     for key in tuple(out):
-        if key not in {"characterIds", "frames", "steps", "seed", "trimIn", "trimOut", "followReferenceSinging", "castIdentityParts", "videoRecreation", "recreationStrength", "recreationMasked", "recreationIndividual", "muteAudio"} and not isinstance(out[key], str):
+        if key not in {"characterIds", "frames", "steps", "seed", "trimIn", "trimOut", "followReferenceSinging", "castIdentityParts", "videoRecreation", "recreationStrength", "recreationMasked", "recreationIndividual", "muteAudio", "dialogueAt"} and not isinstance(out[key], str):
             out.pop(key)
     if "characterIds" in out:
         if isinstance(out["characterIds"], list):
@@ -1222,6 +1225,16 @@ def _clean_fields(value: Any, allowed: set[str]) -> dict[str, Any]:
     for key in ("trimIn", "trimOut"):
         if key in out and (not isinstance(out[key], (int, float)) or isinstance(out[key], bool) or not math.isfinite(out[key]) or out[key] < 0):
             out.pop(key)
+    if "dialogueAt" in out:
+        # Seconds into the clip where the line starts; 0 hands the timing
+        # back to the prompt builder's own short lead-in. No clip is longer
+        # than CUT_MAX_FRAMES, so a later time cannot be meant.
+        at = out["dialogueAt"]
+        if (not isinstance(at, (int, float)) or isinstance(at, bool) or not math.isfinite(at)
+                or not 0 <= at < CUT_MAX_FRAMES / CUT_FPS):
+            out.pop("dialogueAt")
+        else:
+            out["dialogueAt"] = round(float(at), 2)
     return out
 
 

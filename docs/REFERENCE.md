@@ -64,6 +64,8 @@ hear is their cloned voice, not a generic one. Who speaks is inferred when a
 shot has one character in it and chosen from a list when it has several,
 preferring whoever actually has a clip.
 
+**Line starts at (sec into the clip)** on the Dialogue tab sets when the line begins, for a line that follows an opening action or pause. At 0 the app picks a short lead-in itself. On a scene that sings to the soundtrack it is where the vocal comes in, and the singer keeps their lips closed until then. The Storyboard AD can set it as well (`dialogueAt` in its proposal).
+
 The Dialogue tab also has **Voice direction** for delivery notes such as
 `tired`, `quiet`, `breathy`, `urgent whisper`, or `slight smile`. Those notes
 are sent separately to compatible speech engines and are not spoken aloud. If

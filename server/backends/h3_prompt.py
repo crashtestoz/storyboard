@@ -388,11 +388,21 @@ def _speech(shot, project, cast, speaker, who, line, clones, aloud,
 
     talker = who(speaker)
     if sings:
-        # The song sets the timing, so no start time, lead-in or "then closes
+        # The song sets the timing, so no automatic lead-in or "then closes
         # their lips": the line is simply the words of the vocal being sung.
         language = _one_line(shot.get("dialogueLanguage") or project.get("dialogueLanguage") or "") or "English"
-        out = [f"{talker} (S1) sings the lead vocal of <Audio 1> throughout, lips and jaw "
-               f"forming every word exactly in time with the song: <d>[{language}] {line}</d>"]
+        # A scene that opens before its vocal comes in (the lights go down,
+        # then the last line) says when with ``dialogueAt``; "throughout"
+        # would otherwise have the singer mouthing through the opening.
+        late = _line_start(shot, int(shot.get("frames") or 0) / FPS)
+        if late:
+            out = [f"During the first {late:.1f} seconds of the video the song in <Audio 1> has no lead vocal: "
+                   f"{talker} keeps lips closed and does not sing.",
+                   f"From about 00:{late:06.3f} to the end, {talker} (S1) sings the lead vocal of <Audio 1>, lips "
+                   f"and jaw forming every word exactly in time with the song: <d>[{language}] {line}</d>"]
+        else:
+            out = [f"{talker} (S1) sings the lead vocal of <Audio 1> throughout, lips and jaw "
+                   f"forming every word exactly in time with the song: <d>[{language}] {line}</d>"]
         silent = [who(c) for c in cast if c is not speaker]
         if silent:
             out.append(f"{_join(silent)} never sing{'s' if len(silent) == 1 else ''} or "

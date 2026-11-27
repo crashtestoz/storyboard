@@ -6665,10 +6665,33 @@ function renderEditorBody() {
       })
     );
     dp.append(paneHint("Dialogue source", "recording uses a generated take; H3 native speech uses the cast member's reference voice"), source, guide);
+    // Where in the clip the line starts (shot.dialogueAt). At 0 the prompt
+    // builder gives the line a short lead-in of its own; a line that follows an
+    // opening action or pause needs its own time. The Storyboard AD can set it too.
+    const lineAtRow = el("div", "trim-fields");
+    const lineAtLabel = el("label", "field-note trim-field", "Line starts at (sec into the clip)");
+    lineAtLabel.title = "Seconds from the start of this clip to where the line begins. 0 = automatic short lead-in";
+    const lineAtInput = el("input");
+    lineAtInput.type = "number"; lineAtInput.min = "0"; lineAtInput.max = "15"; lineAtInput.step = "0.1";
+    lineAtInput.value = String(raw.dialogueAt || 0);
+    lineAtInput.dataset.fkey = "dialogue-at";
+    lineAtInput.addEventListener("change", () => {
+      const n = Number(lineAtInput.value);
+      if (!Number.isFinite(n) || n < 0 || n >= 15) { lineAtInput.value = String(live().dialogueAt || 0); return; }
+      if (n) live().dialogueAt = Math.round(n * 100) / 100; else delete live().dialogueAt;
+      markDirty();
+      updateResolvedPreview();
+    });
+    lineAtLabel.appendChild(lineAtInput);
+    lineAtRow.appendChild(lineAtLabel);
     dp.append(
       dialogueHead,
       dlg,
       el("div", "proposal-slot"),
+      lineAtRow,
+      el("div", "field-note",
+        "0 = automatic. Use it for a line that comes after an opening action or pause. " +
+        "On a scene that sings to the soundtrack, set it to where the vocal comes in: the singer keeps lips closed until then."),
       paneHint("Voice direction", "sent to compatible speech engines, not spoken aloud"),
       style
     );

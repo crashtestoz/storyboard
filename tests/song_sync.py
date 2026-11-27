@@ -102,6 +102,19 @@ class Prompt(unittest.TestCase):
         self.assertIn("overall_soundscape:\nThe complete audio track is <Audio 1>, copied unchanged.", text)
         self.assertTrue(text.rstrip().endswith("non_diegetic_music:\nN/A"))
 
+    def test_a_vocal_that_comes_in_late_keeps_the_lips_closed_until_then(self):
+        b = board()
+        b["shots"][1]["dialogueAt"] = 3.7
+        text = ir(b, b["shots"][1])
+        self.assertIn("During the first 3.7 seconds of the video the song in <Audio 1> has no lead vocal: "
+                      "<Subject 1> keeps lips closed and does not sing.", text)
+        self.assertIn("From about 00:03.700 to the end, <Subject 1> (S1) sings the lead vocal of <Audio 1>", text)
+        self.assertNotIn("throughout, lips and jaw", text)
+        self.assertIn("<d>[English] Born on a Tuesday.</d>", text)
+        # A time outside the clip is ignored, as for a spoken line.
+        b["shots"][1]["dialogueAt"] = 60
+        self.assertIn("sings the lead vocal of <Audio 1> throughout", ir(b, b["shots"][1]))
+
     def test_no_spoken_line_timing_or_voice_clone(self):
         b = board()
         text = ir(b, b["shots"][1])
