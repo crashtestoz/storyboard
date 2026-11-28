@@ -2323,6 +2323,13 @@ function relTime(ts) {
 /* The name field is filled when the dialog opens rather than on every render,
    so a repaint mid-render can never overwrite what you are typing. */
 function openSettings() {
+  // With no project loaded (the Open dialog was dismissed at startup) the
+  // Project pane has nothing to rename and the per-project panes have nothing
+  // to change, so a typed name or choice would be silently dropped.
+  if (!state.board) {
+    toast("Open or create a project first — use Open or New.", "warn");
+    return;
+  }
   $("#projName").value = state.board ? state.board.name : "";
   paintProjPath();
   $("#btnRename").disabled = true;
