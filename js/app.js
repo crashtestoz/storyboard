@@ -551,6 +551,23 @@ function markDirty() {
   state.saveTimer = setTimeout(saveNow, 700);
 }
 
+// Settings can be open with no project loaded (close the Open dialog at
+// startup). Machine-wide settings — services, engines, data folder — still
+// save then; only a project's own defaults need a board. These skip that part
+// instead of throwing on state.board being null.
+function setBoardDefault(key, value) {
+  if (!state.board) return false;
+  state.board.defaults[key] = value;
+  markDirty();
+  return true;
+}
+
+function needBoard({ quiet = false } = {}) {
+  if (state.board) return true;
+  if (!quiet) toast("Open or create a project to change its settings.", "warn");
+  return false;
+}
+
 async function saveNow() {
   if (!state.slug || !state.board || state.deletingBoard) return;
   clearTimeout(state.saveTimer);
@@ -1839,6 +1856,7 @@ function wireChrome() {
   $("#addCharacter").addEventListener("click", () => editCharacter(null));
 
   $("#projAspect").addEventListener("change", (e) => {
+    if (!needBoard()) return;
     // Preserve the quality tier when rotating/changing shape. Comparing the
     // short edge works for both landscape and portrait; comparing width would
     // jump a 544p landscape project to the largest portrait canvas.
@@ -1858,12 +1876,14 @@ function wireChrome() {
   });
 
   $("#projResolution").addEventListener("change", (e) => {
+    if (!needBoard()) return;
     state.board.defaults.resolution = e.target.value;
     markDirty();
     render();
   });
 
   $("#videoEngine").addEventListener("change", (e) => {
+    if (!needBoard()) return;
     const modelId = e.target.value || undefined;
     state.board.defaults.model = modelId;
     // Steps is a single project-wide field, not per-engine, and each
@@ -1879,24 +1899,28 @@ function wireChrome() {
   });
 
   $("#draftToggle").addEventListener("change", (e) => {
+    if (!needBoard()) return;
     state.board.defaults.draft = e.target.checked;
     markDirty();
     render();
   });
 
   $("#stillsSize").addEventListener("change", (e) => {
+    if (!needBoard()) return;
     state.board.defaults.stillsSize = e.target.value;
     markDirty();
     render();
   });
 
   $("#stillsStyle").addEventListener("change", (e) => {
+    if (!needBoard()) return;
     state.board.defaults.stillsStyle = e.target.value;
     markDirty();
   });
 
   $("#stillsEngine").addEventListener("change", (e) => {
     if (e.target.value === "") return openStillsEditor("");
+    if (!needBoard()) return;
     state.board.defaults.stillsEngine = e.target.value;
     markDirty();
     paintStillsEngineManager();
@@ -1905,6 +1929,7 @@ function wireChrome() {
   // Blank means automatic (steps) / random (seed): stored as 0.
   const stillsNumber = (id, key, parse) => {
     $(id).addEventListener("input", (e) => {
+      if (!needBoard({ quiet: true })) return;
       const v = e.target.value.trim();
       state.board.defaults[key] = v === "" ? 0 : parse(v);
       markDirty();
@@ -1915,7 +1940,7 @@ function wireChrome() {
   stillsNumber("#stillsSeed", "stillsSeed", (v) => Math.max(0, parseInt(v, 10) || 0));
   $("#stillsSeedNote").addEventListener("click", (e) => {
     const seed = e.target.dataset && e.target.dataset.seed;
-    if (!seed) return;
+    if (!seed || !needBoard()) return;
     state.board.defaults.stillsSeed = Number(seed);
     markDirty();
     render();
@@ -1935,18 +1960,21 @@ function wireChrome() {
 
   $("#llmService").addEventListener("change", (e) => {
     if (e.target.value === "") return openLlmEditor("");
+    if (!needBoard()) return;
     state.board.defaults.llm = e.target.value;
     markDirty();
     paintLlmServiceManager();
   });
   $("#ttsEngine").addEventListener("change", (e) => {
     if (e.target.value === "") return openTtsEditor("");
+    if (!needBoard()) return;
     state.board.defaults.tts = e.target.value;
     markDirty();
     paintTtsServiceManager();
   });
 
   $("#defSteps").addEventListener("input", (e) => {
+    if (!needBoard({ quiet: true })) return;
     state.board.defaults.steps = Number(e.target.value);
     markDirty();
   });
@@ -2760,8 +2788,7 @@ async function saveTtsServiceFromForm() {
   button.disabled = true;
   try {
     await applyTtsServices(entries);
-    state.board.defaults.tts = id;
-    markDirty();
+    setBoardDefault("tts", id);
     paintTtsServiceManager();
     toast(editing ? "Speech engine updated." : "Speech engine added.");
   } catch (err) { toast(err.message, "error"); }
@@ -2774,9 +2801,8 @@ async function deleteTtsService() {
   if (!service || !confirm(`Delete the speech engine “${service.label}”?`)) return;
   try {
     await applyTtsServices(ttsConfigs().filter((s) => s.id !== id).map((s) => ({ ...s })));
-    if ((state.board.defaults.tts || "none") === id) {
-      state.board.defaults.tts = "none";
-      markDirty();
+    if (state.board && (state.board.defaults.tts || "none") === id) {
+      setBoardDefault("tts", "none");
     }
     paintTtsServiceManager();
     toast("Speech engine deleted.");
@@ -2962,8 +2988,7 @@ async function saveStillsEngineFromForm() {
   button.disabled = true;
   try {
     await applyMfluxEngines(entries);
-    state.board.defaults.stillsEngine = id;
-    markDirty();
+    setBoardDefault("stillsEngine", id);
     paintStillsEngineManager();
     toast(editing ? "Still engine updated." : "Still engine added.");
   } catch (err) { toast(err.message, "error"); }
@@ -2976,9 +3001,8 @@ async function deleteStillsEngine() {
   if (!engine || !confirm(`Delete the still engine “${engine.label}”?`)) return;
   try {
     await applyMfluxEngines(mfluxConfigs().filter((e) => e.id !== id).map((e) => ({ ...e })));
-    if (state.board.defaults.stillsEngine === id) {
-      state.board.defaults.stillsEngine = "auto";
-      markDirty();
+    if (state.board && state.board.defaults.stillsEngine === id) {
+      setBoardDefault("stillsEngine", "auto");
     }
     paintStillsEngineManager();
     toast("Still engine deleted.");
@@ -3021,6 +3045,9 @@ async function saveLlmServiceFromForm() {
   button.disabled = true;
   try {
     await applyLlmServices(entries);
+    // The service is on the server now. If anything below fails, a retry must
+    // edit this entry, not add it a second time under a new id.
+    $("#llmEditor").dataset.editing = id;
     if (requiresKey && key) {
       const r = await API.setLlmKey(id, key);
       if (r.llm) state.info.llm.services = r.llm;
@@ -3028,8 +3055,7 @@ async function saveLlmServiceFromForm() {
       const r = await API.setLlmKey(id, "");
       if (r.llm) state.info.llm.services = r.llm;
     }
-    state.board.defaults.llm = id;
-    markDirty();
+    setBoardDefault("llm", id);
     paintLlmServiceManager();
     toast(editing ? "LLM service updated." : "LLM service added.");
   } catch (err) { toast(err.message, "error"); }
@@ -3042,9 +3068,8 @@ async function deleteLlmService() {
   if (!service || !confirm(`Delete the LLM service “${service.label}”?`)) return;
   try {
     await applyLlmServices(llmConfigs().filter((s) => s.id !== id).map((s) => ({ ...s })));
-    if ((state.board.defaults.llm || state.info.llm.default) === id) {
-      state.board.defaults.llm = "none";
-      markDirty();
+    if (state.board && (state.board.defaults.llm || state.info.llm.default) === id) {
+      setBoardDefault("llm", "none");
     }
     paintLlmServiceManager();
     toast("LLM service deleted.");
