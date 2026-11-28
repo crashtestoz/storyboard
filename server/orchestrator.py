@@ -796,18 +796,31 @@ class Orchestrator:
             if still_style in ("colored-pencil", "pencil"):
                 # This override is local to the synthetic still project; the
                 # saved board style continues to drive all video renders.
+                # Worded for a rough working storyboard panel, not a finished
+                # illustration: the scene and cast prose that follows is
+                # detailed, so the style has to push hard for simplification.
                 still_project["renderStyle"] = (
-                    "Black-and-white pencil storyboard sketch on lightly textured "
-                    "white paper. Visible graphite pencil strokes, hand-drawn "
-                    "contours, loose readable linework, and soft graphite shading. "
-                    "Monochrome only, with no colour. Clearly illustrated, not a "
-                    "photograph or photorealistic render."
+                    "Rough black-and-white storyboard thumbnail, quickly "
+                    "sketched in graphite pencil on plain white paper. Fast, "
+                    "loose, scratchy gestural lines with overdrawn and "
+                    "unfinished contours. Simplified shapes only: faces are a "
+                    "few marks, hands and clothing are blocked in, background "
+                    "is a few suggestive lines. Minimal detail, no texture, "
+                    "only quick hatching for shadow, lots of empty white "
+                    "paper. Monochrome only, with no colour. A director's "
+                    "quick working sketch, not a finished illustration, not a "
+                    "photograph."
                     if still_style == "pencil" else
-                    "Coloured-pencil storyboard illustration on lightly textured "
-                    "off-white paper. Visible layered coloured-pencil strokes, "
-                    "hand-drawn graphite contours, loose readable linework, and "
-                    "soft coloured-pencil shading. Clearly illustrated, not a "
-                    "photograph or photorealistic render."
+                    "Rough coloured storyboard thumbnail, quickly sketched in "
+                    "pencil on plain off-white paper. Fast, loose, scratchy "
+                    "gestural graphite lines with overdrawn and unfinished "
+                    "contours, and a few quick flat strokes of coloured pencil "
+                    "roughly filled in, not staying inside the lines. "
+                    "Simplified shapes only: faces are a few marks, hands and "
+                    "clothing are blocked in, background is a few suggestive "
+                    "lines. Minimal detail, no texture, a limited palette, "
+                    "lots of empty paper. A director's quick working sketch, "
+                    "not a finished illustration, not a photograph."
                 )
             still_project["defaults"] = {
                 **(board.get("defaults") or {}), "draft": not large, "sketch": False,
