@@ -2343,6 +2343,7 @@ function openSettings() {
   paintStillsEngineManager();
   renderSoundtrackSettings();
   refreshSoundtrackStatus();
+  renderTitleOverlaySettings();
   $("#settings").hidden = false;
   // Downloads finish while the app is open, so re-read what mflux has cached.
   API.info().then((i) => {
@@ -2357,7 +2358,7 @@ function initializeSettingsTabs() {
   body.querySelectorAll("section").forEach((section) => {
     const title = (section.querySelector(".card-heading-title")?.textContent || "").trim();
     let tab = "general";
-    if (/Clip settings|Draft mode/i.test(title)) tab = "video";
+    if (/Clip settings|Draft mode|Title overlay/i.test(title)) tab = "video";
     if (/Audio settings/i.test(title)) tab = "audio";
     if (/Create Image/i.test(title)) tab = "image";
     if (/^Soundtrack$/i.test(title)) tab = "soundtrack";
@@ -4928,6 +4929,66 @@ function paintSoundtrackStatus() {
   };
   const acts = el("div", "final-actions"); acts.appendChild(go);
   box.appendChild(acts);
+}
+
+/* --- Settings → Video → Title overlay ------------------------------------ */
+
+/* A channel tag such as "Hey it's Gwen" burned into final.mp4 when it is
+   assembled, and the cut's export size (server/title_overlay.py). Both live in
+   board.assembly, so changing either marks the assembled cut out of date. */
+function renderTitleOverlaySettings() {
+  const host = $("#titleOverlaySettings");
+  if (!host || !state.board) return;
+  host.innerHTML = "";
+  const cut = () => (state.board.assembly ||= {});
+  const o = () => (cut().textOverlay ||= { enabled: false, text: "", highlight: "", position: "bottom" });
+  const changed = ({ repaint = false } = {}) => {
+    markDirty();
+    if (repaint) renderTitleOverlaySettings();
+  };
+  const toggle = (text, checked, change) => {
+    const label = el("label", "toggle");
+    const input = el("input"); input.type = "checkbox"; input.checked = !!checked;
+    input.addEventListener("change", () => change(input.checked));
+    label.append(input, el("span", "toggle-track"), el("span", null, text));
+    return label;
+  };
+  const field = (labelText, control, note) => {
+    const f = el("div", "field");
+    f.append(el("label", null, labelText), control);
+    if (note) f.appendChild(el("div", "field-note", note));
+    return f;
+  };
+  const text = (key, placeholder) => {
+    const input = el("input"); input.type = "text"; input.maxLength = 80;
+    input.autocomplete = "off"; input.placeholder = placeholder;
+    input.value = o()[key] || "";
+    input.addEventListener("input", () => { o()[key] = input.value; changed(); });
+    return input;
+  };
+  const on = !!(cut().textOverlay && cut().textOverlay.enabled);
+  host.appendChild(toggle("Add a title to the final cut", on, (v) => { o().enabled = v; changed({ repaint: true }); }));
+  if (on) {
+    host.appendChild(field("Text", text("text", "e.g. Hey it's Gwen")));
+    const row = el("div", "field-row");
+    const where = el("select");
+    for (const [value, label] of [["bottom", "Bottom — clear of YouTube's buttons"], ["top", "Top"]]) {
+      const opt = el("option", null, label); opt.value = value; where.appendChild(opt);
+    }
+    where.value = o().position || "bottom";
+    where.addEventListener("change", () => { o().position = where.value; changed(); });
+    row.append(field("Words in gold", text("highlight", "e.g. Gwen")), field("Position", where));
+    host.appendChild(row);
+    host.appendChild(el("div", "field-note",
+      "Avenir Next Heavy, white with the gold words, a soft shadow and a dark gradient behind it. " +
+      "Long text is shrunk to stay within 70% of the width, so it never runs under a Short's like and share buttons."));
+  }
+  host.appendChild(toggle("Export the final cut at 1080p", !!cut().upscale1080, (v) => {
+    cut().upscale1080 = v; changed();
+  }));
+  host.appendChild(el("div", "field-note",
+    "For YouTube: a 544×960 render is exported at 1080×1920 (and 960×544 at 1920×1080), so the title is sharp. " +
+    "Scenes still render at the frame size above; only the assembled file is scaled."));
 }
 
 /* --- the assembled cut --------------------------------------------------- */

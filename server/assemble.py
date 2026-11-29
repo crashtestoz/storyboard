@@ -36,6 +36,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import title_overlay
+
 FINAL_NAME = "final.mp4"
 
 # Fixed by the models the backends offer, and stated as such in the UI.
@@ -534,6 +536,7 @@ def assemble(
             raise ValueError("Background volume must be between 0 and 2")
         fades = clip_fade_settings([clip for _, clip in clips], options)
         timings, _ = cut_timings([clip for _, clip in clips], options)
+        title = title_overlay.settings(options)
     except (ValueError, TypeError) as exc:
         res.error = str(exc)
         return res
@@ -550,6 +553,19 @@ def assemble(
         return res
     if background:
         argv += (["-i", background] if exact_audio else ["-stream_loop", "-1", "-i", background])
+    # Export size and the title overlay are applied to the joined cut, after
+    # every fade and crossfade, so neither touches the cut's timing.
+    export = title_overlay.output_size(width, height, bool(options.get("upscale1080")))
+    title_png = out.with_name(out.stem + ".title.png")
+    title_input = None
+    if title:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        error = title_overlay.draw(title, title_png, *export)
+        if error:
+            res.error = error
+            return res
+        title_input = len(clips) + (1 if background else 0)
+        argv += ["-loop", "1", "-framerate", str(fps), "-i", str(title_png)]
     # Each shot sets its own crossfade from the one before it (0 = a hard cut)
     # and its own fades from and to black. A fade is part of the clip itself, so
     # it happens before the clips are joined; a crossfade then blends two clips
@@ -641,6 +657,9 @@ def assemble(
     else:
         filters.append("[baseaudio]anull[a]")
     video_out, audio_out = "[v]", "[a]"
+    if title_input is not None or export != (width, height):
+        filters.append(title_overlay.video_filter("v", "vout", (width, height), export, title_input))
+        video_out = "[vout]"
     out.parent.mkdir(parents=True, exist_ok=True)
     temporary = out.with_name(out.stem + ".assembling.mp4")
     argv += ["-filter_complex", ";".join(filters), "-map", video_out, "-map", audio_out,
@@ -657,6 +676,8 @@ def assemble(
     except subprocess.TimeoutExpired:
         res.error = "ffmpeg timed out joining the clips"
         return res
+    finally:
+        title_png.unlink(missing_ok=True)
 
     if proc.returncode != 0 or not temporary.exists() or temporary.stat().st_size < 1024:
         res.log = (proc.stderr or "").strip().splitlines()[-8:]
@@ -673,6 +694,10 @@ def assemble(
         f"({out.stat().st_size // 1024} KB, {res.seconds:.1f}s) "
         f"in {time.time() - started:.1f}s"
     ] + res.log
+    if export != (width, height):
+        res.log.append(f"[INFO] exported at {export[0]}x{export[1]} (rendered at {width}x{height})")
+    if title:
+        res.log.append(f"[INFO] title overlay: {title['text']!r} at the {title['position']}")
     if res.missing:
         res.log.append(
             "[WARN] left out, not rendered: " + ", ".join(res.missing)
