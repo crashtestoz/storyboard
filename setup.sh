@@ -14,7 +14,8 @@
 #   4. creates two folders next to this one:
 #        vpipe-workspace/      vpipe's models (MiniMax H3 lives here)
 #        storyboard-projects/  your storyboards
-#   5. downloads and prepares MiniMax H3, the video model (~115 GB download,
+#   5. installs the AI upscaler (Real-ESRGAN on CoreML, ~180 MB)
+#   6. downloads and prepares MiniMax H3, the video model (~115 GB download,
 #      converted to ~65 GB; this is the step that takes hours)
 #
 # Safe to run again: anything already done is skipped, and an interrupted
@@ -193,7 +194,12 @@ for pipeline in "$H3_PIPELINE" prepare-krea-2.vpipeline; do
 done
 cp "$ROOT/setup/prepare-moss-tts.vpipeline" "$WORKSPACE/setup/" 2>/dev/null || true
 
-# --- 5. MiniMax H3 ------------------------------------------------------------
+# --- 5. AI upscaler ---------------------------------------------------------
+step "Installing the AI upscaler (Real-ESRGAN, ~180 MB)"
+note "Upscales 768p video to 1080p, 2K or 4K (Settings → Frame size)."
+"$ROOT/setup/install-upscaler.sh" || die "The upscaler did not install. Running ./setup.sh again retries it."
+
+# --- 6. MiniMax H3 ------------------------------------------------------------
 step "MiniMax H3 (the video model)"
 # Same test Storyboard uses: the folder exists and nothing in it is still a
 # half-downloaded .part file.

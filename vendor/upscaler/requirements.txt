@@ -1,0 +1,5 @@
+# The AI upscaler's own environment (server/tools/esrgan_stream.py), created by
+# ./setup.sh or setup/add.sh upscaler in vendor/upscaler/.venv with Python 3.12.
+# coremltools only has a pre-release wheel for Python 3.14, so 3.12 is pinned.
+coremltools==9.0
+numpy>=1.24,<3

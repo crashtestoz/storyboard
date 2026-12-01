@@ -17,5 +17,8 @@ soundtrack-services.json
 voice-presets.json
 # Qwen3-TTS server environment, created by vendor/start-qwen3-tts.sh
 vendor/.venv/
+# AI upscaler environment and model, created by setup/install-upscaler.sh
+vendor/upscaler/.venv/
+vendor/upscaler/weights/
 # Versioned copies of the per-machine config above (server/local_config.py)
 .local-config-backup/

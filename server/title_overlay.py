@@ -123,16 +123,22 @@ def runs(text: str, highlight: str) -> list[dict[str, Any]]:
     return [{"text": t, "color": list(c)} for t, c in parts if t]
 
 
-def output_size(width: int, height: int, upscale: bool) -> tuple[int, int]:
-    """The exported frame size for a cut joined at *width* x *height*."""
+STANDARD_LONG = {1080: 1920, 1440: 2560, 2160: 3840}
+
+
+def output_size(width: int, height: int, upscale: bool, short: int = 1080) -> tuple[int, int]:
+    """The exported frame size for a cut joined at *width* x *height*:
+    *short* px on the short side (1080, 1440 for 2K, 2160 for 4K), snapped to
+    the exact 16:9, 9:16 or square frame when within 2 % of it."""
     if not upscale:
         return width, height
-    for w, h in ((1080, 1920), (1920, 1080), (1080, 1080)):
+    long = STANDARD_LONG.get(short, round(short * 16 / 9 / 2) * 2)
+    for w, h in ((short, long), (long, short), (short, short)):
         if abs((width / height) / (w / h) - 1) <= 0.02:
             return w, h
     if width <= height:
-        return 1080, round(height * 1080 / width / 2) * 2
-    return round(width * 1080 / height / 2) * 2, 1080
+        return short, round(height * short / width / 2) * 2
+    return round(width * short / height / 2) * 2, short
 
 
 def draw(overlay: dict[str, Any], out: Path, width: int, height: int) -> str:
