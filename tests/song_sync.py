@@ -139,6 +139,22 @@ class Prompt(unittest.TestCase):
         b = board()
         self.assertEqual(ir(b, b["shots"][0]), ir(board(lipSync=False), b["shots"][0]))
 
+    def test_an_instrumental_scene_plays_to_the_song_with_lips_closed(self):
+        b = board()
+        b["shots"][0]["songInstrumental"] = True
+        text = ir(b, b["shots"][0])
+        self.assertIn("[reference generation + audio reuse]", text)
+        self.assertIn("this part of it is instrumental music with no vocal", text)
+        self.assertIn("<Audio 1>: fully_copy", text)
+        self.assertIn("keeps lips closed throughout and never mouths along", text)
+        self.assertNotIn("<d>", text)
+        self.assertNotIn("sings the lead vocal", text)
+
+    def test_the_instrumental_flag_does_nothing_to_a_scene_with_a_line(self):
+        b = board()
+        b["shots"][1]["songInstrumental"] = True
+        self.assertEqual(ir(b, b["shots"][1]), ir(board(), board()["shots"][1]))
+
 
 class References(unittest.TestCase):
     def setUp(self):
@@ -175,6 +191,19 @@ class References(unittest.TestCase):
         # The verse covers 5.167-13.167 s of the song: the tone starts 4.83 s into the stretch.
         self.assertLess(self.loudness(segment, 0, 4.5), -60)
         self.assertGreater(self.loudness(segment, 5.2, 2.5), -20)
+
+    def test_an_instrumental_scene_sends_its_stretch_of_the_song(self):
+        b = board()
+        b["shots"][0]["songInstrumental"] = True
+        refs = _ref2va_references(b["shots"][0], b, self.paths(1))
+        self.assertEqual(refs, [str(self.tmp / "b/refs/gwen.png"),
+                                str(self.paths(1).abs_dir / song_sync.SEGMENT_NAME)])
+        self.assertEqual(song_sync.window(b["shots"][0], b)["start"], 0.0)
+        # Off, the flag sends nothing: no song to play to.
+        off = board(lipSync=False)
+        off["shots"][0]["songInstrumental"] = True
+        self.assertEqual(_ref2va_references(off["shots"][0], off, self.paths(1)),
+                         [str(self.tmp / "b/refs/gwen.png")])
 
     def test_off_sends_the_voice_clip_as_before(self):
         b = board(lipSync=False)
@@ -216,6 +245,12 @@ class Fingerprint(unittest.TestCase):
     def test_a_scene_without_a_line_keeps_its_fingerprint(self):
         b, off = board(), board(lipSync=False)
         self.assertEqual(render_fingerprint(b["shots"][0], b), render_fingerprint(off["shots"][0], off))
+
+    def test_marking_a_scene_instrumental_makes_it_a_new_render(self):
+        b = board()
+        before = render_fingerprint(b["shots"][0], b)
+        b["shots"][0]["songInstrumental"] = True
+        self.assertNotEqual(render_fingerprint(b["shots"][0], b), before)
 
 
 if __name__ == "__main__":

@@ -83,7 +83,14 @@ def window(shot: dict[str, Any], board: dict[str, Any]) -> dict[str, Any] | None
     """
     if not enabled(board):
         return None
-    if not (shot.get("dialogue") or "").strip() or shot.get("dialogueSource", "auto") == "recording":
+    line = (shot.get("dialogue") or "").strip()
+    # A scene with no line can still play to its stretch of the song
+    # (``songInstrumental``): an instrumental lead-in, say. Without the real
+    # music H3 invents its own, and the singer mouths along to a vocal that
+    # is not there; with it, the clip moves to the actual music and the
+    # prompt says nobody sings.
+    instrumental = not line and bool(shot.get("songInstrumental"))
+    if not instrumental and (not line or shot.get("dialogueSource", "auto") == "recording"):
         return None
     if not shot.get("muteAudio"):
         return None

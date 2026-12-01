@@ -153,6 +153,9 @@ def build(shot: dict, project: dict) -> str:
     # song is the clip's audio, so there is no voice to clone and no line
     # for H3 to time by itself.
     sings = bool(line) and has_picture and song_sync.window(shot, project) is not None
+    # No line, but the scene still plays to its stretch of the song
+    # (``songInstrumental``): the same audio reuse, with nobody singing.
+    instrumental = not line and has_picture and song_sync.window(shot, project) is not None
     clones = (bool(line) and not sings
               and vb._clones_voice(shot, project, "ref2va") and has_picture)
     aloud = bool(line) and (
@@ -241,6 +244,15 @@ def build(shot: dict, project: dict) -> str:
             "<Audio 1>: fully_copy - <Audio 1> is reused 1:1 as the target video's "
             "complete final audio track."
         )
+    elif instrumental:
+        definitions.append(
+            "<Audio 1> is the song that plays through the whole video; this part of it is "
+            "instrumental music with no vocal."
+        )
+        retention.append(
+            "<Audio 1>: fully_copy - <Audio 1> is reused 1:1 as the target video's "
+            "complete final audio track."
+        )
     if clones:
         definitions.append(
             f"<Audio 1> is the voice-timbre reference for {who(speaker)} (S1)."
@@ -277,7 +289,7 @@ def build(shot: dict, project: dict) -> str:
     if end_token and end_token != start_token:
         tail.append(f"The shot ends on {end_token}.")
     tail.extend(_speech(shot, project, cast, speaker, who, line, clones, aloud,
-                        speaker_on_screen, chained, sings))
+                        speaker_on_screen, chained, sings, instrumental))
 
     if _SHOT_MARK.search(body):
         # The prompt already lays out its own shots: keep them, one per line.
@@ -298,7 +310,7 @@ def build(shot: dict, project: dict) -> str:
     ) if p) or "Natural ambience of the place and the physical sounds of the actions shown."
     music = ("N/A" if vb.no_music_in_shots(project)
              else "Only the music the soundscape above describes, if any.")
-    if sings:
+    if sings or instrumental:
         # The reused song is the whole track: nothing is composed around it.
         soundscape = "The complete audio track is <Audio 1>, copied unchanged."
         music = "N/A"
@@ -322,10 +334,10 @@ def build(shot: dict, project: dict) -> str:
         tasks.append("reference generation")
     if clones:
         tasks.append("audio reference")
-    if sings:
+    if sings or instrumental:
         tasks.append("audio reuse")
     summary = _summary(shot, cast, who, subjects, marks, start_token, end_token,
-                       chained, clones, speaker, line, aloud, sings)
+                       chained, clones, speaker, line, aloud, sings, instrumental)
 
     return "\n\n".join([
         "subject_definitions:\n" + "\n".join(definitions),
@@ -338,7 +350,7 @@ def build(shot: dict, project: dict) -> str:
 
 
 def _summary(shot, cast, who, subjects, marks, start_token, end_token, chained,
-             clones, speaker, line, aloud, sings=False) -> str:
+             clones, speaker, line, aloud, sings=False, instrumental=False) -> str:
     from ..length_estimate import FPS
 
     seconds = int(shot.get("frames") or 0) / FPS
@@ -368,18 +380,25 @@ def _summary(shot, cast, who, subjects, marks, start_token, end_token, chained,
             f"{who(speaker)} speaks one line"
             + (", with <Audio 1> as the voice-timbre reference." if clones else ".")
         )
+    elif instrumental:
+        parts.append("The music in <Audio 1> plays; nobody sings or speaks.")
     elif not line:
         parts.append("Nobody speaks.")
     return " ".join(parts)
 
 
 def _speech(shot, project, cast, speaker, who, line, clones, aloud,
-            speaker_on_screen, chained, sings=False) -> list[str]:
+            speaker_on_screen, chained, sings=False, instrumental=False) -> list[str]:
     """The sentences about speaking, in the guide's form: the speaker and
     how they sound outside ``<d>``, only the words inside it."""
     from ..length_estimate import FPS, dialogue_seconds
 
     names = [who(c) for c in cast]
+    if not line and instrumental and names:
+        many = len(names) > 1
+        return [f"<Audio 1> is instrumental music with no vocal. Nobody sings or speaks in this shot: "
+                f"{_join(names)} keep{'' if many else 's'} lips closed throughout and never "
+                f"mouth{'' if many else 's'} along to the music, moving only to its rhythm."]
     if not line:
         if not names:
             return ["Nobody speaks in this shot."]
