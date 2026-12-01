@@ -72,6 +72,7 @@ from pathlib import Path
 from typing import Any
 
 from . import assemble as assembly
+from . import upscale as upscaling
 from .backends.base import Backend
 from .orchestrator import Orchestrator
 from .render_record import ensure_render_record
@@ -120,7 +121,7 @@ SERVER_CONFIG_NAME = "server-config.json"
 SERVER_RENDER_FIELDS = (
     "status", "reason", "progress", "runtimeSeconds", "outputs", "validation",
     "thumb", "logUrl", "renderedAs", "renderFingerprint", "renderedDialogueSource", "renderedWith",
-    "stills", "recreationMask",
+    "stills", "recreationMask", "upscaled",
 )
 
 
@@ -649,6 +650,7 @@ class Handler(BaseHTTPRequestHandler):
                     "hardware": describe_hardware(),
                     "recreationAdapters": ctx.backend.recreation_adapters() if hasattr(ctx.backend, "recreation_adapters") else [],
                     "recreationWorkflow": True,
+                    "upscaler": upscaling.tool(ctx.ui_root),
                     "recreationSourceProtection": bool(getattr(ctx.backend,'source_protection_available',lambda:False)()),
                     "workspace": str(ctx.workspace),
                     "dataDir": str(ctx.data_dir),
@@ -1799,6 +1801,13 @@ class Handler(BaseHTTPRequestHandler):
         for i, shot in enumerate(board.get("shots", []), 1):
             if (ctx.store.project_dir(slug) / "shots" / f"{i:02d}" / "clip.mp4").exists():
                 prepare_recording(ctx, slug, shot["id"], generate_missing=False)
+        if upscaling.settings(ctx.store.load(slug)):
+            # Upscaling (and a 1080p-4K export) can take far longer than a
+            # request should wait; the render queue runs it, with progress.
+            try:
+                return self._send_json({"started": True, "status": ctx.orch.start_assembly(slug)}, 202)
+            except RuntimeError as exc:
+                return self._err(409, str(exc))
         music = soundtrack_board.prepare(ctx, slug)
         board = ctx.store.load(slug)
         shots = board.get("shots") or []
@@ -1826,6 +1835,7 @@ class Handler(BaseHTTPRequestHandler):
             result.path.relative_to(ctx.data_dir)
         ).replace("\\", "/")
         board["finalVideo"] = result.to_json(url)
+        board["finalVideo"].update(upscaling.final_extras(board, project_dir, url))
         board["finalVideo"]["soundtrack"] = music
         ctx.store.save(slug, board)
         return self._send_json(

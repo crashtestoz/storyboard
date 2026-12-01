@@ -2348,6 +2348,7 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
 .stage-tile[data-state="done"] { border-color: var(--accent); opacity: 0.8; }
 .stage-tile[data-state="done"] .stage-tile-label { color: var(--text-dim); }
 
+.stage-tile[data-state="off"] { opacity: 0.3; border-style: dashed; }
 .stage-tile[data-state="failed"] { border-color: var(--err); opacity: 1; }
 .stage-tile[data-state="failed"] .stage-tile-label { color: var(--err); }
 

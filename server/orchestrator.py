@@ -447,7 +447,7 @@ class Orchestrator:
             if shot["id"] in self._runs:
                 shot.update(
                     status="queued", reason="", progress=0,
-                    validation=None, outputs=[]
+                    validation=None, outputs=[], upscaled=None
                 )
                 why = because.get(shot["id"])
                 if why:
@@ -1194,6 +1194,97 @@ class Orchestrator:
             {"level": level, "text": f"{validation.verdict}: {validation.reason or 'all checks passed'}"}
         )
 
+        # ---- upscale ---------------------------------------------------
+        # An AI-upscaled 768p board (Settings -> Frame size -> Upscale) gets
+        # each scene's 2x clip right away, so assembling later only joins.
+        # A failure leaves the render as it is; assembly tries again.
+        if validation.ok and fresh_shot is not None and not self._cancel.is_set():
+            from . import upscale
+            if upscale.ai(self.store.load(slug)):
+                run.status = "running"
+                if not self._upscale_scene(slug, shot_id, idx + 1, run=run):
+                    run.log.append({"level": "WARN", "text": "the scene is rendered but not upscaled; "
+                                                             "assembling will try the upscale again"})
+                run.status = validation.verdict
+
+    def _upscale_scene(self, slug: str, shot_id: str, number: int,
+                       run: ShotRun | None = None, label: str = "") -> bool:
+        """Write the 2x version of scene *number*'s clip (see upscale.py).
+
+        Progress goes to the scene's run (its Upscaling tile) when there is
+        one, and to the assembly message when *label* is given."""
+        from . import upscale
+        board, shot = self._reload_shot(slug, shot_id)
+        if shot is None:
+            return False
+        clip = assembly.shot_clip(self.data_dir / self.store.shot_rel_dir(slug, number), shot)
+        if clip is None:
+            return False
+        done = upscale.current(clip)
+        if done is None:
+            started = time.time()
+            if run is not None:
+                run.phase, run.phase_started_at, run.phase_percent = "upscaling", started, 0.0
+                run.log.append({"level": "INFO", "text": f"AI upscaling {clip.name} 2x (Real-ESRGAN)"})
+
+            def progress(frame: int, total: int) -> None:
+                now = time.time()
+                pct = 100.0 * frame / total if total else 0.0
+                if run is not None:
+                    run.phase_percent, run.phase_reported_at, run.last_output_at = pct, now, now
+                    if frame > 1 and total:
+                        run.eta_seconds = (now - started) / frame * (total - frame)
+                if label:
+                    self._set_assembly("running", f"{label}: frame {frame} of {total or '?'}")
+
+            def note(line: str) -> None:
+                if run is not None:
+                    run.log.append({"level": "INFO", "text": line})
+
+            ok, message = upscale.upscale_clip(clip, None, progress, self._cancel.is_set, note)
+            if run is not None:
+                run.log.append({"level": "OK" if ok else "WARN", "text": message})
+                run.phase, run.phase_percent, run.eta_seconds = ("upscaled" if ok else "upscale failed"), (100.0 if ok else run.phase_percent), None
+            if not ok:
+                return False
+            done = upscale.upscaled_path(clip)
+        fresh_board, fresh_shot = self._reload_shot(slug, shot_id)
+        if fresh_shot is not None:
+            fresh_shot["upscaled"] = {"file": done.name, "source": clip.name}
+            self.store.save(slug, fresh_board)
+        return True
+
+    def start_assembly(self, slug: str) -> dict[str, Any]:
+        """Assemble in the background: an AI-upscaled board may first need
+        hours of upscaling, which no HTTP request can wait for."""
+        if self.busy:
+            raise RuntimeError("a render is already running")
+        if self.stills_busy:
+            raise RuntimeError("still previews are generating — one GPU job at a time")
+        with self._lock:
+            self._cancel.clear()
+            self._operation = "assemble"
+            self._seed_sweep = None
+            self._slug = slug
+            self._order, self._runs, self._queued_because = [], {}, {}
+            self._assembly = None
+            self._current = None
+            self._batch_started, self._batch_ended = time.time(), None
+            self._error = ""
+        self._thread = threading.Thread(target=self._run_assembly, args=(slug,),
+                                        name="assemble", daemon=True)
+        self._thread.start()
+        return self.status()
+
+    def _run_assembly(self, slug: str) -> None:
+        try:
+            self._assemble(slug)
+        except Exception as exc:  # noqa: BLE001 - reported to the UI
+            self._set_assembly("failed", f"{type(exc).__name__}: {exc}")
+        finally:
+            with self._lock:
+                self._batch_ended = time.time()
+
     # ------------------------------------------------------------------ #
     # seed comparison
     # ------------------------------------------------------------------ #
@@ -1882,11 +1973,35 @@ class Orchestrator:
             self._set_assembly("running", "generating the soundtrack")
             music = self.prepare_soundtrack(slug)
             board = self.store.load(slug)
+        from . import upscale
+        if upscale.ai(board):
+            lacking = upscale.missing(board, project_dir)
+            for n, (number, _clip) in enumerate(lacking, 1):
+                if self._cancel.is_set():
+                    self._set_assembly("failed", "stopped while upscaling — the scenes upscaled so far are kept")
+                    return
+                shot_id = shots[number - 1]["id"]
+                label = f"AI upscaling scene {number} ({n} of {len(lacking)})"
+                self._set_assembly("running", label)
+                if not self._upscale_scene(slug, shot_id, number, run=self._runs.get(shot_id), label=label):
+                    if self._cancel.is_set():
+                        self._set_assembly("failed", "stopped while upscaling — the scenes upscaled so far are kept")
+                    else:
+                        self._set_assembly("failed", f"scene {number} could not be upscaled: "
+                                                     f"{upscale.tool()['message'] if not upscale.tool()['ok'] else 'see its Backend output'}")
+                    return
+            board = self.store.load(slug)
+            parts = assembly.board_parts(board, project_dir)
+        inputs, width, height, problem = upscale.assembly_inputs(board, parts, width, height)
+        if problem:
+            self._set_assembly("failed", problem)
+            return
         self._set_assembly("running", f"joining {len(shots)} shot(s)")
 
+        options = assembly.board_options(board, project_dir, self.data_dir)
+        options["inputs"] = inputs
         result = assembly.assemble(
-            parts, assembly.final_path(project_dir), width, height,
-            options=assembly.board_options(board, project_dir, self.data_dir)
+            parts, assembly.final_path(project_dir), width, height, options=options
         )
         if not result.ok:
             self._set_assembly("failed", result.error, log=result.log)
@@ -1899,6 +2014,7 @@ class Orchestrator:
         # while the clips were being joined.
         fresh_board = self.store.load(slug)
         fresh_board["finalVideo"] = result.to_json(url)
+        fresh_board["finalVideo"].update(upscale.final_extras(fresh_board, project_dir, url))
         if music:
             fresh_board["finalVideo"]["soundtrack"] = music
         self.store.save(slug, fresh_board)

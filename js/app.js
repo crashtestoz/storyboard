@@ -667,6 +667,12 @@ function batchOutcome(status) {
   if (status.operation === "dialogue") {
     return {msg: status.error ? `Dialogue preparation failed: ${status.error}` : status.cancelRequested ? "Dialogue preparation stopped." : "Dialogue takes are ready to preview. Video clips were not regenerated.", kind: status.error ? "error" : "info"};
   }
+  if (status.operation === "assemble") {
+    const a = status.assembly || {};
+    return a.state === "done" || a.state === "partial"
+      ? { msg: `Final video assembled — ${a.message}.`, kind: a.state === "done" ? "info" : "warn" }
+      : { msg: `Final video NOT assembled — ${a.message || status.error || "stopped"}.`, kind: "error" };
+  }
   const runs = Object.values((status && status.runs) || {});
   const n = (st) => runs.filter((r) => r.status === st).length;
   // A whole-board run with nothing stale still has work to do — it assembles
@@ -1586,6 +1592,14 @@ async function runAssembleNow() {
   await Promise.allSettled([...state.pendingSaves]);
   if (state.dirty) await saveNow();
   const res = await API.assemble(state.slug);
+  if (res.started) {
+    // Upscaling: the render queue assembles it, so follow it like a render.
+    state.status = res.status;
+    state.awaitingBatch = true;
+    startPolling();
+    render();
+    return res;
+  }
   takeStale(res);
   state.board.finalVideo = res.finalVideo;
   render();
@@ -1617,6 +1631,11 @@ function wireChrome() {
     btn.textContent = "assembling…";
     try {
       const res = await runAssembleNow();
+      if (res.started) {
+        toast(upscaleAI() ? "Upscaling any scenes not done yet, then assembling — progress is under Final video."
+                          : "Assembling and resizing in the background — progress is under Final video.");
+        return;
+      }
       const f = res.finalVideo;
       toast(
         f.partial
@@ -3835,7 +3854,7 @@ function structuralSig() {
     // The assembly pass runs after the last shot, so its state moves while
     // nothing else does — without it the final panel would sit on "Joining
     // the clips" until something unrelated forced a rebuild.
-    a ? [a.state, a.message, a.url] : null,
+    a ? [a.state, (a.message || "").replace(/: frame .*$/, ""), a.url] : null,
     (state.board.finalVideo || {}).url || "",
     finalWhy(),
     shots().map((raw) => {
@@ -3874,6 +3893,9 @@ function paintLive() {
   });
   paintMeta();
   paintRenderHint();
+  const liveCut = state.status && state.status.assembly;
+  const liveNode = document.querySelector(".final-live");
+  if (liveNode && liveCut && liveCut.state === "running") liveNode.textContent = finalLiveText(liveCut);
 
   shots().forEach((raw) => {
     const shot = view(raw);
@@ -4217,6 +4239,7 @@ function renderRail() {
       ? "H3-Base canvas. The largest option for each ratio uses the official 768px short edge; smaller canvases render faster. 2K requires H3-Regenerate-2K, which is not installed locally."
       : `⚠ ${current.replace("x", " × ")} is a legacy custom size. Choose an H3-Base size before the next render.`
   ));
+  renderUpscaleSettings();
 
   // draft mode
   const dt = $("#draftToggle");
@@ -4983,12 +5006,16 @@ function renderTitleOverlaySettings() {
       "Avenir Next Heavy, white with the gold words, a soft shadow and a dark gradient behind it. " +
       "Long text is shrunk to stay within 70% of the width, so it never runs under a Short's like and share buttons."));
   }
+  // A 768p board has Settings -> Frame size -> Upscale instead (1080p, 2K or
+  // 4K, AI or resize); this switch stays reachable there only to turn it off.
+  if (upscaleEligible() && !cut().upscale1080) return;
   host.appendChild(toggle("Export the final cut at 1080p", !!cut().upscale1080, (v) => {
     cut().upscale1080 = v; changed();
   }));
-  host.appendChild(el("div", "field-note",
-    "For YouTube: a 544×960 render is exported at 1080×1920 (and 960×544 at 1920×1080), so the title is sharp. " +
-    "Scenes still render at the frame size above; only the assembled file is scaled."));
+  host.appendChild(el("div", "field-note", upscaleEligible()
+    ? "At 768p, use Settings → Frame size → Upscale instead, which also offers 2K, 4K and AI upscaling."
+    : "For YouTube: a 544×960 render is exported at 1080×1920 (and 960×544 at 1920×1080), so the title is sharp. " +
+      "Scenes still render at the frame size above; only the assembled file is scaled."));
 }
 
 /* --- the assembled cut --------------------------------------------------- */
@@ -5084,6 +5111,11 @@ function estimatedFinalStats() {
   return { clips: lengths.length, seconds, frames: Math.round(seconds * 24) };
 }
 
+function finalLiveText(live) {
+  const m = live.message || "";
+  return /^AI upscaling/.test(m) ? m : `Joining the clips — ${m}`;
+}
+
 function renderFinal(host = $("#preview .final-video-content")) {
   if (!host) return;
   const prev = host.querySelector("video");
@@ -5095,7 +5127,7 @@ function renderFinal(host = $("#preview .final-video-content")) {
   const why = finalWhy();
 
   if (live && live.state === "running") {
-    host.appendChild(el("div", "final-empty", `Joining the clips — ${live.message}`));
+    host.appendChild(el("div", "final-empty final-live", finalLiveText(live)));
     return;
   }
   if (live && live.state === "failed") {
@@ -5125,6 +5157,17 @@ function renderFinal(host = $("#preview .final-video-content")) {
       );
     }
     if (why) host.appendChild(el("div", "final-warn", `Out of date — ${why}.`));
+    if (f.exportSize) host.appendChild(el("div", "final-meta", `Exported at ${f.exportSize}.`));
+    if (f.versions && f.versions.length) {
+      const kept = el("div", "final-meta", "Kept to compare: ");
+      f.versions.forEach((v, i) => {
+        if (i) kept.appendChild(document.createTextNode(" · "));
+        const a = el("a", null, `${v.label} ${v.methodLabel}`);
+        a.href = v.url; a.target = "_blank";
+        kept.appendChild(a);
+      });
+      host.appendChild(kept);
+    }
     const music = f.soundtrack;
     if (music && ["failed", "skipped"].includes(music.state)) {
       host.appendChild(el("div", "final-warn", `No soundtrack in this cut — ${music.message}`));
@@ -7247,6 +7290,88 @@ function resolutionsByAspect() {
   return groups;
 }
 
+/* --- upscaling (server/upscale.py) ----------------------------------------
+
+   Offered once the frame size is the 768p canvas: the finished video at
+   1080p, 2K or 4K, by AI (Real-ESRGAN on each scene's clip as it renders)
+   or by a plain resize of the joined cut, kept side by side to compare. */
+const UPSCALE_TARGETS = [["off", "Off"], ["1080", "1080p"], ["1440", "2K (1440p)"], ["2160", "4K (2160p)"]];
+const UPSCALE_METHODS = [["ai", "AI upscale (Real-ESRGAN)"], ["resize", "Simple resize (to compare)"]];
+const UPSCALE_LONG = { 1080: 1920, 1440: 2560, 2160: 3840 };
+
+function upscaleChoice() {
+  const u = state.board && state.board.assembly && state.board.assembly.upscale;
+  return u && typeof u === "object" ? u : null;
+}
+function upscaleEligible(res = projectResolution()) {
+  const [w, h] = String(res || "").split("x").map(Number);
+  return Math.min(w, h) >= 768;
+}
+function upscaleActive() {
+  const u = upscaleChoice();
+  return !!(u && u.target && u.target !== "off" && upscaleEligible());
+}
+function upscaleAI() {
+  return upscaleActive() && (upscaleChoice().method || "ai") === "ai";
+}
+// The same sizes as title_overlay.output_size on the server.
+function upscaleSize(short, res = projectResolution()) {
+  const [w, h] = res.split("x").map(Number);
+  const long = UPSCALE_LONG[short] || Math.round(short * 16 / 9 / 2) * 2;
+  for (const [tw, th] of [[short, long], [long, short], [short, short]]) {
+    if (Math.abs((w / h) / (tw / th) - 1) <= 0.02) return `${tw}×${th}`;
+  }
+  return w <= h ? `${short}×${Math.round(h * short / w / 2) * 2}`
+                : `${Math.round(w * short / h / 2) * 2}×${short}`;
+}
+
+function renderUpscaleSettings() {
+  const host = $("#upscaleField");
+  if (!host) return;
+  host.innerHTML = "";
+  host.hidden = !upscaleEligible();
+  if (host.hidden) return;
+  const u = upscaleChoice() || {};
+  const set = (patch) => {
+    state.board.assembly = state.board.assembly || {};
+    state.board.assembly.upscale = { target: u.target || "off", method: u.method || "ai", ...patch };
+    markDirty();
+    render();
+  };
+  const select = (options, value, onChange) => {
+    const s = el("select");
+    options.forEach(([v, label]) => { const o = el("option", null, label); o.value = v; s.appendChild(o); });
+    s.value = value;
+    s.addEventListener("change", () => onChange(s.value));
+    return s;
+  };
+  const target = u.target || "off";
+  const method = u.method || "ai";
+  const methodSel = select(UPSCALE_METHODS, method, (v) => set({ method: v }));
+  methodSel.disabled = target === "off";
+  const row = el("div", "field-row");
+  row.append(field("Upscale the final video", select(UPSCALE_TARGETS, target, (v) => set({ target: v }))),
+             field("Method", methodSel));
+  host.appendChild(row);
+  const size = target !== "off" ? upscaleSize(Number(target)) : "";
+  const tool = (state.info && state.info.upscaler) || {};
+  let note;
+  if (target === "off") {
+    note = "Scenes render at 768p. Pick 1080p, 2K or 4K to upscale the finished video.";
+  } else if (method === "ai") {
+    note = `Each scene is upscaled 2× by Real-ESRGAN right after it renders (the Upscaling step in Output), ` +
+      `and the cut is then scaled to ${size}. It takes about 3 seconds a frame at 1344×768, so a ` +
+      `3-minute video adds roughly 3½ hours; scenes already rendered are upscaled when you assemble.`;
+  } else {
+    note = `The joined cut is resized to ${size} (Lanczos): quick, but it adds no detail.`;
+  }
+  if (target !== "off") note += " Each result is also kept as final-<size>-<method>.mp4, so AI and resize can be compared.";
+  host.appendChild(el("div", "field-note", note));
+  if (target !== "off" && method === "ai" && tool.ok === false) {
+    host.appendChild(el("div", "field-warn", `⚠ ${tool.message}`));
+  }
+}
+
 function frameSizeLabel(res, group) {
   const pixels = res.replace("x", " × ");
   if (group && group[0] === res && allResolutions().includes(res)) {
@@ -7590,6 +7715,7 @@ const STAGE_PHASE_KEY = {
   "encoding references": "refs",
   "denoise": "gen",
   "vae decode": "dev",
+  "upscaling": "upscale",
 };
 
 function stageTiles(raw, shot) {
@@ -7605,31 +7731,45 @@ function stageTiles(raw, shot) {
     { key: "gen", label: "Generating" },
     { key: "dev", label: "Developing" },
     ...(needsDub ? [{ key: "voice", label: "Voice" }] : []),
-    { key: "check", label: "Checking" },
+    { key: "upscale", label: "Upscaling" },
     { key: "done", label: "Done" },
   ];
+  // Upscaling runs only for an AI-upscaled 768p board (Settings -> Frame
+  // size -> Upscale); otherwise the tile stays, marked off.
+  const upscaling = upscaleAI();
+  const upTile = (t, st) => {
+    if (t.key !== "upscale") return { ...t, state: st };
+    if (!upscaling) {
+      return { ...t, state: "off", label: "Upscale off",
+               title: upscaleActive() ? "Simple resize: the cut is resized when it is assembled" : "Upscaling is off (Settings → Frame size)" };
+    }
+    const pct = shot.heartbeat && shot.heartbeat.phasePercent;
+    if (st === "active") return { ...t, state: st, label: pct != null ? `Upscaling ${Math.round(pct)}%` : "Upscaling" };
+    if (shot.phase === "upscale failed") return { ...t, state: "failed", label: "Upscale failed" };
+    if (st === "done" && !(shot.phase === "upscaled" || raw.upscaled)) return { ...t, state: "pending" };
+    return { ...t, state: st };
+  };
 
   const status = shot.status;
   const order = tiles.map((t) => t.key);
 
   if (!status || status === "draft") {
-    return tiles.map((t) => ({ ...t, state: "pending" }));
+    return tiles.map((t) => upTile(t, "pending"));
   }
   if (status === "queued") {
-    return tiles.map((t, i) => ({ ...t, state: i === 0 ? "active" : "pending" }));
+    return tiles.map((t, i) => upTile(t, i === 0 ? "active" : "pending"));
   }
   if (status === "running") {
     const activeKey = STAGE_PHASE_KEY[shot.phase] || "prep";
     const activeIdx = Math.max(0, order.indexOf(activeKey));
-    return tiles.map((t, i) => ({
-      ...t,
-      state: i < activeIdx ? "done" : i === activeIdx ? "active" : "pending",
-    }));
+    return tiles.map((t, i) =>
+      upTile(t, i < activeIdx ? "done" : i === activeIdx ? "active" : "pending"));
   }
   // A terminal status: done, failed, blocked, review, interrupted.
   return tiles.map((t) => {
     if (t.key === "voice") return { ...t, state: raw.dubUrl ? "done" : "pending" };
     if (t.key === "done") return { ...t, state: status === "done" ? "done" : "failed" };
+    if (t.key === "upscale") return upTile(t, status === "done" || status === "review" ? "done" : "pending");
     return { ...t, state: "done" };
   });
 }
@@ -7654,7 +7794,7 @@ function renderStageTiles(raw, shot) {
     const tile = el("div", "stage-tile");
     tile.dataset.state = t.state;
     tile.dataset.key = t.key;
-    tile.title = t.label;
+    tile.title = t.title || t.label;
     tile.appendChild(stageIconSvg(t.key));
     tile.appendChild(el("span", "stage-tile-label", t.label));
     row.appendChild(tile);
@@ -7677,6 +7817,8 @@ function paintStageTiles(raw, shot) {
   }
   nodes.forEach((node, i) => {
     if (node.dataset.state !== states[i].state) node.dataset.state = states[i].state;
+    const label = node.querySelector(".stage-tile-label");
+    if (label && label.textContent !== states[i].label) label.textContent = states[i].label;
   });
 }
 

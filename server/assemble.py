@@ -130,6 +130,11 @@ def final_stale_reason(board: dict[str, Any], project_dir: Path) -> str:
 
     if record.get("settingsFingerprint", assembly_fingerprint({})) != assembly_fingerprint(board):
         return "cut settings, trims or soundtrack changed"
+    from .upscale import ai as upscale_ai, missing as upscale_missing
+    if upscale_ai(board):
+        lacking = upscale_missing(board, project_dir)
+        if lacking:
+            return f"{len(lacking)} scene(s) not AI-upscaled yet"
     built = out.stat().st_mtime
     for i, shot in enumerate(board.get("shots") or []):
         if shot.get("dubUrl") and shot.get("renderedDialogueSource") != "native" and shot.get("dubAppliedMode") != shot.get("dubMode", "mix"):
@@ -285,6 +290,13 @@ def board_options(board: dict, project_dir: Path, data_dir: Path) -> dict:
         options.pop('lockSourceTiming',None)
         options.pop('sourceAudioExact',None)
     options["fingerprint"] = assembly_fingerprint(board)
+    from .upscale import settings as upscale_settings
+    options.pop("upscale", None)
+    up = upscale_settings(board)
+    if up:
+        # 1080p / 2K / 4K export from a 768p board; supersedes upscale1080.
+        options["exportShort"] = up["short"]
+        options["upscaleVersion"] = up
     options["trims"] = clip_trims(board, project_dir)
     options["fades"] = clip_fades(board, project_dir)
     options["muted"] = muted_clips(board, project_dir)
@@ -378,9 +390,16 @@ def cut_timings(clips: list[Path], options: dict) -> tuple[list[tuple[float, flo
     for n, clip in enumerate(clips):
         start, tail = (options.get("trims") or {}).get(str(clip), [0, 0])
         start, tail = _seconds(start, "Trim start"), _seconds(tail, "Trim end")
-        duration = _duration(clip) - start - tail
+        # Whole frames of the cut, measured on the video stream. The
+        # container's duration runs a few ms past the last frame when the
+        # audio is longer, and trims are stored to 4 decimals (0.0833 for two
+        # frames), so a cut worked out in seconds kept one frame too many of
+        # about every other clip: the picture fell 13 frames behind the song
+        # over a 3-minute music video while the soundtrack stayed put.
+        start = round(start * FPS) / FPS
+        duration = round((_video_seconds(clip) - start - tail) * FPS) / FPS
         if str(clip) in (options.get('sourceDurations') or {}):
-            exact=float(options['sourceDurations'][str(clip)])
+            exact=round(float(options['sourceDurations'][str(clip)]) * FPS) / FPS
             if duration+.001 < exact:
                 raise ValueError(f'{clip.parent.name}: rendered clip is shorter than its original source range')
             duration=exact
@@ -542,10 +561,13 @@ def assemble(
         return res
 
     argv = [ffmpeg, "-hide_banner", "-v", "error", "-y", "-filter_complex_threads", "1"]
+    # An AI-upscaled board reads each clip's 2x version (see upscale.py);
+    # everything else here stays keyed by the clip's own path.
+    inputs = options.get("inputs") or {}
     for _, clip in clips:
         # Hundreds of short imported scenes otherwise each allocate a full
         # decoder thread pool before concat consumes the first one.
-        argv += ["-threads", "1", "-i", str(clip)]
+        argv += ["-threads", "1", "-i", inputs.get(str(clip), str(clip))]
     background = options.get("backgroundPath")
     exact_audio=bool(background and options.get('sourceAudioExact'))
     if exact_audio and (len(options.get('muted') or []) != len(clips) or options.get('duck') or gain != 1 or any(any(f) for f in fades)):
@@ -555,7 +577,10 @@ def assemble(
         argv += (["-i", background] if exact_audio else ["-stream_loop", "-1", "-i", background])
     # Export size and the title overlay are applied to the joined cut, after
     # every fade and crossfade, so neither touches the cut's timing.
-    export = title_overlay.output_size(width, height, bool(options.get("upscale1080")))
+    if options.get("exportShort"):
+        export = title_overlay.output_size(width, height, True, int(options["exportShort"]))
+    else:
+        export = title_overlay.output_size(width, height, bool(options.get("upscale1080")))
     title_png = out.with_name(out.stem + ".title.png")
     title_input = None
     if title:
@@ -582,8 +607,12 @@ def assemble(
             video_fades += f",fade=t=in:st=0:d={fade_in}:color=black"
         if fade_out:
             video_fades += f",fade=t=out:st={duration - fade_out}:d={fade_out}:color=black"
+        # Cut half a frame before each boundary, so a frame whose timestamp
+        # lands a rounding error either side of it is kept or dropped as the
+        # frame grid says, never both ways at once.
+        half = 0.5 / fps
         filters.append(
-            f"[{i}:v]trim=start={start}:duration={duration},setpts=PTS-STARTPTS,"
+            f"[{i}:v]trim=start={max(0.0, start - half):.6f}:end={start + duration - half:.6f},setpts=PTS-STARTPTS,"
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
             f"fps={fps},format=yuv420p{video_fades},settb=AVTB[v{i}]"
@@ -685,6 +714,11 @@ def assemble(
         return res
 
     temporary.replace(out)
+    if options.get("upscaleVersion"):
+        from .upscale import keep_version
+        kept = keep_version(out, options["upscaleVersion"])
+        if kept:
+            res.log.append(f"[INFO] also kept as {kept.name}, to compare upscale methods")
     res.ok = True
     res.path = out
     res.parts = [(label, clip.name) for label, clip in clips]
@@ -737,6 +771,23 @@ def _has_audio(path: Path) -> bool:
             str(path),
         )
     )
+
+
+def _video_seconds(path: Path) -> float:
+    """How long *path*'s picture runs: its frame count over its frame rate,
+    falling back to the container's duration when the stream does not say."""
+    try:
+        out = _ffprobe("-select_streams", "v:0", "-show_entries", "stream=nb_frames,r_frame_rate",
+                       "-of", "default=noprint_wrappers=1", str(path))
+        info = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        frames = int(info.get("nb_frames") or 0)
+        num, _, den = (info.get("r_frame_rate") or "").partition("/")
+        rate = float(num) / float(den or 1) if num else 0.0
+        if frames > 0 and rate > 0:
+            return frames / rate
+    except (ValueError, ZeroDivisionError):
+        pass
+    return _duration(path)
 
 
 def _duration(path: Path) -> float:

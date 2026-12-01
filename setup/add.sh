@@ -29,6 +29,8 @@ ${B}Extras you can add${N}   (run: setup/add.sh <name>)
   ${B}images-mflux${N}  Create Image with mflux instead (Z-Image Turbo);
                 its model downloads the first time you use it.       ~11 GB
   ${B}soundtrack${N}    Music under the final video (Stable Audio 3).        ~7 GB
+  ${B}upscaler${N}      The AI upscaler for 1080p / 2K / 4K from 768p
+                (part of ./setup.sh; for installs made before it).  ~180 MB
 
 Each one is optional and can be added any time. After adding one, restart
 Storyboard (./start.sh --restart) and pick it in Settings.
@@ -112,6 +114,9 @@ EOF
 
   soundtrack)
     exec "$ROOT/setup/install-stable-audio-3.sh" ;;
+
+  upscaler)
+    exec "$ROOT/setup/install-upscaler.sh" ;;
 
   *)
     printf 'Unknown extra: %s\n\n' "$1" >&2
