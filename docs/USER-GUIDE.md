@@ -588,6 +588,8 @@ If a render looks suspect, Storyboard says so rather than hiding it. A shot is o
 2. Open **Final Video** and click **Re-Assemble** (or the **Re-Assemble** button in the top bar).
 3. Click **Download** to save it, or **Open** to view it.
 
+If **Upscale the final video** is on (Settings → Video), each shot is upscaled right after it renders, and **Re-Assemble** first upscales any shot that isn't done yet. You can watch it in the **Upscaling** step.
+
 Shots that haven't been rendered are left out, and the video is marked **Incomplete** with the missing shots named. Fades and crossfades are set per shot, in each shot's **Trim and fades for the final cut** panel (section 12).
 
 ### Back up or share a project
@@ -619,6 +621,7 @@ Open **⚙ Settings**. These settings affect the whole project, except where not
 | --- | --- |
 | **Aspect ratio** | Shape of the picture: widescreen, square, vertical and more. |
 | **Frame size** | Resolution. Smaller renders much faster. Use small sizes while you work. |
+| **Upscale the final video** | Appears when the frame size is 768p. Makes the finished video bigger and sharper: 1080p, 2K or 4K. **AI upscale** adds real detail but is slow (a 3-minute video takes about 3½ hours more). **Simple resize** is quick but only makes it bigger. |
 | **Default steps** | Starting quality for new shots. |
 | **Render drafts** | Fast and rough, keeping the same movement as the final. Switch off for your final pass. |
 
