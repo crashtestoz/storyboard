@@ -44,7 +44,7 @@ from .dubbing import mux_speech
 from .llm import ClientGone
 from .render_timings import RenderTimings
 from .store import (
-    Store, artifact_filename, default_shot, last_saved_frame, render_fingerprint, slugify,
+    Store, artifact_filename, chain_frame_limit, default_shot, last_saved_frame, render_fingerprint, slugify,
     stale_reason,
 )
 
@@ -401,7 +401,7 @@ class Orchestrator:
                     # _run_one blocks the dependent if there are none.
                     continue
                 frame_dir = self.data_dir / self.store.shot_rel_dir(slug, index[source["id"]] + 1) / "frames"
-                if source.get("status") != "done" or stale_reason(source, board) or not last_saved_frame(frame_dir, int(source.get("frames") or 0)):
+                if source.get("status") != "done" or stale_reason(source, board) or not last_saved_frame(frame_dir, chain_frame_limit(source)):
                     wanted.add(source["id"])
                     because.setdefault(source["id"], "required by a dependent scene")
         # Never render into a folder holding a locked shot's clip (folders are
@@ -2078,16 +2078,14 @@ class Orchestrator:
             frames_dir = (
                 self.data_dir / self.store.shot_rel_dir(slug, src_idx + 1) / "frames"
             )
-            frame = last_saved_frame(
-                frames_dir, int(shots[src_idx].get("frames") or 0)
-            )
+            # the last frame of the upstream clip that the final cut shows
+            frame = last_saved_frame(frames_dir, chain_frame_limit(shots[src_idx]))
             if frame is None:
                 src_title = shots[src_idx].get("title") or f"shot {src_idx + 1}"
                 return (
                     f"{label} frame chains from “{src_title}”, which has no "
                     f"rendered frames yet"
                 )
-            # last frame of the upstream clip
             ref["resolved"] = str(frame.relative_to(self.data_dir))
             ref["contentHash"] = hashlib.sha256(frame.read_bytes()).hexdigest()
         return None

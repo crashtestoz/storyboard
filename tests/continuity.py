@@ -52,6 +52,26 @@ class Continuity(unittest.TestCase):
         self.assertEqual(self.orch._runs['s1'].status, 'done')
         self.assertIsNone(self.orch._resolve_chain(board['shots'][1], board['shots'], self.slug))
 
+    def test_a_chain_starts_from_the_last_frame_the_cut_shows(self):
+        # The source renders 22 frames and Trim End cuts the last 6 (0.25 s),
+        # so the cut's last frame of it is frame 15, not 21.
+        shots = self.board['shots']
+        shots[0].update(frames=22, trimOut=0.25, status='done')
+        frames = self.root / 'test/shots/01/frames'
+        frames.mkdir(parents=True, exist_ok=True)
+        for n in range(22):
+            (frames / f'frame-{n:04d}.png').write_bytes(f'frame {n}'.encode())
+        self.orch.store.save(self.slug, self.board)
+        self.assertIsNone(self.orch._resolve_chain(shots[1], shots, self.slug))
+        self.assertTrue(shots[1]['startRef']['resolved'].endswith('frame-0015.png'))
+        # The board's own preview agrees with what the render will use.
+        board = self.orch.store.load(self.slug)
+        self.assertTrue(board['shots'][1]['startRef']['resolved'].endswith('frame-0015.png'))
+        # No trim: the last rendered frame is the last one shown.
+        shots[0]['trimOut'] = 0
+        self.assertIsNone(self.orch._resolve_chain(shots[1], shots, self.slug))
+        self.assertTrue(shots[1]['startRef']['resolved'].endswith('frame-0021.png'))
+
     def test_accept_only_applies_to_a_take_flagged_for_review(self):
         with self.assertRaises(RuntimeError):
             self.orch.accept_review(self.slug, 's1')

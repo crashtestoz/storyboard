@@ -64,6 +64,22 @@ def last_saved_frame(frames_dir: Path, expected_frames: int = 0) -> Path | None:
     return frames[-1]
 
 
+def chain_frame_limit(source: dict[str, Any]) -> int:
+    """How many of *source*'s rendered frames reach the final cut.
+
+    A scene chained from *source* starts from the last of these, not the last
+    frame rendered. H3 lengths come in steps of 17 frames, so a scene is
+    usually rendered a little long and its Trim End cuts the excess; chaining
+    to a frame that the cut never shows made the next scene open on a pose
+    that much further on, a visible jump (0.67 s for a 16-frame trim).
+    """
+    frames = int(source.get("frames") or 0)
+    if frames <= 0:
+        return 0
+    trimmed = round(song_sync._seconds(source.get("trimOut")) * song_sync.FPS)
+    return max(1, frames - trimmed)
+
+
 def slugify(name: str) -> str:
     s = re.sub(r"[^a-z0-9]+", "-", (name or "").strip().lower()).strip("-")
     return s[:60] or "untitled"
@@ -1126,9 +1142,7 @@ class Store:
                 frames_dir = (
                     self.data_dir / self.shot_rel_dir(slug, src_idx + 1) / "frames"
                 )
-                frame = last_saved_frame(
-                    frames_dir, int(shots[src_idx].get("frames") or 0)
-                )
+                frame = last_saved_frame(frames_dir, chain_frame_limit(shots[src_idx]))
                 if frame is None:
                     continue
                 resolved = str(frame.relative_to(self.data_dir)).replace("\\", "/")
