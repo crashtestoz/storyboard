@@ -835,6 +835,29 @@ class MusicVideoTests(unittest.TestCase):
         self.assertNotIn("frames", action["shot"])
         self.assertTrue(any("already" in n for n in notes))
 
+    def test_proposed_prompts_get_a_blank_line_between_sections(self):
+        from server.backends.h3_prompt import _flow
+        written = ("Camera Direction & Framing: A waist-up shot of Gwen.\n"
+                   "Setting: A glittering stage.\n  \n\n"
+                   "Pose / Action: Gwen sings, then claps once.  ")
+        spaced = ("Camera Direction & Framing: A waist-up shot of Gwen.\n\n"
+                  "Setting: A glittering stage.\n\n"
+                  "Pose / Action: Gwen sings, then claps once.")
+        sid = self.board["shots"][0]["id"]
+        added, updated, board = validate_actions([
+            {"tool": "add_shot", "shot": {"title": "A", "prompt": written}},
+            {"tool": "update_shot", "shotId": sid, "fields": {"prompt": written}},
+            {"tool": "create_board", "name": "Spaced", "shots": [{"title": "B", "prompt": written}]},
+        ], self.board, set(), "sample-board")
+        for prompt in (added["shot"]["prompt"], updated["fields"]["prompt"], board["shots"][0]["prompt"]):
+            self.assertEqual(prompt, spaced)
+        # H3 is sent the same paragraph either way.
+        self.assertEqual(_flow(spaced), _flow(written))
+        # A label word inside a sentence is not split off.
+        (plain,) = validate_actions([{"tool": "add_shot", "shot": {
+            "title": "C", "prompt": "Pose / Action: She checks the Setting: dial."}}], self.board)
+        self.assertEqual(plain["shot"]["prompt"], "Pose / Action: She checks the Setting: dial.")
+
     def test_bad_values_for_the_new_fields_are_dropped(self):
         sid = self.board["shots"][0]["id"]
         actions = validate_actions([{"tool": "update_shot", "shotId": sid, "fields": {

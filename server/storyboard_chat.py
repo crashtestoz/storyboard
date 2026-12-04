@@ -201,7 +201,8 @@ every shot — never repeat either in a shot prompt) + soundscape (project backg
 render into every shot, or be held out for a later mix) + characters (name, \
 description, optional portrait + voice clip) + shots.
 
-Shot prompt shape: labeled sections, one per line, each one to three \
+Shot prompt shape: labeled sections, each starting on its own line with a \
+blank line between sections, each one to three \
 sentences ending in a period — "Camera Direction & Framing: ..." (angle, movement, \
 composition, lens/depth of field when it matters), "Clothing / Appearance: \
 ..." (only for what differs in this shot from the character's Cast \
@@ -575,8 +576,8 @@ Rules:
   shape" note below — "Camera Direction & Framing:", then "Clothing /
   Appearance:" only if a character in the shot looks different from their
   Cast description, then "Setting:" when the location is known (the same
-  text in every shot in that place), then "Pose / Action:", each labeled
-  and on its own line. Do not duplicate the shared scene or the Cast descriptions.
+  text in every shot in that place), then "Pose / Action:", each labeled,
+  on its own line, with a blank line between sections. Do not duplicate the shared scene or the Cast descriptions.
   Keep each section to one to three sentences, 120 to 220 words total per
   shot, the same length a rewrite would produce. Every sentence must add
   something visible; a longer prompt, multiplied across many shots in one
@@ -1182,10 +1183,24 @@ def _chat_reference_video_frames(board, selected_id, message, data_dir, workdir)
     return files, labels
 
 
+_PROMPT_SECTION_BREAK = re.compile(
+    r"\n\s*(?=(?:Camera Direction & Framing|Clothing / Appearance|Setting|Pose / Action)\s*:)", re.I)
+
+
+def space_prompt_sections(prompt: str) -> str:
+    """A blank line before each section label, so a shot prompt reads as
+    groups in the app. The H3 prompt builder splits on a label line either
+    way and joins the sections into one paragraph, so the model gets the
+    same text."""
+    return _PROMPT_SECTION_BREAK.sub("\n\n", prompt.strip())
+
+
 def _clean_fields(value: Any, allowed: set[str]) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {}
     out = {key: value[key] for key in allowed if key in value}
+    if isinstance(out.get("prompt"), str):
+        out["prompt"] = space_prompt_sections(out["prompt"])
     for key in tuple(out):
         if key not in {"characterIds", "frames", "steps", "seed", "trimIn", "trimOut", "followReferenceSinging", "castIdentityParts", "videoRecreation", "recreationStrength", "recreationMasked", "recreationIndividual", "muteAudio", "dialogueAt"} and not isinstance(out[key], str):
             out.pop(key)
