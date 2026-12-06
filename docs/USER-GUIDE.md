@@ -275,10 +275,21 @@ There are three layers of sound. Think of them as a mix.
 | **Background sound effects** | Left column | Ambience under every clip (wind, traffic, hum). |
 | **Sound accents** | The **Sound accents** tab on a shot | Brief sounds for one shot only: a door slam, footsteps, a glass breaking. |
 | **Soundtrack** | **⚙ Settings → Soundtrack** | One piece of music under the whole finished video. |
+| **Sound effects** | The **Sound effects** tab on a shot | Your own audio files (a clap, a door slam) laid over everything in the final cut, at an exact time. |
 
 ![The Sound accents tab](images/user-guide/tab-sound.png)
 
 For sound accents, say *what* makes the sound and *when*. For example, "a sharp metallic click as the door locks, then a short echo". Don't put speech here.
+
+### Sound effects over the soundtrack
+
+Sound accents are words H3 turns into sound while it renders, so their timing is H3's guess, and in a music video the shot's own audio is usually muted anyway. For a sound that must land on an exact moment, use the shot's **Sound effects** tab:
+
+1. Choose **Add a sound effect** and pick an audio file (WAV or MP3).
+2. Set **Starts at** to the second in the shot's clip where the sound should begin, as the shot's own player shows it. For a clap, use the frame where the hands first touch.
+3. Set **Volume** (1 = as recorded).
+
+Effects are mixed on top of the shot's audio and the soundtrack when you make the final video. Adding, moving or removing one never re-renders the shot, and it works on a locked shot too. Each effect belongs to its shot, so it stays on its action when shots are trimmed or moved. An effect whose time falls in a trimmed-off part of the clip is left out, and the assembly log says so.
 
 ### Adding music
 

@@ -6624,6 +6624,7 @@ function renderEditorBody() {
           { id: "sound", label: "Sound accents", has: () => (raw.soundNote || "").trim() },
         ]
       : []),
+    { id: "sfx", label: "Sound effects", has: () => (raw.soundEffects || []).length },
     { id: "resolved", label: "Prompt", has: () => false },
   ];
   if (!tabs.some((t) => t.id === state.tab)) state.tab = "prompt";
@@ -6881,6 +6882,80 @@ function renderEditorBody() {
     sp2.append(saHead, sa, el("div", "proposal-slot"));
     pane("sound", sp2);
   }
+
+  /* --- sound effects --------------------------------------------------- */
+  /* Audio files laid over the final cut on top of the soundtrack (a clap, a
+     door slam), each at a time in this scene's clip. Mixed at assembly, so
+     adding or moving one never re-renders the scene; it works on a locked
+     scene too. Stored as shot.soundEffects [{path, url, label, at, volume}]. */
+  const fxPane = el("div");
+  const fxList = el("div", "sfx-list");
+  const fxChanged = () => { markDirty(); syncTabDots(); paintFx(); };
+  const fxNumber = (label, value, min, max, step, onSet) => {
+    const lab = el("label", "field-note trim-field", label);
+    const inp = el("input");
+    inp.type = "number"; inp.min = String(min); inp.max = String(max); inp.step = String(step);
+    inp.value = String(value);
+    inp.addEventListener("change", () => {
+      const n = Number(inp.value);
+      if (!Number.isFinite(n) || n < min || n > max) { inp.value = String(value); return; }
+      onSet(Math.round(n * 100) / 100);
+    });
+    lab.appendChild(inp);
+    return lab;
+  };
+  const paintFx = () => {
+    fxList.replaceChildren();
+    const list = live().soundEffects || [];
+    if (!list.length) fxList.appendChild(el("div", "field-note", "No sound effects on this scene."));
+    list.forEach((fx, i) => {
+      const row = el("div", "trim-fields sfx-row");
+      row.appendChild(el("div", "field-note", fx.label || "sound effect"));
+      const player = el("audio"); player.controls = true; player.preload = "none"; player.src = fx.url;
+      row.appendChild(player);
+      row.appendChild(fxNumber("Starts at (sec into the clip)", fx.at || 0, 0, 15, 0.01, (n) => {
+        live().soundEffects[i].at = n; fxChanged();
+      }));
+      row.appendChild(fxNumber("Volume (1 = as recorded)", fx.volume ?? 1, 0, 4, 0.05, (n) => {
+        live().soundEffects[i].volume = n; fxChanged();
+      }));
+      const remove = el("button", "btn btn-sm btn-ghost", "Remove");
+      remove.onclick = () => {
+        live().soundEffects.splice(i, 1);
+        if (!live().soundEffects.length) delete live().soundEffects;
+        fxChanged();
+      };
+      row.appendChild(remove);
+      fxList.appendChild(row);
+    });
+  };
+  const fxInput = el("input"); fxInput.type = "file"; fxInput.accept = "audio/*";
+  fxInput.setAttribute("aria-label", "Add a sound effect");
+  fxInput.addEventListener("change", async () => {
+    const file = fxInput.files[0];
+    if (!file) return;
+    const slug = state.slug, shotId = raw.id;
+    try {
+      const ref = await API.uploadRef(slug, file);
+      fxInput.value = "";
+      if (state.slug !== slug) return;
+      const shot = shotById(shotId);
+      if (!shot) return;
+      (shot.soundEffects = shot.soundEffects || []).push(
+        { path: ref.path, url: ref.url, label: ref.label, at: 0, volume: 1 });
+      fxChanged();
+    } catch (err) { toast(err.message, "error"); }
+  });
+  fxPane.append(
+    paneHint("Sound effects over the soundtrack", "mixed into the final cut; changing them never re-renders the scene"),
+    fxList,
+    field("Add a sound effect", fxInput),
+    el("div", "field-note",
+      "Each effect starts at a time in this scene's clip (as the scene's own player shows it), " +
+      "so it stays on its action when scenes are trimmed or moved. Assemble the final cut to hear it.")
+  );
+  paintFx();
+  pane("sfx", fxPane);
 
   /* --- resolved -------------------------------------------------------- */
   const resolved = el("div", "resolved-pane");
@@ -8944,6 +9019,7 @@ function setRewriteButtonBusy(btn, busy) {
   btn.classList.toggle("busy", busy);
   btn.lastChild.textContent = busy ? "rewriting…" : "Rewrite";
 }
+    sfx: (raw.soundEffects || []).length,
 
 function wandButton({ title, slot, rewrite, onUse, disabledReason = "" }) {
   const svc = currentLLM();

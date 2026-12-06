@@ -170,7 +170,14 @@ def _keep_locked_shots(board: dict, current: dict) -> None:
         if at is None:
             incoming.insert(min(index, len(incoming)), copy.deepcopy(frozen))
         else:
+            # Sound effects are laid over the cut, not rendered into the clip,
+            # so a locked shot still takes them from the page.
+            effects = incoming[at].get("soundEffects")
             incoming[at] = copy.deepcopy(frozen)
+            if effects:
+                incoming[at]["soundEffects"] = effects
+            else:
+                incoming[at].pop("soundEffects", None)
     board["shots"] = incoming
     position = {s.get("id"): i for i, s in enumerate(incoming)}
     for index, frozen in enumerate(stored):

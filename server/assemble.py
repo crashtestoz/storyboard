@@ -229,6 +229,13 @@ def assembly_fingerprint(board: dict) -> str:
              if s.get("fadeInSeconds") or s.get("fadeOutSeconds") or s.get("crossfadeSeconds")]
     if fades:
         payload.append({"fades": fades})
+    # Sound effects laid over the cut, appended only when a shot has one, so
+    # cuts without any keep their fingerprint.
+    effects = [[s.get("id"), [[e.get("path"), e.get("at", 0), e.get("volume", 1)]
+                              for e in s["soundEffects"] if isinstance(e, dict)]]
+               for s in board.get("shots", []) if s.get("soundEffects")]
+    if effects:
+        payload.append({"soundEffects": effects})
     # Only boards that have opened the Soundtrack settings carry the key, so
     # every cut assembled before it existed keeps its fingerprint.
     if "soundtrack" in board:
@@ -281,6 +288,43 @@ def muted_clips(board: dict, project_dir: Path) -> list[str]:
     return muted
 
 
+MAX_EFFECT_VOLUME = 4.0
+
+
+def sound_effects(board: dict, project_dir: Path, data_dir: Path) -> list[dict[str, Any]]:
+    """Every shot's sound effects, for mixing over the cut.
+
+    A shot's ``soundEffects`` is a list of ``{path, url, label, at, volume}``:
+    an audio file (uploaded like a reference, relative to the data folder),
+    where it starts in seconds from the first frame of the shot's clip (so it
+    stays on the action it belongs to when trims or other shots change), and
+    its gain (1 = as recorded). Returned as ``{clip, path, at, volume, label}``
+    for shots that have a clip; a file that is missing or outside the data
+    folder is an error, not a silent gap.
+    """
+    out = []
+    root = data_dir.resolve()
+    for i, shot in enumerate(board.get("shots", []), 1):
+        effects = [e for e in (shot.get("soundEffects") or []) if isinstance(e, dict) and e.get("path")]
+        if not effects:
+            continue
+        clip = shot_clip(project_dir / "shots" / f"{i:02d}", shot)
+        if clip is None:
+            continue
+        for e in effects:
+            path = (data_dir / str(e["path"])).resolve()
+            label = e.get("label") or Path(str(e["path"])).name
+            if not path.is_relative_to(root) or not path.is_file():
+                raise ValueError(f"Scene {i}: sound effect {label} is missing or outside the projects folder")
+            at = _seconds(e.get("at", 0), f"Scene {i} sound effect time")
+            volume = _seconds(e.get("volume", 1), f"Scene {i} sound effect volume")
+            if volume > MAX_EFFECT_VOLUME:
+                raise ValueError(f"Scene {i}: sound effect volume must be between 0 and {MAX_EFFECT_VOLUME:g}")
+            out.append({"clip": str(clip), "path": str(path), "at": at, "volume": volume,
+                        "label": f"scene {i} {label}"})
+    return out
+
+
 def board_options(board: dict, project_dir: Path, data_dir: Path) -> dict:
     from .soundtrack.board import settings as soundtrack_settings, usable_render
 
@@ -300,6 +344,9 @@ def board_options(board: dict, project_dir: Path, data_dir: Path) -> dict:
     options["trims"] = clip_trims(board, project_dir)
     options["fades"] = clip_fades(board, project_dir)
     options["muted"] = muted_clips(board, project_dir)
+    effects = sound_effects(board, project_dir, data_dir)
+    if effects:
+        options["soundEffects"] = effects
     if options.get('lockSourceTiming'):
         from .recreation_workflow import source_timeline
         timeline=source_timeline(board)
@@ -686,6 +733,39 @@ def assemble(
     else:
         filters.append("[baseaudio]anull[a]")
     video_out, audio_out = "[v]", "[a]"
+    # Sound effects go over everything (scene audio and soundtrack), each
+    # starting where its moment lands in the cut: the clip's place in the cut
+    # plus the effect's time into the clip, less the clip's trimmed-off head.
+    effects = options.get("soundEffects") or []
+    if effects:
+        index = {str(clip): i for i, (_, clip) in enumerate(clips)}
+        offsets = clip_offsets(timings, crossfades)
+        next_input = len(clips) + (1 if background else 0) + (1 if title_input is not None else 0)
+        labels = []
+        for e in effects:
+            i = index.get(e["clip"])
+            if i is None:
+                continue
+            start, duration = timings[i]
+            if not (start <= e["at"] < start + duration):
+                res.log.append(f"[WARN] {e['label']} at {e['at']:.2f}s falls outside the part of "
+                               "its clip that is in the cut; left out")
+                continue
+            when = offsets[i] + e["at"] - start
+            argv += ["-i", e["path"]]
+            label = f"fx{len(labels)}"
+            filters.append(f"[{next_input}:a]aresample={SAMPLE_RATE},"
+                           f"aformat=sample_fmts=fltp:channel_layouts=stereo,volume={e['volume']},"
+                           f"adelay=delays={round(when * 1000)}:all=1[{label}]")
+            labels.append(label)
+            next_input += 1
+            res.log.append(f"[INFO] sound effect {e['label']} at {when:.2f}s in the cut")
+        if labels:
+            filters.append("[a]anull[premix]")
+            filters.append("[premix]" + "".join(f"[{l}]" for l in labels)
+                           + f"amix=inputs={len(labels) + 1}:duration=first:normalize=0,"
+                           "alimiter=limit=0.95:latency=1[afx]")
+            audio_out = "[afx]"
     if title_input is not None or export != (width, height):
         filters.append(title_overlay.video_filter("v", "vout", (width, height), export, title_input))
         video_out = "[vout]"
