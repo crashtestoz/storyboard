@@ -20,5 +20,9 @@ vendor/.venv/
 # AI upscaler environment and model, created by setup/install-upscaler.sh
 vendor/upscaler/.venv/
 vendor/upscaler/weights/
+# SeedVR2 runner, environment and model, created by setup/install-seedvr2.sh
+vendor/seedvr2/.venv/
+vendor/seedvr2/repo/
+vendor/seedvr2/models/
 # Versioned copies of the per-machine config above (server/local_config.py)
 .local-config-backup/

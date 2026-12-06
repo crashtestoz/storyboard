@@ -316,6 +316,7 @@ With **Use my own audio file**, switch on **Scenes with a line sing to this soun
 - Muting is what marks a scene as singing. Its clip carries its part of the song, and the soundtrack plays the whole song over the cut, so the clip's own audio has to stay out.
 - A scene whose audio is not muted keeps its line as ordinary speech, for example a spoken greeting over the intro.
 - Scenes with an empty Dialogue are not affected: nobody sings in them.
+- A part of the song sung by someone who is not in the cast (a chorus of dancers) can still be performed: set the scene's `songVocalBy` (for example "the women dancers") and `songVocalWords` (the words) through the API or a board script. The scene is rendered against its part of the song, those people sing it, and the cast keep their lips closed. There is no control for this in the window yet.
 - If a scene starts well before its vocal comes in (the lights go down, then the last line), set **Line starts at** on its Dialogue tab to the second where the singing begins. The singer keeps their lips closed until then. Leave it at 0 when the scene starts just before its first word.
 - A scene's part of the song depends on the length and trims of every scene before it. Change an earlier scene and the later singing scenes show as changed and need rendering again.
 
@@ -327,7 +328,6 @@ This needs MiniMax H3 with at least one picture in the scene, such as a cast por
 
 Click the **Storyboard** logo at the top left to open the **Prompt guide**. It has four tabs, with pictures and wording you can copy straight into a shot.
 
-- A part of the song sung by someone who is not in the cast (a chorus of dancers) can still be performed: set the scene's `songVocalBy` (for example "the women dancers") and `songVocalWords` (the words) through the API or a board script. The scene is rendered against its part of the song, those people sing it, and the cast keep their lips closed. There is no control for this in the window yet.
 | Tab | What you'll find |
 | --- | --- |
 | **Framing** | Camera height (overhead to ground level) and shot size (extreme close-up to full shot). |
@@ -600,7 +600,7 @@ If a render looks suspect, Storyboard says so rather than hiding it. A shot is o
 2. Open **Final Video** and click **Re-Assemble** (or the **Re-Assemble** button in the top bar).
 3. Click **Download** to save it, or **Open** to view it.
 
-If **Upscale the final video** is on (Settings → Video), each shot is upscaled right after it renders, and **Re-Assemble** first upscales any shot that isn't done yet. You can watch it in the **Upscaling** step.
+If **Upscale the final video** is on (Settings → Video) with **AI upscale**, each shot is upscaled right after it renders, and **Re-Assemble** first upscales any shot that isn't done yet. You can watch it in the **Upscaling** step. With **AI video upscale (SeedVR2)**, shots are upscaled only when you Re-Assemble (the step reads *Upscale at assembly* until then).
 
 Shots that haven't been rendered are left out, and the video is marked **Incomplete** with the missing shots named. Fades and crossfades are set per shot, in each shot's **Trim and fades for the final cut** panel (section 12).
 
@@ -633,7 +633,7 @@ Open **⚙ Settings**. These settings affect the whole project, except where not
 | --- | --- |
 | **Aspect ratio** | Shape of the picture: widescreen, square, vertical and more. |
 | **Frame size** | Resolution. Smaller renders much faster. Use small sizes while you work. |
-| **Upscale the final video** | Appears when the frame size is 768p. Makes the finished video bigger and sharper: 1080p, 2K or 4K. **AI upscale** adds real detail but is slow (a 3-minute video takes about 3½ hours more). **Simple resize** is quick but only makes it bigger. |
+| **Upscale the final video** | Appears when the frame size is 768p. Makes the finished video bigger and sharper: 1080p, 2K or 4K. **AI upscale** (Real-ESRGAN) adds detail but works one frame at a time, so fine detail can shimmer (a 3-minute video takes about 3½ hours more). **AI video upscale (SeedVR2)** looks at whole runs of frames together, so detail holds still; it goes up to 2K, runs when you assemble, takes about 6 seconds a frame (roughly 7½ hours the first time for a 3-minute video) and needs a Mac with 128 GB of memory. Install it with `setup/add.sh seedvr2`; once installed it is the method a new board starts with. **Simple resize** is quick but only makes it bigger. |
 | **Default steps** | Starting quality for new shots. |
 | **Render drafts** | Fast and rough, keeping the same movement as the final. Switch off for your final pass. |
 

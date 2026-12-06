@@ -130,8 +130,8 @@ def final_stale_reason(board: dict[str, Any], project_dir: Path) -> str:
 
     if record.get("settingsFingerprint", assembly_fingerprint({})) != assembly_fingerprint(board):
         return "cut settings, trims or soundtrack changed"
-    from .upscale import ai as upscale_ai, missing as upscale_missing
-    if upscale_ai(board):
+    from .upscale import missing as upscale_missing, per_scene as upscale_per_scene
+    if upscale_per_scene(board):
         lacking = upscale_missing(board, project_dir)
         if lacking:
             return f"{len(lacking)} scene(s) not AI-upscaled yet"
@@ -608,7 +608,7 @@ def assemble(
         return res
 
     argv = [ffmpeg, "-hide_banner", "-v", "error", "-y", "-filter_complex_threads", "1"]
-    # An AI-upscaled board reads each clip's 2x version (see upscale.py);
+    # An AI-upscaled board reads each clip's upscaled version (see upscale.py);
     # everything else here stays keyed by the clip's own path.
     inputs = options.get("inputs") or {}
     for _, clip in clips:

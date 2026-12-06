@@ -1198,6 +1198,7 @@ class Orchestrator:
         # An AI-upscaled 768p board (Settings -> Frame size -> Upscale) gets
         # each scene's 2x clip right away, so assembling later only joins.
         # A failure leaves the render as it is; assembly tries again.
+        # SeedVR2 (minutes a scene) waits for assembly instead.
         if validation.ok and fresh_shot is not None and not self._cancel.is_set():
             from . import upscale
             if upscale.ai(self.store.load(slug)):
@@ -1209,7 +1210,7 @@ class Orchestrator:
 
     def _upscale_scene(self, slug: str, shot_id: str, number: int,
                        run: ShotRun | None = None, label: str = "") -> bool:
-        """Write the 2x version of scene *number*'s clip (see upscale.py).
+        """Write the upscaled version of scene *number*'s clip (see upscale.py).
 
         Progress goes to the scene's run (its Upscaling tile) when there is
         one, and to the assembly message when *label* is given."""
@@ -1220,12 +1221,13 @@ class Orchestrator:
         clip = assembly.shot_clip(self.data_dir / self.store.shot_rel_dir(slug, number), shot)
         if clip is None:
             return False
-        done = upscale.current(clip)
+        s = upscale.settings(board)
+        done = upscale.current(clip, s)
         if done is None:
             started = time.time()
             if run is not None:
                 run.phase, run.phase_started_at, run.phase_percent = "upscaling", started, 0.0
-                run.log.append({"level": "INFO", "text": f"AI upscaling {clip.name} 2x (Real-ESRGAN)"})
+                run.log.append({"level": "INFO", "text": f"AI upscaling {clip.name} {upscale.describe(s)}"})
 
             def progress(frame: int, total: int) -> None:
                 now = time.time()
@@ -1241,13 +1243,13 @@ class Orchestrator:
                 if run is not None:
                     run.log.append({"level": "INFO", "text": line})
 
-            ok, message = upscale.upscale_clip(clip, None, progress, self._cancel.is_set, note)
+            ok, message = upscale.upscale_clip(clip, None, progress, self._cancel.is_set, note, s=s)
             if run is not None:
                 run.log.append({"level": "OK" if ok else "WARN", "text": message})
                 run.phase, run.phase_percent, run.eta_seconds = ("upscaled" if ok else "upscale failed"), (100.0 if ok else run.phase_percent), None
             if not ok:
                 return False
-            done = upscale.upscaled_path(clip)
+            done = upscale.upscaled_path(clip, s)
         fresh_board, fresh_shot = self._reload_shot(slug, shot_id)
         if fresh_shot is not None:
             fresh_shot["upscaled"] = {"file": done.name, "source": clip.name}
@@ -1974,8 +1976,9 @@ class Orchestrator:
             music = self.prepare_soundtrack(slug)
             board = self.store.load(slug)
         from . import upscale
-        if upscale.ai(board):
+        if upscale.per_scene(board):
             lacking = upscale.missing(board, project_dir)
+            up_tool = upscale.tool_for(upscale.settings(board))
             for n, (number, _clip) in enumerate(lacking, 1):
                 if self._cancel.is_set():
                     self._set_assembly("failed", "stopped while upscaling — the scenes upscaled so far are kept")
@@ -1988,7 +1991,7 @@ class Orchestrator:
                         self._set_assembly("failed", "stopped while upscaling — the scenes upscaled so far are kept")
                     else:
                         self._set_assembly("failed", f"scene {number} could not be upscaled: "
-                                                     f"{upscale.tool()['message'] if not upscale.tool()['ok'] else 'see its Backend output'}")
+                                                     f"{up_tool['message'] if not up_tool['ok'] else 'see its Backend output'}")
                     return
             board = self.store.load(slug)
             parts = assembly.board_parts(board, project_dir)

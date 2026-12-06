@@ -658,6 +658,7 @@ class Handler(BaseHTTPRequestHandler):
                     "recreationAdapters": ctx.backend.recreation_adapters() if hasattr(ctx.backend, "recreation_adapters") else [],
                     "recreationWorkflow": True,
                     "upscaler": upscaling.tool(ctx.ui_root),
+                    "seedvr2": upscaling.seedvr2_tool(ctx.ui_root),
                     "recreationSourceProtection": bool(getattr(ctx.backend,'source_protection_available',lambda:False)()),
                     "workspace": str(ctx.workspace),
                     "dataDir": str(ctx.data_dir),

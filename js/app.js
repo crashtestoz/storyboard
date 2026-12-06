@@ -1632,7 +1632,7 @@ function wireChrome() {
     try {
       const res = await runAssembleNow();
       if (res.started) {
-        toast(upscaleAI() ? "Upscaling any scenes not done yet, then assembling — progress is under Final video."
+        toast(upscaleAI() || upscaleSeedVR2() ? "Upscaling any scenes not done yet, then assembling — progress is under Final video."
                           : "Assembling and resizing in the background — progress is under Final video.");
         return;
       }
@@ -7368,12 +7368,18 @@ function resolutionsByAspect() {
 /* --- upscaling (server/upscale.py) ----------------------------------------
 
    Offered once the frame size is the 768p canvas: the finished video at
-   1080p, 2K or 4K, by AI (Real-ESRGAN on each scene's clip as it renders)
-   or by a plain resize of the joined cut, kept side by side to compare. */
+   1080p, 2K or 4K, by AI (Real-ESRGAN on each scene's clip as it renders,
+   or SeedVR2 on each clip when the cut is assembled, 2K at most) or by a
+   plain resize of the joined cut, kept side by side to compare. */
 const UPSCALE_TARGETS = [["off", "Off"], ["1080", "1080p"], ["1440", "2K (1440p)"], ["2160", "4K (2160p)"]];
-const UPSCALE_METHODS = [["ai", "AI upscale (Real-ESRGAN)"], ["resize", "Simple resize (to compare)"]];
+const UPSCALE_METHODS = [["ai", "AI upscale (Real-ESRGAN)"], ["seedvr2", "AI video upscale (SeedVR2, up to 2K)"],
+                         ["resize", "Simple resize (to compare)"]];
 const UPSCALE_LONG = { 1080: 1920, 1440: 2560, 2160: 3840 };
 
+// A board that hasn't picked a method: SeedVR2 when it is installed, as on the server.
+function defaultUpscaleMethod() {
+  return state.info && state.info.seedvr2 && state.info.seedvr2.ok ? "seedvr2" : "ai";
+}
 function upscaleChoice() {
   const u = state.board && state.board.assembly && state.board.assembly.upscale;
   return u && typeof u === "object" ? u : null;
@@ -7387,7 +7393,11 @@ function upscaleActive() {
   return !!(u && u.target && u.target !== "off" && upscaleEligible());
 }
 function upscaleAI() {
-  return upscaleActive() && (upscaleChoice().method || "ai") === "ai";
+  return upscaleActive() && (upscaleChoice().method || defaultUpscaleMethod()) === "ai";
+}
+// SeedVR2: scenes are upscaled when the cut is assembled, not as they render.
+function upscaleSeedVR2() {
+  return upscaleActive() && (upscaleChoice().method || defaultUpscaleMethod()) === "seedvr2";
 }
 // The same sizes as title_overlay.output_size on the server.
 function upscaleSize(short, res = projectResolution()) {
@@ -7409,7 +7419,7 @@ function renderUpscaleSettings() {
   const u = upscaleChoice() || {};
   const set = (patch) => {
     state.board.assembly = state.board.assembly || {};
-    state.board.assembly.upscale = { target: u.target || "off", method: u.method || "ai", ...patch };
+    state.board.assembly.upscale = { target: u.target || "off", method: u.method || defaultUpscaleMethod(), ...patch };
     markDirty();
     render();
   };
@@ -7420,16 +7430,19 @@ function renderUpscaleSettings() {
     s.addEventListener("change", () => onChange(s.value));
     return s;
   };
-  const target = u.target || "off";
-  const method = u.method || "ai";
-  const methodSel = select(UPSCALE_METHODS, method, (v) => set({ method: v }));
+  const method = u.method || defaultUpscaleMethod();
+  // SeedVR2 stops at 2K (memory and time); the server makes a 4K choice 2K too.
+  const target = method === "seedvr2" && u.target === "2160" ? "1440" : (u.target || "off");
+  const methodSel = select(UPSCALE_METHODS, method, (v) =>
+    set(v === "seedvr2" && target === "2160" ? { method: v, target: "1440" } : { method: v }));
   methodSel.disabled = target === "off";
+  const targets = method === "seedvr2" ? UPSCALE_TARGETS.filter(([v]) => v !== "2160") : UPSCALE_TARGETS;
   const row = el("div", "field-row");
-  row.append(field("Upscale the final video", select(UPSCALE_TARGETS, target, (v) => set({ target: v }))),
+  row.append(field("Upscale the final video", select(targets, target, (v) => set({ target: v }))),
              field("Method", methodSel));
   host.appendChild(row);
   const size = target !== "off" ? upscaleSize(Number(target)) : "";
-  const tool = (state.info && state.info.upscaler) || {};
+  const tool = (state.info && (method === "seedvr2" ? state.info.seedvr2 : state.info.upscaler)) || {};
   let note;
   if (target === "off") {
     note = "Scenes render at 768p. Pick 1080p, 2K or 4K to upscale the finished video.";
@@ -7437,12 +7450,17 @@ function renderUpscaleSettings() {
     note = `Each scene is upscaled 2× by Real-ESRGAN right after it renders (the Upscaling step in Output), ` +
       `and the cut is then scaled to ${size}. It takes about 3 seconds a frame at 1344×768, so a ` +
       `3-minute video adds roughly 3½ hours; scenes already rendered are upscaled when you assemble.`;
+  } else if (method === "seedvr2") {
+    note = `When you assemble, each scene is upscaled straight to ${size} by SeedVR2, a video model that ` +
+      `keeps detail steady from frame to frame. It is slow: about 6 seconds a frame at 2K (12–15 minutes ` +
+      `a scene, roughly 7½ hours for a 3-minute video the first time), and uses most of the Mac's memory ` +
+      `while it runs. Later assemblies redo only scenes that were re-rendered.`;
   } else {
     note = `The joined cut is resized to ${size} (Lanczos): quick, but it adds no detail.`;
   }
   if (target !== "off") note += " Each result is also kept as final-<size>-<method>.mp4, so AI and resize can be compared.";
   host.appendChild(el("div", "field-note", note));
-  if (target !== "off" && method === "ai" && tool.ok === false) {
+  if (target !== "off" && method !== "resize" && tool.ok === false) {
     host.appendChild(el("div", "field-warn", `⚠ ${tool.message}`));
   }
 }
@@ -7814,7 +7832,12 @@ function stageTiles(raw, shot) {
   const upscaling = upscaleAI();
   const upTile = (t, st) => {
     if (t.key !== "upscale") return { ...t, state: st };
-    if (!upscaling) {
+    if (!upscaling && upscaleSeedVR2() && shot.phase !== "upscaling" && shot.phase !== "upscale failed") {
+      const fresh = st === "done" && raw.upscaled && String(raw.upscaled.file || "").includes("-seedvr2-");
+      return { ...t, state: fresh ? "done" : "off", label: fresh ? "Upscaled" : "Upscale at assembly",
+               title: "SeedVR2 upscales each scene when the cut is assembled" };
+    }
+    if (!upscaling && !upscaleSeedVR2()) {
       return { ...t, state: "off", label: "Upscale off",
                title: upscaleActive() ? "Simple resize: the cut is resized when it is assembled" : "Upscaling is off (Settings → Frame size)" };
     }
@@ -8996,6 +9019,7 @@ function syncTabDots() {
     prompt: (raw.prompt || "").trim(),
     dialogue: (raw.dialogue || "").trim(),
     sound: (raw.soundNote || "").trim(),
+    sfx: (raw.soundEffects || []).length,
   };
   document.querySelectorAll("#editor .tab").forEach((b) => {
     const want = !!has[b.dataset.tab];
@@ -9019,7 +9043,6 @@ function setRewriteButtonBusy(btn, busy) {
   btn.classList.toggle("busy", busy);
   btn.lastChild.textContent = busy ? "rewriting…" : "Rewrite";
 }
-    sfx: (raw.soundEffects || []).length,
 
 function wandButton({ title, slot, rewrite, onUse, disabledReason = "" }) {
   const svc = currentLLM();

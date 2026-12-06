@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -76,6 +77,66 @@ class Settings(unittest.TestCase):
                          "final-4K-resize.mp4")
 
 
+class SeedVR2Settings(unittest.TestCase):
+    def test_seedvr2_is_per_scene_and_stops_at_2k(self):
+        s = upscale.settings(board("1344x768", "2160", "seedvr2"))
+        self.assertEqual((s["target"], s["short"], s["label"]), ("1440", 1440, "2K"))
+        self.assertEqual(upscale.version_name(s), "final-2K-seedvr2.mp4")
+        self.assertTrue(upscale.per_scene(board("1344x768", "1080", "seedvr2")))
+        self.assertFalse(upscale.ai(board("1344x768", "1080", "seedvr2")))   # not after each render
+        self.assertFalse(upscale.per_scene(board("1344x768", "1080", "resize")))
+        self.assertEqual(upscale.settings(board("1344x768", "2160", "ai"))["short"], 2160)
+
+    def test_a_board_without_a_method_takes_seedvr2_only_when_installed(self):
+        brd = board("1344x768", "2160")
+        del brd["assembly"]["upscale"]["method"]
+        with mock.patch.object(upscale, "seedvr2_tool", return_value={"ok": True}):
+            self.assertEqual(upscale.settings(brd)["method"], "seedvr2")
+            self.assertEqual(upscale.settings(brd)["target"], "1440")
+            self.assertEqual(upscale.settings(board("1344x768", "1080", "ai"))["method"], "ai")
+        with mock.patch.object(upscale, "seedvr2_tool", return_value={"ok": False}):
+            self.assertEqual(upscale.settings(brd)["method"], "ai")
+
+    def test_frame_size_follows_the_short_side(self):
+        self.assertEqual(upscale.seedvr2_size(1344, 768, 1440), (2520, 1440))
+        self.assertEqual(upscale.seedvr2_size(768, 1344, 1080), (1080, 1890))
+
+    def test_batches_take_the_whole_clip_when_memory_allows(self):
+        # As tested by eye: 124 frames in one batch of 125, 141 in two of 73.
+        self.assertEqual(upscale.seedvr2_batches(124, 125), (125, 0))
+        self.assertEqual(upscale.seedvr2_batches(141, 125), (73, 3))
+        self.assertEqual(upscale.seedvr2_batches(192, 125), (101, 3))
+        self.assertEqual(upscale.seedvr2_batches(192, 97), (69, 3))
+        for frames in range(1, 400, 7):
+            for cap in (21, 45, 97, 125):
+                size, overlap = upscale.seedvr2_batches(frames, cap)
+                self.assertEqual(size % 4, 1)
+                self.assertLessEqual(size, cap if frames > cap else size)
+                k = 1 if not overlap else -(-(frames - overlap) // (size - overlap))
+                self.assertGreaterEqual(k * size - (k - 1) * overlap, frames)
+
+    def test_the_batch_shrinks_with_free_memory(self):
+        self.assertEqual(upscale.seedvr2_max_batch(128), 125)
+        self.assertEqual(upscale.seedvr2_max_batch(98), 81)
+        self.assertEqual(upscale.seedvr2_max_batch(50), 0)
+        self.assertGreater(upscale.seedvr2_max_batch(98, 1080), 81)
+        free = upscale.free_memory_gib()
+        self.assertTrue(0 < free < 4096, free)
+
+    def test_too_little_memory_says_so_without_running(self):
+        if not upscale.seedvr2_tool()["ok"]:
+            self.skipTest("SeedVR2 not installed")
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            src = clip(tmp / "clip.mp4", "64x36")
+            ok, message = upscale.seedvr2_clip(src, 1440, free_gib=30)
+            self.assertFalse(ok)
+            self.assertIn("not enough free memory", message)
+            self.assertEqual([p.name for p in tmp.iterdir()], ["clip.mp4"])
+        finally:
+            shutil.rmtree(tmp)
+
+
 @unittest.skipUnless(FFMPEG and FFPROBE, "needs ffmpeg")
 class Files(unittest.TestCase):
     def setUp(self):
@@ -125,6 +186,45 @@ class Files(unittest.TestCase):
         self.assertEqual(probe(out)["size"], (64, 36))
         self.assertEqual(probe(kept)["size"], (1920, 1080))
         self.assertEqual([v["file"] for v in upscale.versions(self.tmp)], ["final-1080p-ai.mp4"])
+
+    def test_a_seedvr2_clip_is_its_own_file_and_sets_the_join_size(self):
+        a = clip(self.tmp / "a.mp4", "64x36")
+        brd = board("1344x768", "1440", "seedvr2")
+        s = upscale.settings(brd)
+        inputs, w, h, problem = upscale.assembly_inputs(brd, [("01 a", a)], 64, 36)
+        self.assertIn("1 scene(s) not upscaled", problem)
+        self.fake_upscale(a, "128x72")                      # a Real-ESRGAN 2x does not count
+        self.assertIsNone(upscale.current(a, s))
+        out = clip(upscale.upscaled_path(a, s), "256x144", color="0x408040")
+        self.assertEqual(out.name, "a-seedvr2-1440.mp4")
+        out.with_suffix(".json").write_text(json.dumps(upscale._stamp(a, s)))
+        self.assertEqual(upscale.current(a, s), out)
+        self.assertIsNone(upscale.current(a, upscale.settings(board("1344x768", "1080", "seedvr2"))))
+        inputs, w, h, problem = upscale.assembly_inputs(brd, [("01 a", a)], 64, 36)
+        self.assertEqual((problem, w, h, inputs[str(a)]), ("", 2560, 1440, str(out)))
+        self.assertEqual(upscale.missing({**brd, "shots": []}, self.tmp), [])
+
+    @unittest.skipUnless(os.environ.get("SBV_TEST_SEEDVR2") and upscale.seedvr2_tool()["ok"],
+                         "set SBV_TEST_SEEDVR2=1 to run SeedVR2 itself (loads a 7 GB model)")
+    def test_seedvr2_upscales_a_clip_in_overlapping_batches_and_keeps_its_sound(self):
+        src = clip(self.tmp / "clip.mp4", "96x54", seconds=1.0, color="test")   # 24 frames
+        seen, lines = [], []
+        ok, message = upscale.seedvr2_clip(src, 108, on_progress=lambda d, t: seen.append((d, t)),
+                                           log=lines.append, batch_cap=13)
+        self.assertTrue(ok, message + "\n" + "\n".join(lines))
+        s = {"method": "seedvr2", "short": 108}
+        up = upscale.current(src, s)
+        self.assertIsNotNone(up)
+        info = probe(up)
+        self.assertEqual(info["size"], (192, 108))
+        self.assertTrue(info["audio"])
+        frames = subprocess.run([FFPROBE, "-v", "error", "-count_packets", "-select_streams", "v",
+                                 "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(up)],
+                                capture_output=True, text=True).stdout.strip()
+        self.assertEqual(frames, "24")
+        self.assertTrue(any("overlap" in line for line in lines), lines)
+        self.assertEqual(seen[-1], (24, 24))
+        self.assertFalse(any(p.name.startswith(".seedvr2-") for p in self.tmp.iterdir()))
 
     def test_resize_needs_no_2x_clips(self):
         a = clip(self.tmp / "a.mp4", "64x36")
