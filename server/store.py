@@ -398,6 +398,9 @@ def render_fingerprint(shot: dict[str, Any], board: dict[str, Any], *,
     song = song_sync.window(shot, board)
     if song:
         payload["songSync"] = {"audio": song["hash"] or song["path"], "start": song["start"]}
+        if song_sync.vocal_by(shot):
+            payload["songVocal"] = [song_sync.vocal_by(shot),
+                                    " ".join(str(shot.get("songVocalWords") or "").split())]
     if legacy:
         payload["styleRefs"] = [_ref_key(r) for r in library]
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))

@@ -156,6 +156,8 @@ def build(shot: dict, project: dict) -> str:
     # No line, but the scene still plays to its stretch of the song
     # (``songInstrumental``): the same audio reuse, with nobody singing.
     instrumental = not line and has_picture and song_sync.window(shot, project) is not None
+    # ...or it is sung by people outside the cast (``songVocalBy``).
+    chorus = song_sync.vocal_by(shot) if instrumental else ""
     clones = (bool(line) and not sings
               and vb._clones_voice(shot, project, "ref2va") and has_picture)
     aloud = bool(line) and (
@@ -244,6 +246,15 @@ def build(shot: dict, project: dict) -> str:
             "<Audio 1>: fully_copy - <Audio 1> is reused 1:1 as the target video's "
             "complete final audio track."
         )
+    elif chorus:
+        definitions.append(
+            f"<Audio 1> is the song that plays through the whole video; the vocal in this part "
+            f"of it is sung by {chorus} (S1)."
+        )
+        retention.append(
+            "<Audio 1>: fully_copy - <Audio 1> is reused 1:1 as the target video's "
+            "complete final audio track."
+        )
     elif instrumental:
         definitions.append(
             "<Audio 1> is the song that plays through the whole video; this part of it is "
@@ -288,8 +299,11 @@ def build(shot: dict, project: dict) -> str:
     tail = []
     if end_token and end_token != start_token:
         tail.append(f"The shot ends on {end_token}.")
-    tail.extend(_speech(shot, project, cast, speaker, who, line, clones, aloud,
-                        speaker_on_screen, chained, sings, instrumental))
+    if chorus:
+        tail.extend(_chorus_speech(shot, project, cast, who, chorus))
+    else:
+        tail.extend(_speech(shot, project, cast, speaker, who, line, clones, aloud,
+                            speaker_on_screen, chained, sings, instrumental))
 
     if _SHOT_MARK.search(body):
         # The prompt already lays out its own shots: keep them, one per line.
@@ -337,7 +351,7 @@ def build(shot: dict, project: dict) -> str:
     if sings or instrumental:
         tasks.append("audio reuse")
     summary = _summary(shot, cast, who, subjects, marks, start_token, end_token,
-                       chained, clones, speaker, line, aloud, sings, instrumental)
+                       chained, clones, speaker, line, aloud, sings, instrumental, chorus)
 
     return "\n\n".join([
         "subject_definitions:\n" + "\n".join(definitions),
@@ -350,7 +364,7 @@ def build(shot: dict, project: dict) -> str:
 
 
 def _summary(shot, cast, who, subjects, marks, start_token, end_token, chained,
-             clones, speaker, line, aloud, sings=False, instrumental=False) -> str:
+             clones, speaker, line, aloud, sings=False, instrumental=False, chorus="") -> str:
     from ..length_estimate import FPS
 
     seconds = int(shot.get("frames") or 0) / FPS
@@ -380,11 +394,32 @@ def _summary(shot, cast, who, subjects, marks, start_token, end_token, chained,
             f"{who(speaker)} speaks one line"
             + (", with <Audio 1> as the voice-timbre reference." if clones else ".")
         )
+    elif chorus:
+        names = [who(c) for c in cast]
+        parts.append(f"{chorus[0].upper() + chorus[1:]} sing along with the song in <Audio 1>"
+                     + (f"; {_join(names)} {'do' if len(names) > 1 else 'does'} not sing." if names else "."))
     elif instrumental:
         parts.append("The music in <Audio 1> plays; nobody sings or speaks.")
     elif not line:
         parts.append("Nobody speaks.")
     return " ".join(parts)
+
+
+def _chorus_speech(shot, project, cast, who, chorus) -> list[str]:
+    """A stretch of the song sung by people outside the cast
+    (``songVocalBy``): they sing it in time, the cast keep lips closed."""
+    language = _one_line(shot.get("dialogueLanguage") or project.get("dialogueLanguage") or "") or "English"
+    words = _one_line(shot.get("songVocalWords") or "")
+    who_sings = chorus[0].upper() + chorus[1:]
+    out = [f"{who_sings} (S1) sing the vocal of <Audio 1> together throughout, their mouths and jaws "
+           f"visibly moving and forming every word exactly in time with the song"
+           + (f": <d>[{language}] {words}</d>" if words else ".")]
+    names = [who(c) for c in cast]
+    if names:
+        many = len(names) > 1
+        out.append(f"{_join(names)} never sing{'' if many else 's'} or speak{'' if many else 's'}: "
+                   f"lips closed throughout while {chorus} sing.")
+    return out
 
 
 def _speech(shot, project, cast, speaker, who, line, clones, aloud,

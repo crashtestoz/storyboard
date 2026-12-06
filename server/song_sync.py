@@ -55,6 +55,15 @@ def enabled(board: dict[str, Any]) -> bool:
     return bool(((board.get("assembly") or {}).get("backgroundAudio") or {}).get("path"))
 
 
+def vocal_by(shot: dict[str, Any]) -> str:
+    """Who sings this scene's stretch of the song when nobody in the cast
+    does (``songVocalBy``, e.g. "the women dancers"), or "". Only for a
+    scene without its own line."""
+    if (shot.get("dialogue") or "").strip():
+        return ""
+    return " ".join(str(shot.get("songVocalBy") or "").split())
+
+
 def cut_start(shot_id: str, board: dict[str, Any]) -> float | None:
     """Where the shot with *shot_id* begins in the assembled cut, in seconds.
 
@@ -89,7 +98,10 @@ def window(shot: dict[str, Any], board: dict[str, Any]) -> dict[str, Any] | None
     # music H3 invents its own, and the singer mouths along to a vocal that
     # is not there; with it, the clip moves to the actual music and the
     # prompt says nobody sings.
-    instrumental = not line and bool(shot.get("songInstrumental"))
+    # A scene whose stretch is sung by someone outside the cast (a chorus of
+    # dancers, ``songVocalBy``) plays to it the same way: the cast keep their
+    # lips closed and the people named sing along.
+    instrumental = not line and bool(shot.get("songInstrumental") or vocal_by(shot))
     if not instrumental and (not line or shot.get("dialogueSource", "auto") == "recording"):
         return None
     if not shot.get("muteAudio"):

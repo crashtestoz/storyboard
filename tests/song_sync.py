@@ -150,6 +150,30 @@ class Prompt(unittest.TestCase):
         self.assertNotIn("<d>", text)
         self.assertNotIn("sings the lead vocal", text)
 
+    def test_a_scene_sung_by_a_chorus_plays_to_the_song_with_the_cast_silent(self):
+        b = board()
+        b["shots"][0]["songVocalBy"] = "the women dancers"
+        b["shots"][0]["songVocalWords"] = "The day is new."
+        text = ir(b, b["shots"][0])
+        self.assertIn("[reference generation + audio reuse]", text)
+        self.assertIn("the vocal in this part of it is sung by the women dancers (S1)", text)
+        self.assertIn("<Audio 1>: fully_copy", text)
+        self.assertIn("The women dancers (S1) sing the vocal of <Audio 1> together", text)
+        self.assertIn("<d>[English] The day is new.</d>", text)
+        self.assertIn("never sings or speaks: lips closed throughout while the women dancers sing", text)
+        self.assertNotIn("instrumental music with no vocal", text)
+        self.assertNotIn("Nobody speaks", text)
+        self.assertIsNotNone(song_sync.window(b["shots"][0], b))
+        before = render_fingerprint(b["shots"][0], b)
+        b["shots"][0]["songVocalWords"] = "Another line."
+        self.assertNotEqual(render_fingerprint(b["shots"][0], b), before)
+
+    def test_the_chorus_field_does_nothing_to_a_scene_with_a_line(self):
+        b = board()
+        b["shots"][1]["songVocalBy"] = "the women dancers"
+        self.assertEqual(ir(b, b["shots"][1]), ir(board(), board()["shots"][1]))
+        self.assertEqual(render_fingerprint(b["shots"][1], b), render_fingerprint(board()["shots"][1], board()))
+
     def test_the_instrumental_flag_does_nothing_to_a_scene_with_a_line(self):
         b = board()
         b["shots"][1]["songInstrumental"] = True

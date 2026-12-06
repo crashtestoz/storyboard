@@ -316,6 +316,7 @@ This needs MiniMax H3 with at least one picture in the scene, such as a cast por
 
 Click the **Storyboard** logo at the top left to open the **Prompt guide**. It has four tabs, with pictures and wording you can copy straight into a shot.
 
+- A part of the song sung by someone who is not in the cast (a chorus of dancers) can still be performed: set the scene's `songVocalBy` (for example "the women dancers") and `songVocalWords` (the words) through the API or a board script. The scene is rendered against its part of the song, those people sing it, and the cast keep their lips closed. There is no control for this in the window yet.
 | Tab | What you'll find |
 | --- | --- |
 | **Framing** | Camera height (overhead to ground level) and shot size (extreme close-up to full shot). |
