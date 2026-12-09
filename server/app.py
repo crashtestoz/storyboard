@@ -13,6 +13,10 @@ Routes
 ``PUT  /api/boards/<slug>``     save one board
 ``DELETE /api/boards/<slug>``   remove the board file (keeps rendered media)
 ``POST /api/boards/<slug>/rename``   rename ``{name}`` — moves the folder too
+``POST /api/boards/<slug>/files``    write a text file in the project folder
+                                ``{path, content, overwrite?}`` (Storyboard AD's
+                                write_file; see server/project_files.py)
+``POST /api/boards/<slug>/folders``  make a folder in it ``{path}``
 ``POST /api/rewrite``          restyle a shot prompt, the scene description, or the
                                 background sound with a local language model
 ``POST /api/length-estimate``  how long a shot needs, from its prompt's action
@@ -73,6 +77,7 @@ from typing import Any
 
 from . import assemble as assembly
 from . import upscale as upscaling
+from . import project_files
 from .backends.base import Backend
 from .orchestrator import Orchestrator
 from .render_record import ensure_render_record
@@ -869,6 +874,22 @@ class Handler(BaseHTTPRequestHandler):
             new_slug, board = ctx.store.rename(m.group(1), payload.get("name") or "")
             return self._send_json({"slug": new_slug, "board": board})
 
+        m = re.fullmatch(r"/api/boards/([^/]+)/(files|folders)", path)
+        if m:
+            slug = m.group(1)
+            if not ctx.store.board_path(slug).exists():
+                raise FileNotFoundError(f"no storyboard {slug}")
+            payload = self._read_json() or {}
+            folder = ctx.store.project_dir(slug)
+            if m.group(2) == "folders":
+                return self._send_json(project_files.make_folder(folder, payload.get("path")), 201)
+            try:
+                done = project_files.write_text(folder, payload.get("path"), payload.get("content"),
+                                                overwrite=payload.get("overwrite") is True)
+            except FileExistsError as exc:
+                return self._err(409, str(exc))
+            return self._send_json(done, 201)
+
         m = re.fullmatch(r"/api/boards/([^/]+)/refs", path)
         if m:
             return self._upload_ref(m.group(1))
@@ -1253,6 +1274,7 @@ class Handler(BaseHTTPRequestHandler):
                     other_boards=[b for b in ctx.store.list_boards() if b["slug"] != slug],
                     load_board=ctx.store.load,
                     on_event=on_event,
+                    project_dir=ctx.store.project_dir(slug),
                 )
             if payload.get("stream"):
                 return self._send_events(run)

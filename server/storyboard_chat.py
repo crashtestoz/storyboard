@@ -19,7 +19,7 @@ from .video_recreation import enabled as video_recreation_enabled
 from .cast_appearance import PARTS as CAST_IDENTITY_PARTS, selected_parts
 from .backends.vpipe_backend import estimate_render_seconds
 from .hardware import describe_hardware
-from . import ad_memory
+from . import acestep_preset, ad_memory, project_files
 from . import song_sync
 from .llm import H3_SOUND_RULES, H3_VISUAL_RULES, LLMService, streaming
 from .store import stale_reason
@@ -237,6 +237,50 @@ Music video sung to the user's own song (no reference video):
 - The usual shape: choruses are the performance (one consistent stage Setting, reused word for word, the singer at a microphone), while verses, pre-choruses and the bridge cut away to the singer in other places that illustrate those particular words. Open and close on the performance so the video has bookends. Vary shot size and camera movement between neighbouring scenes; choruses can repeat a setting but not a framing.
 - Writing the shot prompt for a singing scene: say that the character sings (into the handheld microphone on stage; "sings along to the song, with no microphone" in a cutaway), and tie one or two actions to particular words ("On the second line she points at the camera"). Keep the words themselves out of the prompt — they belong in dialogue. Do not describe the music, the beat or the vocal style; the song supplies those. One person singing per scene; anyone else keeps lips closed.
 
+Writing a song for ACE-Step 1.5 (the user's local song generator: they load
+the preset and generate the takes, which you cannot do):
+- Save two files with your own actions: the lyrics as music/<song>-acestep.txt
+  (write_file) and the preset as music/<song>-acestep-preset.json
+  (write_acestep_preset), with the same lyrics text in both. The preset tool
+  fills in every generation setting itself (steps, LM settings, LM Codes
+  Strength 1.0 so no line is skipped); give it only caption, lyrics, bpm,
+  keyscale ("Bb major", "A minor"), timesignature ("4", or "3" for a waltz),
+  duration (seconds of the whole file), vocalLanguage and negativePrompt.
+- Lyrics: plain lines under section tags in square brackets, a blank line
+  between sections, short arrangement hints after a dash in the tag:
+  [Intro - short 4 bar instrumental, no vocals] with no lines under it (any
+  words or "ooh"s there come out as wordless wailing), [Verse 1 - female
+  vocal], [Chorus - female vocal, full band], [Verse 2 - ...], a bridge tagged
+  [Verse 3 - ...] so it keeps the same voice, [Final Chorus - ...]. No
+  Markdown, asterisks, quote marks, stage directions in parentheses, bar
+  counts or timings anywhere: ACE sings or stumbles over them.
+- Length: about one sung line per 5 seconds of duration (150 s is about 28 to
+  33 lines, 180 s about 34). With more, ACE skips or crams lines. Keep verses
+  to 4 to 6 lines and choruses to 4 to 8. ACE often leaves out an outro sung
+  after the final chorus, so end on the chorus or say the outro may be
+  missed. Seconds beyond the singing become an instrumental ending.
+- Spell for singing: abbreviations letter by letter with hyphens (A-I,
+  G-P-T), numbers as words, and brand names phonetically where they could be
+  misread (En-VIDi-Ah for Nvidia). Rhyming couplets with a steady syllable
+  count sing best.
+- caption: one paragraph of about 100 to 160 words. Open with the voice
+  ("Female vocals." or "Male vocals."), then genre, tempo feel, instruments,
+  mood and the arrangement in order (a short intro, which sections are
+  fuller), and end with who sings, such as "Sung in English by one woman in
+  her thirties with a slightly Southern American accent. She sings every
+  line herself." Words like low, husky, raspy or twang pull a woman's voice
+  toward a man's; ask for a clear, warm voice, always in tune. Never write
+  "instrumental only" or "no vocals" for a song with lyrics, and leave out
+  key changes, belting and a long held final note.
+- One singer: do not ask for backing vocals, a choir or harmonies, which ACE
+  turns into a duet. negativePrompt starts with the wrong voice (for a solo
+  woman: "Male vocals, a man singing, deep baritone voice, duet with two
+  singers trading lines, a second lead singer, choir, group vocals, layered
+  backing vocals"), then styles and instruments to keep out. The app adds
+  the out-of-tune warnings itself.
+- After writing the files, remind the user that a lip-synced video needs the
+  take's line start times, which you cannot hear.
+
 Video recreation mode:
 - Recreate source… above the scene strip prepares a resumable source-clock workflow: backups, legal render padding trims, hard cuts, one continuous original soundtrack at full volume and muted scene audio. Its source-timing lock refuses partial assembly or changed source timing. With prepared head maps, Protect source outside tracked heads samples edits and then copies original pixels outside visible head regions; References → Preview head map… shows them. Multi-person scenes use recreationIndividual=true for separate Cast passes, preserving the preceding result. This remains experimental: small faces, profiles, occlusions, identity and mouth movement need review. Never claim head maps guarantee replacement or lip-sync. Maps are prepared/reviewed separately; a text prompt cannot create one. Enable recreationMasked only when hasPreparedHeadMap is true, with Face/Hair/Head/Makeup scope and original Body/Clothing/Jewellery. Set recreationIndividual=true alongside it. Intro caption replacement (recreationCaption, maximum 80 characters) handles this video's yellow name graphics; blank retains source lettering. Do not invent mask file paths.
 - Each H3 scene with a source video has Replacement adapter: standard references (empty recreationAdapter), H3 Head Swap (head-swap), or Akatz Character Swap V1.5 (akatz). Installed adapters route that scene through vpipe even when regular scenes use h3.c. Head Swap prepares an aligned guide matching the target and changes heads; Akatz uses native references. Both are experimental. With Draft off, eight steps uses the installed eight-step vpipe Turbo recipe when available; 16 uses the full model. Draft mode can override the requested step count. Preserve per-scene Cast and motion directions. Never claim an adapter guarantees exact identity or replaces video-length limits.
@@ -328,7 +372,7 @@ The CURRENT STORYBOARD context in each request is the full board: every
 shot's actual prompt, soundNote, dialogue and title text, not a summary of it.
 A field missing from a shot is empty (no dialogue, no start frame, and so
 on); refs lists the shot's reference images by @tag. After it come OTHER
-STORYBOARDS, then CONVERSATION MEMORY and RECENT CONVERSATION, and last
+STORYBOARDS, PROJECT FILES, then CONVERSATION MEMORY and RECENT CONVERSATION, and last
 RENDER STATE. CONVERSATION MEMORY, when present, summarises the earlier part
 of this conversation: honour the decisions and preferences it records.
 OTHER STORYBOARDS lists the project's other boards by slug, name and shot
@@ -504,6 +548,9 @@ Allowed actions:
 {"tool":"rename_board","name":"..."}
 {"tool":"delete_board","slug":"board slug"}
 {"tool":"copy_from_board","slug":"other board slug","carryOver":["cast","style","settings"]}
+{"tool":"make_folder","path":"music"}
+{"tool":"write_file","path":"music/song-acestep.txt","content":"the whole file","overwrite":false}
+{"tool":"write_acestep_preset","path":"music/song-acestep-preset.json","caption":"...","lyrics":"...","bpm":120,"keyscale":"C major","timesignature":"4","duration":180,"vocalLanguage":"en","negativePrompt":"...","instrumental":false,"overwrite":false}
 
 A shot with "locked": true is final and frozen. Never propose update_shot,
 replace_text, start_render or dub_shot for it — the app drops them. If the
@@ -543,6 +590,21 @@ board in three groups:
 - A board management action is always proposed alone: never in the same
   response as another management action, an edit, or an operation. Put any
   shots for a new board inside create_board itself, not as add_shot.
+
+Project files: make_folder, write_file and write_acestep_preset work in the
+open board's own project folder. PROJECT FILES lists what it holds (folders
+end in "/"). Paths are relative to that folder, such as
+"music/summer-acestep.txt": letters, digits, spaces and - _ . ( ) only, no
+"..", at most four levels deep; shots/ and the board file are off limits.
+write_file writes one text file (.txt, .md, .json or .lrc, up to 256 KB) and
+makes any missing folders on the way, so make_folder is only for a folder the
+user wants on its own. A file that already exists is replaced only with
+"overwrite": true: set it only when the user asked to change that file (the
+app keeps the old version in work/file-backups/). You cannot read a file's
+contents, so always write the whole file. Songs go in a music/ folder unless
+the user names another. These actions may share a proposal with board edits;
+nothing is written until the user clicks Apply, so never claim a file exists
+before then.
 
 Reading other storyboards: to look at another board's full contents (its
 cast, shots, prompts and dialogue) — to continue its story, match its style,
@@ -773,6 +835,10 @@ CARRY_OVER = ("cast", "style", "settings")
 BOARD_TOOLS = {
     "create_board", "open_board", "rename_board", "delete_board", "copy_from_board",
 }
+#: Files and folders written into the open board's project folder
+#: (server/project_files.py). write_acestep_preset arrives in the browser as
+#: a write_file holding the finished preset.
+FILE_TOOLS = {"make_folder", "write_file", "write_acestep_preset"}
 #: Boards the AD may read in full in one exchange. Each is a whole board's
 #: prompts and dialogue, so this is a token budget, not just a sanity cap.
 MAX_READ_BOARDS = 3
@@ -1500,11 +1566,64 @@ def validate_actions(
             clean.append({"tool": tool, "shotId": raw["shotId"]})
         elif tool in ("stop_render", "assemble"):
             clean.append({"tool": tool})
+        elif tool in FILE_TOOLS:
+            action = _clean_file_action(raw, notes)
+            if action:
+                clean.append(action)
     for raw in replacements:
         if not _expand_replace_text(raw, board, clean) and notes is not None \
                 and isinstance(raw.get("find"), str) and raw["find"]:
             notes.append(f'No text matched "{raw["find"][:80]}", so nothing was replaced.')
     return clean
+
+
+def _clean_file_action(raw: dict[str, Any], notes: list[str] | None) -> dict[str, Any] | None:
+    """make_folder / write_file / write_acestep_preset, checked; the preset
+    becomes a write_file of the complete preset JSON, so the browser and the
+    server only ever handle two kinds of file action."""
+    def note(text: str) -> None:
+        if notes is not None:
+            notes.append(text)
+
+    tool = raw.get("tool")
+    if tool == "make_folder":
+        rel = project_files.clean_rel_path(raw.get("path"), folder=True)
+        if rel is None:
+            note(f"A folder outside what this project can use was left out: {raw.get('path')!r}.")
+            return None
+        return {"tool": tool, "path": rel}
+    rel = project_files.clean_rel_path(raw.get("path"))
+    if rel is None:
+        note(f"A file path this project cannot use was left out: {raw.get('path')!r} "
+             f"(text files .txt, .md, .json or .lrc inside the project folder).")
+        return None
+    action: dict[str, Any] = {"tool": "write_file", "path": rel, "overwrite": raw.get("overwrite") is True}
+    if tool == "write_acestep_preset":
+        if not rel.lower().endswith(".json"):
+            note(f"An ACE-Step preset has to be a .json file; {rel} was left out.")
+            return None
+        preset, summary, preset_notes = acestep_preset.build(raw)
+        for text in preset_notes:
+            note(text)
+        if preset is None:
+            return None
+        action.update(content=acestep_preset.to_text(preset), summary=summary)
+        return action
+    content = raw.get("content")
+    if not isinstance(content, str) or not content.strip():
+        note(f"{rel} had no content, so it was left out.")
+        return None
+    if len(content.encode("utf-8")) > project_files.MAX_BYTES:
+        note(f"{rel} is over {project_files.MAX_BYTES // 1024} KB, so it was left out.")
+        return None
+    if rel.lower().endswith(".json"):
+        try:
+            json.loads(content)
+        except json.JSONDecodeError:
+            note(f"{rel} is not valid JSON, so it was left out.")
+            return None
+    action["content"] = content if content.endswith("\n") else content + "\n"
+    return action
 
 
 def _separate_render_from_edits(actions: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
@@ -1596,6 +1715,7 @@ def chat(
     other_boards: list[dict[str, Any]] | None = None,
     load_board=None,
     on_event=None,
+    project_dir: Path | None = None,
 ) -> dict[str, Any]:
     """One Storyboard AD turn.
 
@@ -1631,7 +1751,8 @@ def chat(
         with tempfile.TemporaryDirectory(prefix="sbv-ad-frames-") as tmp:
             return _chat_turn(service, board, message, selected_id, search_url,
                               data_dir, timings, summary, recent, Path(tmp),
-                              slug, other_boards or [], load_board, progress)
+                              slug, other_boards or [], load_board, progress,
+                              project_dir)
 
 
 def _other_boards_context(other_boards: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1669,7 +1790,8 @@ def _read_boards(slugs: list[str], other_boards: list[dict[str, Any]], load_boar
 def _chat_turn(service, board, message, selected_id, search_url, data_dir,
                timings, summary, recent, frames_dir: Path,
                slug=None, other_boards=(), load_board=None,
-               progress: _Progress | None = None) -> dict[str, Any]:
+               progress: _Progress | None = None,
+               project_dir: Path | None = None) -> dict[str, Any]:
     images, image_labels = _chat_reference_images(board, selected_id, data_dir)
     clip_images, clip_labels = _chat_clip_frames(
         board, selected_id, message, data_dir, frames_dir)
@@ -1709,6 +1831,8 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
         + json.dumps(stable, ensure_ascii=False, separators=(",", ":"))
         + "\n\nOTHER STORYBOARDS:\n"
         + json.dumps(_other_boards_context(other_boards), ensure_ascii=False, separators=(",", ":"))
+        + "\n\nPROJECT FILES:\n"
+        + json.dumps(project_files.listing(project_dir), ensure_ascii=False, separators=(",", ":"))
         + "\n\n"
         + ("CONVERSATION MEMORY (earlier turns, summarised):\n" + summary + "\n\n"
            if summary else "")

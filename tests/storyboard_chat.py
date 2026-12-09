@@ -12,7 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from server.storyboard_chat import (  # noqa: E402
-    CHAT_SYSTEM_PROMPT, SEARCH_CAPABILITY_PROMPT, chat, compact_board_context,
+    CHAT_SYSTEM_PROMPT, SEARCH_CAPABILITY_PROMPT, _separate_render_from_edits, chat, compact_board_context,
     split_render_state,
     validate_actions,
 )
@@ -718,6 +718,70 @@ class ClipReviewTests(unittest.TestCase):
         self.assertIn("you CAN review what the clip shows", sent["user"])
         # frames live in a temporary folder that is gone after the turn
         self.assertFalse(any(p.exists() for p in sent["images"]))
+
+
+class ProjectFileTests(unittest.TestCase):
+    """write_file / make_folder / write_acestep_preset proposals."""
+
+    def setUp(self):
+        self.board = default_board("Songs")
+        self.caption = ("Female vocals. Mid-tempo jazz swing with walking upright bass, brushed snare and "
+                        "piano. Sung in English by one woman in her thirties.")
+
+    def test_file_actions_are_checked_and_the_preset_is_built(self):
+        notes = []
+        actions = validate_actions([
+            {"tool": "make_folder", "path": "music"},
+            {"tool": "write_file", "path": "music/song-acestep.txt", "content": "[Verse 1]\nLa la"},
+            {"tool": "write_acestep_preset", "path": "music/song-acestep-preset.json", "caption": self.caption,
+             "lyrics": "[Verse 1 - female vocal]\nLa la\nLa lo", "bpm": 130, "keyscale": "Bb major",
+             "duration": 30, "overwrite": True},
+            {"tool": "write_file", "path": "../outside.txt", "content": "x"},
+            {"tool": "write_file", "path": "shots/01/x.txt", "content": "x"},
+            {"tool": "write_file", "path": "music/a.mp3", "content": "x"},
+            {"tool": "write_file", "path": "music/empty.txt", "content": "  "},
+            {"tool": "write_file", "path": "music/bad.json", "content": "{nope"},
+        ], self.board, notes=notes)
+        self.assertEqual([a["tool"] for a in actions], ["make_folder", "write_file", "write_file"])
+        self.assertEqual(actions[0]["path"], "music")
+        self.assertEqual(actions[1], {"tool": "write_file", "path": "music/song-acestep.txt",
+                                      "overwrite": False, "content": "[Verse 1]\nLa la\n"})
+        preset = json.loads(actions[2]["content"])
+        self.assertTrue(actions[2]["overwrite"])
+        self.assertEqual((preset["bpm"], preset["keyscale"], preset["duration"]), (130, "Bb major", 30))
+        self.assertEqual(preset["audio_cover_strength"], 1.0)
+        self.assertIn("130 BPM", actions[2]["summary"])
+        self.assertEqual(len(notes), 5, notes)
+
+    def test_a_preset_that_is_not_json_or_has_no_lyrics_is_dropped(self):
+        notes = []
+        self.assertEqual(validate_actions([
+            {"tool": "write_acestep_preset", "path": "music/p.txt", "caption": self.caption, "lyrics": "[V]\nLa"},
+            {"tool": "write_acestep_preset", "path": "music/p.json", "caption": self.caption},
+        ], self.board, notes=notes), [])
+        self.assertEqual(len(notes), 2, notes)
+
+    def test_file_actions_survive_beside_edits(self):
+        actions = validate_actions([
+            {"tool": "set_board_fields", "fields": {"renderStyle": "Black and white."}},
+            {"tool": "write_file", "path": "music/notes.md", "content": "# Notes"},
+        ], self.board)
+        kept, removed = _separate_render_from_edits(actions)
+        self.assertEqual([a["tool"] for a in kept], ["set_board_fields", "write_file"])
+        self.assertFalse(removed)
+
+    def test_the_ad_sees_the_project_files_and_knows_the_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "music").mkdir()
+            (folder / "music" / "song-acestep.txt").write_text("x")
+            model = FakeLLM(json.dumps({"message": "ok", "actions": []}))
+            chat(model, self.board, "Write me a song", project_dir=folder)
+        system, user = model.calls[0][0], model.calls[0][1]
+        self.assertIn('PROJECT FILES:\n["music/","music/song-acestep.txt"]', user)
+        for words in ('"tool":"write_acestep_preset"', '"tool":"write_file"', '"tool":"make_folder"',
+                      "Writing a song for ACE-Step", "[Intro - short 4 bar instrumental, no vocals]"):
+            self.assertIn(words, system)
 
 
 class MusicVideoTests(unittest.TestCase):

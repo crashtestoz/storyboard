@@ -128,6 +128,12 @@ const API = {
   // has to stop using the old one.
   renameBoard: (slug, name) =>
     req("POST", `/api/boards/${encodeURIComponent(slug)}/rename`, { name }),
+  // Storyboard AD's write_file / make_folder: paths are relative to the
+  // board's project folder; an existing file is only replaced with overwrite.
+  writeProjectFile: (slug, path, content, overwrite = false) =>
+    req("POST", `/api/boards/${encodeURIComponent(slug)}/files`, { path, content, overwrite }),
+  makeProjectFolder: (slug, path) =>
+    req("POST", `/api/boards/${encodeURIComponent(slug)}/folders`, { path }),
   exportUrl: (slug) => `/api/boards/${encodeURIComponent(slug)}/export`,
   // Everything the project is made of; all=true also includes the rendered video.
   exportZipUrl: (slug, all = false) =>

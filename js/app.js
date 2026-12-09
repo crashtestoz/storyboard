@@ -804,6 +804,9 @@ function paintBladeContext() {
    not the text itself. Returns null for actions with nothing to preview
    (an operation like start_render has no text, only a target). */
 function proposalDetailFields(action) {
+  if (action.tool === "write_file") {
+    return [{label: action.path, before: undefined, after: action.content}];
+  }
   if (action.tool === "import_video_scenes") {
     return [{label:"Reference video", before:undefined, after:action.referencePath},
       ...(action.templateShotId ? [{label:"Template scene", before:undefined, after:shotById(action.templateShotId)?.title || action.templateShotId}] : [])];
@@ -843,6 +846,11 @@ function proposalDetailFields(action) {
 }
 
 function proposalSummary(action) {
+  if (action.tool === "make_folder") return `Create the folder ${action.path}/ in this project`;
+  if (action.tool === "write_file") {
+    const what = action.summary ? ` — ${action.summary}` : "";
+    return `${action.overwrite ? "Replace" : "Write"} ${action.path} in this project${what}`;
+  }
   if (action.tool === "import_video_scenes") return "Open video scene import for review";
   if (action.tool === "set_board_fields") return "Update project scene, render style or sound";
   if (action.tool === "add_character") return `Add cast member “${action.character.name}”`;
@@ -1059,7 +1067,8 @@ function applyBoardEditActions(actions) {
 // board-field edit. Kept as one set so applyAssistantActions can split a
 // proposal into "apply these fields" and "then run these" without the two
 // kinds of action needing to know about each other.
-const OPERATION_TOOLS = new Set(["start_render", "refine_shot", "dub_shot", "stop_render", "assemble", "import_video_scenes"]);
+const OPERATION_TOOLS = new Set(["start_render", "refine_shot", "dub_shot", "stop_render", "assemble", "import_video_scenes",
+  "make_folder", "write_file"]);
 
 /* Runs one operation action and returns a human sentence describing what
    happened, for the toast(s) shown after a proposal is applied. Shares the
@@ -1067,6 +1076,17 @@ const OPERATION_TOOLS = new Set(["start_render", "refine_shot", "dub_shot", "sto
    the UI's own buttons use — Storyboard AD triggering a render looks, to the
    server, identical to a click. */
 async function runAssistantOperation(action) {
+  // Files the AD writes into this board's project folder (server/project_files.py).
+  if (action.tool === "make_folder") {
+    const r = await API.makeProjectFolder(state.slug, action.path);
+    return r.created ? `Created the folder ${r.path}` : `The folder ${r.path} was already there.`;
+  }
+  if (action.tool === "write_file") {
+    const r = await API.writeProjectFile(state.slug, action.path, action.content, action.overwrite);
+    if (r.unchanged) return `${r.path} already had exactly this content.`;
+    return `${r.created ? "Wrote" : "Replaced"} ${r.path}` +
+      (r.backup ? ` (the old version is in ${r.backup}).` : ".");
+  }
   if (action.tool === "import_video_scenes") {
     if (action.templateShotId) state.selectedId = action.templateShotId;
     await importScenesFromVideo({path:action.referencePath, url:`/media/${action.referencePath}`, label:action.referencePath.split("/").pop()});
