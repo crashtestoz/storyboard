@@ -1354,6 +1354,40 @@ def _clean_fields(value: Any, allowed: set[str]) -> dict[str, Any]:
     return out
 
 
+#: The scope names a model writes instead of the three it was given.
+SCOPE_ALIASES = {"shot": "shots", "scene": "shots", "scenes": "shots",
+                 "character": "cast", "characters": "cast", "style": "board"}
+
+
+def _shot_ids_from_refs(refs: list[Any], board: dict[str, Any]) -> set[str]:
+    """Shot ids for a list naming shots by id or by the 1-based scene number
+    the board context shows next to it (12, "12", "scene 12"). A model told
+    the scene number and the id side by side writes either."""
+    shots = board.get("shots") or []
+    ids = {s.get("id") for s in shots}
+    found: set[str] = set()
+    for ref in refs:
+        if isinstance(ref, str) and ref in ids:
+            found.add(ref)
+            continue
+        if isinstance(ref, bool):
+            continue
+        match = re.fullmatch(r"(?:(?:scene|shot)\s*)?#?\s*(\d+)", str(ref).strip(), re.IGNORECASE)
+        if match and 1 <= int(match.group(1)) <= len(shots):
+            found.add(shots[int(match.group(1)) - 1].get("id"))
+    return found
+
+
+def _where_text_is(find: str, board: dict[str, Any]) -> str:
+    """'scenes 3, 12' for the unlocked shots whose text holds ``find``."""
+    numbers = [str(i) for i, s in enumerate(board.get("shots") or [], 1)
+               if not s.get("locked")
+               and any(isinstance(s.get(f), str) and find in s[f] for f in REPLACE_SHOT_FIELDS)]
+    if not numbers:
+        return ""
+    return ("scene " if len(numbers) == 1 else "scenes ") + ", ".join(numbers)
+
+
 def _expand_replace_text(raw: dict[str, Any], board: dict[str, Any],
                          clean: list[dict[str, Any]]) -> int:
     """Turn a replace_text proposal into ordinary edit actions, in place.
@@ -1370,10 +1404,14 @@ def _expand_replace_text(raw: dict[str, Any], board: dict[str, Any],
     if not isinstance(find, str) or not find or not isinstance(replace, str):
         return 0
     only = raw.get("shotIds")
-    only = {v for v in only if isinstance(v, str)} if isinstance(only, list) else None
+    if isinstance(only, (str, int)):
+        only = [only]
+    only = _shot_ids_from_refs(only, board) if isinstance(only, list) else None
     scope = raw.get("scope")
+    if isinstance(scope, str):
+        scope = [scope]
     if isinstance(scope, list):
-        scope = set(scope) & set(REPLACE_SCOPES)
+        scope = {SCOPE_ALIASES.get(str(v).strip().lower(), v) for v in scope} & set(REPLACE_SCOPES)
     else:
         # Naming shots means just those shots, not the board and cast too.
         scope = {"shots"} if only is not None else set(REPLACE_SCOPES)
@@ -1608,7 +1646,11 @@ def validate_actions(
     for raw in replacements:
         if not _expand_replace_text(raw, board, clean) and notes is not None \
                 and isinstance(raw.get("find"), str) and raw["find"]:
-            notes.append(f'No text matched "{raw["find"][:80]}", so nothing was replaced.')
+            where = _where_text_is(raw["find"], board)
+            notes.append(
+                f'"{raw["find"][:80]}" is in {where}, not in the scenes named, so nothing was replaced.'
+                if where else
+                f'No text matched "{raw["find"][:80]}", so nothing was replaced.')
     return clean
 
 

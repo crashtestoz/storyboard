@@ -302,6 +302,30 @@ class ReplaceTextTests(unittest.TestCase):
         self.shots[2]["prompt"] = "Alex taps the headset."
         self.board["shots"] = self.shots
 
+    def test_shots_can_be_named_by_scene_number(self):
+        for ref in (3, "3", "scene 3", "Shot 3"):
+            notes = []
+            actions = validate_actions([{"tool": "replace_text", "find": "taps",
+                                         "replace": "strokes", "shotIds": [ref]}],
+                                       self.board, notes=notes)
+            self.assertEqual(actions, [{"tool": "update_shot", "shotId": self.shots[2]["id"],
+                                        "fields": {"prompt": "Alex strokes the headset."}}], ref)
+            self.assertEqual(notes, [])
+
+    def test_singular_scope_means_shots(self):
+        actions = validate_actions([{"tool": "replace_text", "find": "bench",
+                                     "replace": "door", "scope": ["shot"]}], self.board)
+        self.assertEqual(actions[0]["fields"]["prompt"], "Alex stares at the door.")
+
+    def test_a_miss_in_the_named_scene_says_where_the_words_are(self):
+        notes = []
+        actions = validate_actions([{"tool": "replace_text", "find": "bench",
+                                     "replace": "door", "shotIds": [1]}],
+                                   self.board, notes=notes)
+        self.assertEqual(actions, [])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("is in scene 2, not in the scenes named", notes[0])
+
     def test_each_matching_shot_becomes_one_exact_update(self):
         actions = validate_actions([{"tool": "replace_text", "find": "the headset",
                                      "replace": "his headset", "scope": ["shots"]}], self.board)
