@@ -770,6 +770,37 @@ class ProjectFileTests(unittest.TestCase):
         self.assertEqual([a["tool"] for a in kept], ["set_board_fields", "write_file"])
         self.assertFalse(removed)
 
+    def test_write_captions_becomes_an_srt_file(self):
+        notes = []
+        (srt, wrong) = validate_actions([
+            {"tool": "write_captions", "path": "youtube/youtube-captions.srt", "songEnd": "2:30",
+             "cues": [{"start": "0:06.46", "text": "In the fifties"}, {"start": "2:19.2", "text": "[Instrumental ending]"}]},
+            {"tool": "write_captions", "path": "youtube/captions.txt", "cues": [{"start": 1, "text": "x"}]},
+            {"tool": "write_captions", "path": "youtube/empty.srt", "cues": []},
+        ], self.board, notes=notes) + [None]
+        self.assertEqual(srt["tool"], "write_file")
+        self.assertTrue(srt["content"].startswith("1\n00:00:06,460 --> 00:00:11,960\nIn the fifties\n"))
+        self.assertIn("00:02:19,200 --> 00:02:30,000\n[Instrumental ending]", srt["content"])
+        self.assertIn("2 captions (1 sung)", srt["summary"])
+        self.assertIsNone(wrong)
+        self.assertEqual(len(notes), 2, notes)
+
+    def test_the_ad_can_read_project_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "work" / "timing").mkdir(parents=True)
+            (folder / "work" / "timing" / "line-times.json").write_text('[{"n":1,"start":6.46}]')
+            model = FakeLLM([
+                json.dumps({"message": "", "actions": [], "readFiles": ["work/timing/line-times.json", "../x.txt"]}),
+                json.dumps({"message": "Read it.", "actions": []}),
+            ])
+            result = chat(model, self.board, "Make captions", project_dir=folder)
+        self.assertEqual(result["message"], "Read it.")
+        followup = model.calls[1][1]
+        self.assertIn('FILE work/timing/line-times.json:\n[{"n":1,"start":6.46}]', followup)
+        self.assertIn("FILE ../x.txt: not a text file in this project", followup)
+        self.assertIn("work/timing/line-times.json", model.calls[0][1])   # listed three levels deep
+
     def test_the_ad_sees_the_project_files_and_knows_the_tools(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -780,6 +811,7 @@ class ProjectFileTests(unittest.TestCase):
         system, user = model.calls[0][0], model.calls[0][1]
         self.assertIn('PROJECT FILES:\n["music/","music/song-acestep.txt"]', user)
         for words in ('"tool":"write_acestep_preset"', '"tool":"write_file"', '"tool":"make_folder"',
+                      '"tool":"write_captions"', "readFiles", "Captions (.srt) for a music video",
                       "Writing a song for ACE-Step", "[Intro - short 4 bar instrumental, no vocals]"):
             self.assertIn(words, system)
 

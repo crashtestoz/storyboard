@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from server import acestep_preset, project_files  # noqa: E402
+from server import acestep_preset, captions, project_files  # noqa: E402
 from server.project_files import clean_rel_path  # noqa: E402
 
 LYRICS = """**[Intro - short 4 bar instrumental, no vocals]**
@@ -123,6 +123,36 @@ class Preset(unittest.TestCase):
         preset, summary, _ = acestep_preset.build({"caption": "Slow ambient piano with soft strings.", "instrumental": True})
         self.assertTrue(preset["instrumental"])
         self.assertIn("instrumental", summary)
+
+
+class Captions(unittest.TestCase):
+    def test_times_in_any_spelling(self):
+        for value, seconds in ((95.5, 95.5), ("95.5", 95.5), ("1:35.5", 95.5), ("01:35,500", 95.5),
+                               ("0:01:35.5", 95.5), ("[01:35.50]", 95.5)):
+            self.assertAlmostEqual(captions.parse_time(value), seconds, msg=value)
+        for bad in ("soon", -1, None, True, "1:75"):
+            self.assertIsNone(captions.parse_time(bad), bad)
+
+    def test_srt_follows_the_gwen_caption_rules(self):
+        srt, summary, notes = captions.build([
+            {"start": "0:12.0", "text": "Second line"},
+            {"start": 0, "text": "[Instrumental intro]"},
+            {"start": "0:06.46", "text": "First line"},
+            {"start": "0:40", "text": "Last line"},
+            {"start": "0:43", "text": "[Instrumental ending]"},
+            {"start": "later", "text": "no time"},
+        ], song_end="0:50")
+        self.assertEqual(srt.split("\n\n")[0], "1\n00:00:00,000 --> 00:00:06,210\n[Instrumental intro]")
+        self.assertIn("2\n00:00:06,460 --> 00:00:11,750\nFirst line", srt)      # until 0.25 s before the next
+        self.assertIn("3\n00:00:12,000 --> 00:00:17,500\nSecond line", srt)     # at most 5.5 s
+        self.assertIn("4\n00:00:40,000 --> 00:00:42,750\nLast line", srt)
+        self.assertIn("5\n00:00:43,000 --> 00:00:50,000\n[Instrumental ending]", srt)
+        self.assertIn("5 captions (3 sung)", summary)
+        self.assertEqual(len(notes), 1, notes)
+
+    def test_nothing_usable(self):
+        self.assertIsNone(captions.build([{"text": "no time"}])[0])
+        self.assertIsNone(captions.build("not a list")[0])
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ from .video_recreation import enabled as video_recreation_enabled
 from .cast_appearance import PARTS as CAST_IDENTITY_PARTS, selected_parts
 from .backends.vpipe_backend import estimate_render_seconds
 from .hardware import describe_hardware
-from . import acestep_preset, ad_memory, project_files
+from . import acestep_preset, ad_memory, captions, project_files
 from . import song_sync
 from .llm import H3_SOUND_RULES, H3_VISUAL_RULES, LLMService, streaming
 from .store import stale_reason
@@ -280,6 +280,31 @@ the preset and generate the takes, which you cannot do):
   the out-of-tune warnings itself.
 - After writing the files, remind the user that a lip-synced video needs the
   take's line start times, which you cannot hear.
+
+Captions (.srt) for a music video, such as for YouTube:
+- Propose write_captions with one cue per sung line: start (where its first
+  word is sung, in seconds or "m:ss.s") and text (the words as sung, one
+  lyric line). Leave end out: the app keeps each line up until just before
+  the next one, at most 5.5 seconds, numbers the cues and writes the SRT
+  format. Add bracketed cues for stretches of four seconds or more with no
+  vocal, such as "[Instrumental intro]", "[Instrumental break]",
+  "[Instrumental ending]"; the app runs those until the next cue. Give
+  songEnd (the song's length) so the last cue stops there. Save as
+  youtube/youtube-captions.srt unless the user names another file.
+- Times must come from somewhere real, best first: a timing file in PROJECT
+  FILES (an .lrc, or a line-times JSON with start per line, often in
+  work/timing/), read with readFiles; times the user pasted; or, on a board
+  whose scenes sing to the soundtrack, the board itself: a singing scene's
+  first line starts at its cutStart plus dialogueAt, or plus about 0.4
+  seconds when dialogueAt is unset. The board gives no time for a second
+  line inside the same scene: show both lines together in one cue (text
+  with a line break) unless a timing file gives each line's time. Never
+  invent or estimate times beyond that, and say which source you used.
+- The words in captions are the words sung in the take, which can differ
+  from the written lyrics; the board's dialogue fields hold what was sung.
+  Write them in ordinary spelling for readers, not the spelling written for
+  ACE-Step to sing: "AI" not "A-I", "ChatGPT" not "Chat G-P-T", "Nvidia" not
+  "En-VIDi-Ah", "AlphaGo" not "Alpha Go".
 
 Video recreation mode:
 - Recreate source… above the scene strip prepares a resumable source-clock workflow: backups, legal render padding trims, hard cuts, one continuous original soundtrack at full volume and muted scene audio. Its source-timing lock refuses partial assembly or changed source timing. With prepared head maps, Protect source outside tracked heads samples edits and then copies original pixels outside visible head regions; References → Preview head map… shows them. Multi-person scenes use recreationIndividual=true for separate Cast passes, preserving the preceding result. This remains experimental: small faces, profiles, occlusions, identity and mouth movement need review. Never claim head maps guarantee replacement or lip-sync. Maps are prepared/reviewed separately; a text prompt cannot create one. Enable recreationMasked only when hasPreparedHeadMap is true, with Face/Hair/Head/Makeup scope and original Body/Clothing/Jewellery. Set recreationIndividual=true alongside it. Intro caption replacement (recreationCaption, maximum 80 characters) handles this video's yellow name graphics; blank retains source lettering. Do not invent mask file paths.
@@ -550,6 +575,7 @@ Allowed actions:
 {"tool":"copy_from_board","slug":"other board slug","carryOver":["cast","style","settings"]}
 {"tool":"make_folder","path":"music"}
 {"tool":"write_file","path":"music/song-acestep.txt","content":"the whole file","overwrite":false}
+{"tool":"write_captions","path":"youtube/youtube-captions.srt","cues":[{"start":"0:06.46","text":"First sung line"},{"start":"2:19.2","text":"[Instrumental ending]"}],"songEnd":"2:30","overwrite":false}
 {"tool":"write_acestep_preset","path":"music/song-acestep-preset.json","caption":"...","lyrics":"...","bpm":120,"keyscale":"C major","timesignature":"4","duration":180,"vocalLanguage":"en","negativePrompt":"...","instrumental":false,"overwrite":false}
 
 A shot with "locked": true is final and frozen. Never propose update_shot,
@@ -596,12 +622,15 @@ open board's own project folder. PROJECT FILES lists what it holds (folders
 end in "/"). Paths are relative to that folder, such as
 "music/summer-acestep.txt": letters, digits, spaces and - _ . ( ) only, no
 "..", at most four levels deep; shots/ and the board file are off limits.
-write_file writes one text file (.txt, .md, .json or .lrc, up to 256 KB) and
+write_file writes one text file (.txt, .md, .json, .lrc or .srt, up to 256 KB) and
 makes any missing folders on the way, so make_folder is only for a folder the
 user wants on its own. A file that already exists is replaced only with
 "overwrite": true: set it only when the user asked to change that file (the
-app keeps the old version in work/file-backups/). You cannot read a file's
-contents, so always write the whole file. Songs go in a music/ folder unless
+app keeps the old version in work/file-backups/). To read text files listed
+in PROJECT FILES (lyrics, an .lrc, a line-times JSON, earlier captions), add
+a key named readFiles to the JSON object holding up to three of their paths;
+you get their contents and one more turn, as with read. Always write a whole
+file, never a part of one. Songs go in a music/ folder unless
 the user names another. These actions may share a proposal with board edits;
 nothing is written until the user clicks Apply, so never claim a file exists
 before then.
@@ -836,12 +865,15 @@ BOARD_TOOLS = {
     "create_board", "open_board", "rename_board", "delete_board", "copy_from_board",
 }
 #: Files and folders written into the open board's project folder
-#: (server/project_files.py). write_acestep_preset arrives in the browser as
-#: a write_file holding the finished preset.
-FILE_TOOLS = {"make_folder", "write_file", "write_acestep_preset"}
+#: (server/project_files.py). write_acestep_preset and write_captions arrive
+#: in the browser as a write_file holding the finished preset or .srt.
+FILE_TOOLS = {"make_folder", "write_file", "write_acestep_preset", "write_captions"}
 #: Boards the AD may read in full in one exchange. Each is a whole board's
 #: prompts and dialogue, so this is a token budget, not just a sanity cap.
 MAX_READ_BOARDS = 3
+#: Project files the AD may read in one exchange (``readFiles``), each cut
+#: at project_files.READ_MAX_BYTES.
+MAX_READ_FILES = 3
 
 
 def _compact_ref(ref: Any) -> dict[str, Any]:
@@ -1595,9 +1627,20 @@ def _clean_file_action(raw: dict[str, Any], notes: list[str] | None) -> dict[str
     rel = project_files.clean_rel_path(raw.get("path"))
     if rel is None:
         note(f"A file path this project cannot use was left out: {raw.get('path')!r} "
-             f"(text files .txt, .md, .json or .lrc inside the project folder).")
+             f"(text files .txt, .md, .json, .lrc or .srt inside the project folder).")
         return None
     action: dict[str, Any] = {"tool": "write_file", "path": rel, "overwrite": raw.get("overwrite") is True}
+    if tool == "write_captions":
+        if not rel.lower().endswith(".srt"):
+            note(f"Captions have to be an .srt file; {rel} was left out.")
+            return None
+        srt, summary, caption_notes = captions.build(raw.get("cues"), raw.get("songEnd"))
+        for text in caption_notes:
+            note(text)
+        if srt is None:
+            return None
+        action.update(content=srt, summary=summary)
+        return action
     if tool == "write_acestep_preset":
         if not rel.lower().endswith(".json"):
             note(f"An ACE-Step preset has to be a .json file; {rel} was left out.")
@@ -1689,17 +1732,21 @@ def _parse_reply(raw: str) -> dict[str, Any]:
     doc = _first_json_object(text)
     if doc is None:
         return {"message": text or EMPTY_REPLY, "actions": [],
-                "search": "", "read": []}
+                "search": "", "read": [], "readFiles": []}
     if not isinstance(doc, dict):
-        return {"message": text, "actions": [], "search": "", "read": []}
+        return {"message": text, "actions": [], "search": "", "read": [], "readFiles": []}
     read = doc.get("read")
     if isinstance(read, str):
         read = [read]
+    files = doc.get("readFiles")
+    if isinstance(files, str):
+        files = [files]
     return {
         "message": str(doc.get("message") or "").strip(),
         "actions": doc.get("actions"),
         "search": str(doc.get("search") or "").strip(),
         "read": [v for v in read if isinstance(v, str)] if isinstance(read, list) else [],
+        "readFiles": [v for v in files if isinstance(v, str)] if isinstance(files, list) else [],
     }
 
 
@@ -1866,7 +1913,8 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
     parsed = ask(user)
     query = parsed.get("search") if search_url else ""
     reads = parsed.get("read") or []
-    if query or reads:
+    file_reads = (parsed.get("readFiles") or [])[:MAX_READ_FILES]
+    if query or reads or file_reads:
         # One follow-up turn answers both, so asking for a search and a board
         # read together still costs a single extra round trip.
         followup = user
@@ -1875,6 +1923,12 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
                 progress.phase("Reading other storyboards")
             followup += ("\n\nREQUESTED STORYBOARDS:\n"
                          + _read_boards(reads, list(other_boards), load_board))
+        if file_reads:
+            if progress:
+                progress.phase("Reading project files")
+            followup += ("\n\nREQUESTED FILES:\n"
+                         + "\n\n".join(project_files.read_text(project_dir, f)
+                                       for f in dict.fromkeys(file_reads)))
         if query:
             if progress:
                 progress.phase(f"Searching the web for “{query}”")
@@ -1882,8 +1936,8 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
             followup += (f"\n\nSEARCH RESULTS for \"{query}\":\n"
                          + format_search_results(results))
         followup += ("\n\nAnswer the user now using what was requested above; say "
-                     "so plainly if it didn't help. Do not request another search "
-                     "or board read.")
+                     "so plainly if it didn't help. Do not request another search, "
+                     "board read or file read.")
         if progress:
             progress.phase("Answering with what it found")
         parsed = ask(followup)

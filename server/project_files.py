@@ -8,7 +8,7 @@ endpoints, which land here. Everything stays inside the project folder:
 - paths are relative, with no ``..``, no hidden parts and plain characters;
 - the board file and the folders the app manages itself (``shots``,
   ``frames``) are off limits, so a write can never touch a render;
-- only text files (.txt, .md, .json, .lrc), up to ``MAX_BYTES``;
+- only text files (.txt, .md, .json, .lrc, .srt), up to ``MAX_BYTES``;
 - an existing file is replaced only when the request says ``overwrite``,
   and its old version is first copied to ``work/file-backups/``.
 """
@@ -23,7 +23,7 @@ from typing import Any
 
 from .store import BOARD_FILE
 
-TEXT_SUFFIXES = {".txt", ".md", ".json", ".lrc"}
+TEXT_SUFFIXES = {".txt", ".md", ".json", ".lrc", ".srt"}
 MAX_BYTES = 256 * 1024
 MAX_DEPTH = 4
 #: Top-level folders the app writes itself.
@@ -31,7 +31,10 @@ RESERVED_TOP = {"shots", "frames"}
 BACKUP_DIR = "work/file-backups"
 _PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.()+-]*")
 #: Listing for the AD's context: how many entries, and folders not worth listing.
-LIST_LIMIT = 80
+LIST_LIMIT = 120
+LIST_DEPTH = 3
+#: How much of one file the AD reads in a turn (``readFiles``).
+READ_MAX_BYTES = 64 * 1024
 LIST_SKIP = {"shots", "frames", "file-backups", "__pycache__"}
 
 
@@ -96,7 +99,7 @@ def write_text(project_dir: Path, rel: Any, content: Any, overwrite: bool = Fals
     clean = clean_rel_path(rel)
     if clean is None:
         raise ValueError(f"not a text-file path this project can use: {rel!r} "
-                         f"(use .txt, .md, .json or .lrc, inside the project folder)")
+                         f"(use .txt, .md, .json, .lrc or .srt, inside the project folder)")
     if not isinstance(content, str):
         raise ValueError("content must be text")
     data = content.encode("utf-8")
@@ -133,7 +136,7 @@ def write_text(project_dir: Path, rel: Any, content: Any, overwrite: bool = Fals
 
 def listing(project_dir: Path | None, limit: int = LIST_LIMIT) -> list[str]:
     """The project folder's contents for the AD: relative paths, folders
-    ending in "/", two levels deep, without render output or backups."""
+    ending in "/", ``LIST_DEPTH`` levels deep, without render output or backups."""
     if project_dir is None or not project_dir.is_dir():
         return []
     out: list[str] = []
@@ -147,10 +150,26 @@ def listing(project_dir: Path | None, limit: int = LIST_LIMIT) -> list[str]:
                 continue
             if entry.is_dir():
                 out.append(f"{prefix}{name}/")
-                if depth < 2:
+                if depth < LIST_DEPTH:
                     walk(entry, f"{prefix}{name}/", depth + 1)
             else:
                 out.append(f"{prefix}{name}")
 
     walk(project_dir, "", 1)
     return out
+
+
+def read_text(project_dir: Path | None, rel: Any) -> str:
+    """One text file from the project folder for the AD to read, as a block
+    that names it; a file it may not read, or cannot, says so instead."""
+    clean = clean_rel_path(rel)
+    if clean is None or project_dir is None:
+        return f"FILE {rel}: not a text file in this project (.txt, .md, .json, .lrc or .srt)."
+    try:
+        target = _inside(project_dir, clean)
+        data = target.read_bytes()
+    except (OSError, ValueError):
+        return f"FILE {clean}: not found."
+    text = data[:READ_MAX_BYTES].decode("utf-8", errors="replace")
+    cut = f" (first {READ_MAX_BYTES // 1024} KB of {len(data) // 1024} KB)" if len(data) > READ_MAX_BYTES else ""
+    return f"FILE {clean}{cut}:\n{text}"
