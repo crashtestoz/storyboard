@@ -48,7 +48,10 @@ class FakeLLM:
             sink.feed("reply", "y" * 80)
         self.seen = (system, user, timeout)
         self.calls.append(self.seen)
-        return self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
 
 class StoryboardChatTests(unittest.TestCase):
@@ -447,6 +450,25 @@ class BoardManagementTests(unittest.TestCase):
         result = chat(model, self.board, "Pitch me storylines")
         self.assertEqual(len(model.calls), 2)
         self.assertEqual(result["message"], "Four options.")
+
+    def test_a_tool_call_format_reply_is_retried_once_with_a_reminder(self):
+        failed = RuntimeError("Qwen4 (Ollama): XML syntax error on line 3: "
+                              "unexpected end element </parameter>")
+        model = FakeLLM([failed, json.dumps({"message": "Saved.", "actions": []})])
+        result = chat(model, self.board, "Write the lyrics file")
+        self.assertEqual(len(model.calls), 2)
+        self.assertIn("<tool_call>", model.calls[1][1])
+        self.assertNotIn("<tool_call>", model.calls[0][1])
+        self.assertEqual(result["message"], "Saved.")
+
+    def test_other_model_errors_are_not_retried(self):
+        model = FakeLLM([RuntimeError("Ollama at x answered HTTP 500")])
+        with self.assertRaises(RuntimeError):
+            chat(model, self.board, "Hello")
+        self.assertEqual(len(model.calls), 1)
+
+    def test_prompt_says_actions_are_plain_json_not_tool_calls(self):
+        self.assertIn("no function-calling tools", CHAT_SYSTEM_PROMPT)
 
     def test_prompt_knows_how_to_develop_storylines_from_a_board(self):
         for idea in ("Story developer", "open threads", "logline",

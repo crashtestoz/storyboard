@@ -555,6 +555,9 @@ themselves.
 
 Return ONLY one JSON object with this shape:
 {"message":"your response","actions":[]}
+Write it as plain text. You have no function-calling tools: every action,
+file writes included, goes in that actions list. Never write <tool_call>,
+<function=...> or <parameter=...> tags.
 
 Allowed actions:
 {"tool":"set_board_fields","fields":{"sceneDescription":"...","renderStyle":"...","soundscape":"..."}}
@@ -1717,6 +1720,17 @@ def _first_json_object(text: str) -> Any:
 
 EMPTY_REPLY = "The model returned an empty response."
 
+#: What Ollama says when a Qwen model answers in its native tool-call format
+#: (<tool_call><function=...><parameter=...>) and Ollama's own parser cannot
+#: read it. No tools are sent, but Ollama parses the reply for them anyway and
+#: fails the request instead of returning the text (seen asking for a lyrics
+#: file write).
+TOOL_CALL_REPLY_ERRORS = ("XML syntax error", "tool call parsing")
+TOOL_CALL_RETRY_NOTE = (
+    "\n\nYour last reply used <tool_call>/<function=...> tags, which this app "
+    "cannot read. Answer again with the one JSON object as plain text; put "
+    "every action, file writes included, in its actions list.")
+
 
 def _parse_reply(raw: str) -> dict[str, Any]:
     text = (raw or "").strip()
@@ -1901,7 +1915,15 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
         # A local model occasionally returns nothing at all (seen on a long
         # storyline pitch after a board read); one retry usually answers,
         # where showing the user "empty response" never does.
-        reply = _parse_reply(complete(prompt))
+        try:
+            raw = complete(prompt)
+        except RuntimeError as exc:
+            if not any(t in str(exc) for t in TOOL_CALL_REPLY_ERRORS):
+                raise
+            if progress:
+                progress.phase("Retrying — the model answered in tool-call format")
+            raw = complete(prompt + TOOL_CALL_RETRY_NOTE)
+        reply = _parse_reply(raw)
         if reply["message"] == EMPTY_REPLY:
             if progress:
                 progress.phase("Retrying — the model sent nothing")
