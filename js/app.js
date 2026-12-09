@@ -4199,6 +4199,7 @@ function renderRail() {
   add.title = "Add a reference image or video (pick an existing one or upload)";
   add.addEventListener("click", addStyleReferences);
   wrap.appendChild(add);
+  renderUnlistedRefs(wrap);
 
   // Drag images or videos straight in from Finder.
   wrap.ondragover = (e) => {
@@ -9552,6 +9553,67 @@ function isVideoReference(ref) {
 
 function videoThumbnailUrl(ref) {
   return ref.thumbnailUrl || `/api/video-thumbnail?path=${encodeURIComponent(ref.path || referenceKey(ref).split("?")[0])}`;
+}
+
+/* Pictures in the project's refs/ folder that the Style references list does
+   not hold (copied in by hand or by a script, or attached to a scene only):
+   shown faded after the list, each with a + that adds it. The folder is
+   read when the board opens and again at most every REFS_FOLDER_TTL ms
+   while the panel redraws, so a file dropped into refs/ turns up without
+   an upload. */
+const REFS_FOLDER_TTL = 10000;
+let refsFolder = { slug: null, at: 0, files: [], loading: false };
+
+async function loadRefsFolder(slug) {
+  refsFolder.loading = true;
+  try {
+    const { files } = await API.refsFolder(slug);
+    refsFolder = { slug, at: Date.now(), files, loading: false };
+  } catch (err) {
+    refsFolder = { slug, at: Date.now(), files: [], loading: false };
+    return;
+  }
+  if (state.slug === slug && state.board) renderRail();
+}
+
+function renderUnlistedRefs(wrap) {
+  const slug = state.slug;
+  if (!slug) return;
+  if (!refsFolder.loading && (refsFolder.slug !== slug || Date.now() - refsFolder.at > REFS_FOLDER_TTL)) {
+    loadRefsFolder(slug);
+  }
+  if (refsFolder.slug !== slug) return;
+  const listed = new Set((state.board.styleRefs || []).map((r) => r && (r.path || r)));
+  const unlisted = refsFolder.files.filter((f) => !listed.has(f.path)
+    && (f.kind !== "video" || videoRecreationEnabled()));
+  if (!unlisted.length) return;
+  wrap.appendChild(el("div", "style-refs-unlisted-note",
+    `In this project's refs/ folder but not listed (${unlisted.length}) — + adds one`));
+  unlisted.forEach((f) => {
+    const d = el("div", "style-ref unlisted");
+    d.title = `${f.label} — in refs/, not in the list. Click + to add it.`;
+    const media = el(f.kind === "video" ? "video" : "img");
+    media.src = f.url;
+    if (f.kind === "video") {
+      media.muted = true;
+      media.preload = "metadata";
+      media.poster = videoThumbnailUrl(f);
+    } else {
+      media.alt = f.label;
+      media.addEventListener("click", () => openLightbox(media.src, media.alt, true));
+    }
+    d.appendChild(media);
+    const plus = el("button", "add-ref", "+");
+    plus.title = `Add ${f.label} to Style references`;
+    plus.addEventListener("click", async () => {
+      (state.board.styleRefs ||= []).push({ path: f.path, url: f.url, label: f.label });
+      markDirty();
+      await saveNow();
+      render();
+    });
+    d.appendChild(plus);
+    wrap.appendChild(d);
+  });
 }
 
 async function addStyleReferences() {

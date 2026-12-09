@@ -1527,6 +1527,30 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
 
 .style-ref .clear-ref:hover { color: var(--err); }
 
+/* In refs/ but not in the Style references list (renderUnlistedRefs). */
+.style-refs-unlisted-note {
+  flex-basis: 100%;
+  font-size: var(--fs-xs);
+  color: var(--text-dim);
+  margin-top: var(--sp-1);
+}
+.style-ref.unlisted { border-style: dashed; opacity: 0.55; }
+.style-ref.unlisted:hover { opacity: 1; }
+.style-ref .add-ref {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  background: rgba(0, 0, 0, 0.72);
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--text-dim);
+  cursor: pointer;
+  padding: 0 4px;
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+}
+.style-ref .add-ref:hover { color: var(--accent); }
+
 .toast {
   position: fixed;
   bottom: var(--sp-5);

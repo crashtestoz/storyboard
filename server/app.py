@@ -28,6 +28,7 @@ Routes
 ``GET  /api/boards/<slug>/export``   download the board as JSON
 ``GET  /api/boards/<slug>/export.zip``  download the project folder as a ZIP,
                                  without rendered video
+``GET  /api/boards/<slug>/refs``     pictures and videos in the project's refs/ folder
 ``POST /api/boards/<slug>/refs``     upload a reference image / voice (raw body)
 ``POST /api/boards/<slug>/refs/adopt``  copy an existing project file in
                                 ``{path, name?}`` (name: file stem to save as)
@@ -699,6 +700,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/boards":
             return self._send_json({"boards": ctx.store.list_boards()})
+
+        m = re.fullmatch(r"/api/boards/([^/]+)/refs", path)
+        if m:
+            if not ctx.store.board_path(m.group(1)).exists():
+                return self._err(404, "no such storyboard")
+            return self._send_json({"files": ctx.store.refs_files(m.group(1))})
 
         m = re.fullmatch(r"/api/boards/([^/]+)", path)
         if m:

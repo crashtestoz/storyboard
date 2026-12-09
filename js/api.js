@@ -132,6 +132,8 @@ const API = {
   // board's project folder; an existing file is only replaced with overwrite.
   writeProjectFile: (slug, path, content, overwrite = false) =>
     req("POST", `/api/boards/${encodeURIComponent(slug)}/files`, { path, content, overwrite }),
+  // Pictures and videos in the board's refs/ folder, listed or not.
+  refsFolder: (slug) => req("GET", `/api/boards/${encodeURIComponent(slug)}/refs`),
   makeProjectFolder: (slug, path) =>
     req("POST", `/api/boards/${encodeURIComponent(slug)}/folders`, { path }),
   exportUrl: (slug) => `/api/boards/${encodeURIComponent(slug)}/export`,

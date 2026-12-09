@@ -619,6 +619,25 @@ class Store:
     def refs_dir(self, slug: str) -> Path:
         return self.project_dir(slug) / "refs"
 
+    def refs_files(self, slug: str) -> list[dict[str, Any]]:
+        """Pictures and videos sitting in the project's refs/ folder, as
+        reference objects (path relative to the data folder, like every
+        other reference). The Style references panel shows the ones its
+        list does not hold yet, so a file copied in by hand or by a script
+        can be added without uploading it again."""
+        folder = self.refs_dir(slug)
+        if not folder.is_dir():
+            return []
+        out = []
+        for path in sorted(folder.iterdir(), key=lambda p: p.name.lower()):
+            suffix = path.suffix.lower()
+            if path.name.startswith(".") or not path.is_file() or suffix not in self.LIBRARY_EXTS["visual"]:
+                continue
+            rel = str(path.relative_to(self.data_dir)).replace("\\", "/")
+            out.append({"path": rel, "url": "/media/" + rel, "label": path.name,
+                        "kind": "video" if suffix in self.LIBRARY_EXTS["video"] else "image"})
+        return out
+
     def locked_dirs(self, slug: str, board: dict[str, Any]) -> dict[str, str]:
         """Shot folders holding a locked shot's clip -> that shot's id.
 

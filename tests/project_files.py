@@ -155,5 +155,25 @@ class Captions(unittest.TestCase):
         self.assertIsNone(captions.build("not a list")[0])
 
 
+class RefsFolder(unittest.TestCase):
+    def test_lists_pictures_and_videos_in_refs(self):
+        from server.store import Store
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "data"
+            store = Store(workspace=Path(tmp) / "ws", data_dir=data)
+            refs = store.refs_dir("songs")
+            refs.mkdir(parents=True)
+            for name in ("stage.png", "Band.JPG", "voice.wav", ".hidden.png", "clip.mp4"):
+                (refs / name).write_bytes(b"x")
+            (refs / "old").mkdir()
+            files = store.refs_files("songs")
+            self.assertEqual([f["label"] for f in files], ["Band.JPG", "clip.mp4", "stage.png"])
+            stage = files[-1]
+            self.assertEqual(stage["path"], str((refs / "stage.png").relative_to(data)))
+            self.assertEqual(stage["url"], "/media/" + stage["path"])
+            self.assertEqual([f["kind"] for f in files], ["image", "video", "image"])
+            self.assertEqual(store.refs_files("nothing-here"), [])
+
+
 if __name__ == "__main__":
     unittest.main()
