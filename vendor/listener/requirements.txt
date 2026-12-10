@@ -1,0 +1,9 @@
+# Storyboard's song listener (server/listen.py): Demucs splits the soundtrack
+# into vocals, drums, bass, piano, guitar and the rest. Installed by
+# setup/install-listener.sh into vendor/listener/.venv.
+demucs==4.0.1
+# Demucs 4.0.1 loads its checkpoints with a plain torch.load, which torch 2.6
+# and later refuse by default.
+torch==2.5.1
+torchaudio==2.5.1
+numpy<2.3

@@ -33,6 +33,8 @@ ${B}Extras you can add${N}   (run: setup/add.sh <name>)
                 (part of ./setup.sh; for installs made before it).  ~180 MB
   ${B}seedvr2${N}       The AI video upscaler (SeedVR2) for 1080p / 2K; slow,
                 needs a Mac with 128 GB of memory.                   ~9 GB
+  ${B}listener${N}      Lets the Storyboard AD listen to the soundtrack and
+                say where each instrument plays (Demucs).           ~470 MB
 
 Each one is optional and can be added any time. After adding one, restart
 Storyboard (./start.sh --restart) and pick it in Settings.
@@ -122,6 +124,9 @@ EOF
 
   seedvr2)
     exec "$ROOT/setup/install-seedvr2.sh" ;;
+
+  listener)
+    exec "$ROOT/setup/install-listener.sh" ;;
 
   *)
     printf 'Unknown extra: %s\n\n' "$1" >&2

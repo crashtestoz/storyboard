@@ -24,5 +24,8 @@ vendor/upscaler/weights/
 vendor/seedvr2/.venv/
 vendor/seedvr2/repo/
 vendor/seedvr2/models/
+# Song listener environment and model, created by setup/install-listener.sh
+vendor/listener/.venv/
+vendor/listener/models/
 # Versioned copies of the per-machine config above (server/local_config.py)
 .local-config-backup/

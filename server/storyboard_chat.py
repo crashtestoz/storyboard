@@ -19,7 +19,7 @@ from .video_recreation import enabled as video_recreation_enabled
 from .cast_appearance import PARTS as CAST_IDENTITY_PARTS, selected_parts
 from .backends.vpipe_backend import estimate_render_seconds
 from .hardware import describe_hardware
-from . import acestep_preset, ad_memory, captions, project_files
+from . import acestep_preset, ad_memory, captions, listen, project_files
 from . import song_sync
 from .llm import H3_SOUND_RULES, H3_VISUAL_RULES, LLMService, streaming
 from .store import stale_reason
@@ -769,6 +769,43 @@ You will be given the results and one more turn to give the final answer \
 using them; say plainly if they didn't help rather than guessing. Do not set \
 search a second time in the same exchange. Leave it empty or omit it for \
 anything answerable from the board and your own knowledge.
+"""
+
+#: Added to the system prompt when the song listener is installed and the
+#: board has a soundtrack file (``listen.py``).
+LISTEN_CAPABILITY_PROMPT = """
+You can listen to this board's soundtrack. You cannot hear it any other way, \
+so never say where an instrument plays from the lyric sheet, the song's \
+description or a scene's title: those say what was asked for, not what was \
+recorded. When the user asks where a sound or instrument plays, asks you to \
+put a scene on its sound (an instrument close-up on that instrument's \
+phrase), or asks whether the scenes match what is heard, add one more key, \
+named listen, to that same JSON object: a list of the sounds to find, such as \
+["trumpet","bass","piano"], or [] for every instrument. You will be given a \
+listening report and one more turn to answer with it; do not set listen a \
+second time in the same exchange. The first listen to a song takes about a \
+minute; after that it is instant.
+- The report is measured from the audio by splitting the song into six \
+tracks: vocals, drums, bass, guitar, piano, and one track for every other \
+instrument together. A sound with no track of its own (trumpet, saxophone, \
+strings, organ, synth) is timed by that shared track, which cannot tell one \
+of them from another: name it from the song's own description (ask for the \
+song's preset or lyric sheet with readFiles in the same reply when PROJECT \
+FILES lists one), and say which track answered. When the report says a sound \
+is not heard, tell the user it is not in the song rather than placing it.
+- To put a close-up on its sound, use the report's scene list. A close-up \
+belongs on a stretch where its sound plays with no singing over it, or is at \
+its loudest; a scene showing an instrument the report does not hear on that \
+stretch is on the wrong one. Give the user times as m:ss.
+- You cannot move a scene to another place in the cut, and a singing scene \
+must stay on its words. Say which scenes sit on the wrong stretch and where \
+each close-up belongs, and offer to change what the scene already on that \
+stretch shows with update_shot (title, prompt and cast), which then needs a \
+render.
+- A question about what is heard is answered in the message, with an empty \
+actions list. Propose an edit that follows from the report only when the \
+user asked for a change, never because the report disagrees with a scene's \
+title, prompt or sound note.
 """
 
 # A hard ceiling on top of the "24 actions or fewer" / per-shot word-count
@@ -1826,10 +1863,10 @@ def _parse_reply(raw: str) -> dict[str, Any]:
     doc = _first_json_object(text)
     if doc is None:
         return {"message": text or EMPTY_REPLY, "actions": [], "prose": bool(text),
-                "search": "", "read": [], "readFiles": []}
+                "search": "", "read": [], "readFiles": [], "listen": None}
     if not isinstance(doc, dict):
         return {"message": text, "actions": [], "prose": True,
-                "search": "", "read": [], "readFiles": []}
+                "search": "", "read": [], "readFiles": [], "listen": None}
     read = doc.get("read")
     if isinstance(read, str):
         read = [read]
@@ -1842,7 +1879,21 @@ def _parse_reply(raw: str) -> dict[str, Any]:
         "search": str(doc.get("search") or "").strip(),
         "read": [v for v in read if isinstance(v, str)] if isinstance(read, list) else [],
         "readFiles": [v for v in files if isinstance(v, str)] if isinstance(files, list) else [],
+        "listen": _listen_request(doc.get("listen")),
     }
+
+
+def _listen_request(value: Any) -> list[str] | None:
+    """The sounds a reply asked to hear: a list (empty for "everything"), or
+    None when it did not ask. A model writes one name as a bare string, and
+    "everything" as true."""
+    if value is True:
+        return []
+    if isinstance(value, str):
+        return [value] if value.strip() else None
+    if isinstance(value, list):
+        return [v for v in value if isinstance(v, str) and v.strip()]
+    return None
 
 
 def chat(
@@ -1986,7 +2037,12 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
         + "\n\nUSER:\n" + message
     )
     search_url = (search_url or "").strip()
-    system = CHAT_SYSTEM_PROMPT + ("\n" + SEARCH_CAPABILITY_PROMPT if search_url else "")
+    # Only offered when it can be done: the listener is installed and the
+    # board has a song on disk.
+    song = (listen.song_file(board, data_dir, project_dir)
+            if project_dir is not None and listen.tool()["ok"] else None)
+    system = (CHAT_SYSTEM_PROMPT + ("\n" + SEARCH_CAPABILITY_PROMPT if search_url else "")
+              + ("\n" + LISTEN_CAPABILITY_PROMPT if song else ""))
     complete = (lambda prompt: service.complete_with_media(
         system, prompt, images=images, timeout=300.0
     )) if images else (lambda prompt: service.complete(
@@ -2026,7 +2082,8 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
     query = parsed.get("search") if search_url else ""
     reads = parsed.get("read") or []
     file_reads = (parsed.get("readFiles") or [])[:MAX_READ_FILES]
-    if query or reads or file_reads:
+    sounds = parsed.get("listen") if song else None
+    if query or reads or file_reads or sounds is not None:
         # One follow-up turn answers both, so asking for a search and a board
         # read together still costs a single extra round trip.
         followup = user
@@ -2041,6 +2098,15 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
             followup += ("\n\nREQUESTED FILES:\n"
                          + "\n\n".join(project_files.read_text(project_dir, f)
                                        for f in dict.fromkeys(file_reads)))
+        if sounds is not None:
+            if progress:
+                progress.phase("Listening to the soundtrack")
+            try:
+                heard = listen.report(listen.analyse(song, project_dir), sounds, listen.scenes_of(board))
+            except (RuntimeError, OSError, ValueError, KeyError) as exc:
+                heard = (f"LISTENING FAILED: {exc} Tell the user you could not listen to the "
+                         "soundtrack and why; do not guess where anything plays.")
+            followup += "\n\n" + heard
         if query:
             if progress:
                 progress.phase(f"Searching the web for “{query}”")
@@ -2049,7 +2115,7 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
                          + format_search_results(results))
         followup += ("\n\nAnswer the user now using what was requested above; say "
                      "so plainly if it didn't help. Do not request another search, "
-                     "board read or file read.")
+                     "board read, file read or listen.")
         if progress:
             progress.phase("Answering with what it found")
         parsed = ask(followup)

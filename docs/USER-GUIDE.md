@@ -392,6 +392,9 @@ The AD also knows the image/video library, **Add viewpoint**, scene import and r
 - "In shot 5, make the line start two seconds in."
 - "What's wrong with shot 7?"
 - "Add a half-second crossfade into shots 4 and 6, and fade the last shot out to black."
+- "Listen to the soundtrack. Where does the trumpet play, and are my instrument close-ups on the right parts of the song?"
+
+**Listening to the soundtrack.** With the optional listener add-on (`setup/add.sh listener`, about 470 MB), the AD can hear the board's soundtrack instead of guessing from the lyric sheet. It splits the song into vocals, drums, bass, guitar, piano and one track for every other instrument together, then reports where each sound you asked about plays, where it is loudest, where it plays with no singing over it, and how much of each scene it covers. The first listen to a song takes about a minute; after that the result is kept in the project's `work/listen/` folder. Two limits: an instrument with no track of its own (a trumpet, a saxophone, strings) is timed by the shared track, so the AD cannot tell a trumpet from a saxophone by ear and takes the name from the song's description; and piano comping is often filed under guitar. The AD can tell you which scenes sit on the wrong part of the song and can change what a scene shows, but it cannot move a scene to another place in the cut.
 
 The AD never changes your project on its own. Its suggested edits arrive as a card with **Apply changes** and **Discard**. It can't start renders or record voices. It will point you at the right button instead.
 
