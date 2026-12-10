@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
 import math
@@ -19,7 +20,7 @@ from .video_recreation import enabled as video_recreation_enabled
 from .cast_appearance import PARTS as CAST_IDENTITY_PARTS, selected_parts
 from .backends.vpipe_backend import estimate_render_seconds
 from .hardware import describe_hardware
-from . import acestep_preset, ad_memory, captions, listen, project_files
+from . import acestep_preset, ad_memory, captions, listen, project_files, scene_swap
 from . import song_sync
 from .llm import H3_SOUND_RULES, H3_VISUAL_RULES, LLMService, streaming
 from .store import stale_reason
@@ -566,6 +567,7 @@ Allowed actions:
 {"tool":"add_shot","shot":{"title":"...","prompt":"...","soundNote":"...","dialogue":"...","dialogueStyle":"...","characterIds":["existing id"],"frames":124,"steps":8,"seed":0,"followReferenceSinging":false}}
 {"tool":"update_shot","shotId":"existing id","fields":{"title":"...","prompt":"...","soundNote":"...","dialogue":"...","dialogueStyle":"...","characterIds":["existing id"],"frames":124,"steps":8,"seed":0,"followReferenceSinging":false}}
 {"tool":"replace_text","find":"exact existing words","replace":"new words","scope":["shots","board","cast"],"shotIds":["existing id"]}
+{"tool":"swap_shots","shotId":"existing id","withShotId":"existing id"}
 {"tool":"start_render","shotIds":["existing id", ...]}
 {"tool":"dub_shot","shotId":"existing id"}
 {"tool":"stop_render"}
@@ -580,6 +582,25 @@ Allowed actions:
 {"tool":"write_file","path":"music/song-acestep.txt","content":"the whole file","overwrite":false}
 {"tool":"write_captions","path":"youtube/youtube-captions.srt","cues":[{"start":"0:06.46","text":"First sung line"},{"start":"2:19.2","text":"[Instrumental ending]"}],"songEnd":"2:30","overwrite":false}
 {"tool":"write_acestep_preset","path":"music/song-acestep-preset.json","caption":"...","lyrics":"...","bpm":120,"keyscale":"C major","timesignature":"4","duration":180,"vocalLanguage":"en","negativePrompt":"...","instrumental":false,"overwrite":false}
+
+Moving a scene: swap_shots exchanges the places of two scenes in the cut, and
+their rendered clips move with them. It is the only way to move a scene (you
+cannot reorder the list any other way), so to carry one scene past several,
+propose the swaps that get it there, in order.
+- On a board with a soundtrack each of the two takes over the length of the
+  place it moves into, so no other scene shifts against the song: the clip
+  moving into the shorter place has its end trimmed, and a clip shorter than
+  its new place is refused. A clip can fill at most frames/24 seconds, so
+  check that before proposing; to move a short clip into a longer place, give
+  it a longer cutSeconds and have it rendered first.
+- A scene marked singsToSoundtrack performed to the stretch of the song it is
+  leaving, so it needs a render after the move; a silent cutaway does not.
+  Never move a singing scene off its words: swap cutaways with cutaways.
+- A locked scene, or one whose start frame is chained to another scene,
+  cannot be swapped.
+- Propose swap_shots only when the user asks to move, swap or re-place
+  scenes, and say in the message which scenes change places and which will
+  need rendering again.
 
 A shot with "locked": true is final and frozen. Never propose update_shot,
 replace_text, start_render or dub_shot for it — the app drops them. If the
@@ -801,11 +822,11 @@ is not heard, tell the user it is not in the song rather than placing it.
 belongs on a stretch where its sound plays with no singing over it, or is at \
 its loudest; a scene showing an instrument the report does not hear on that \
 stretch is on the wrong one. Give the user times as m:ss.
-- You cannot move a scene to another place in the cut, and a singing scene \
-must stay on its words. Say which scenes sit on the wrong stretch and where \
-each close-up belongs, and offer to change what the scene already on that \
-stretch shows with update_shot (title, prompt and cast), which then needs a \
-render.
+- To move a close-up onto its sound, swap it with the scene now on that \
+stretch using swap_shots (see Moving a scene); a singing scene must stay on \
+its words, so swap cutaways with cutaways. When no cutaway sits on the \
+stretch, say so, and offer instead to change what the scene there shows with \
+update_shot (title, prompt and cast), which then needs a render.
 - A question about what is heard is answered in the message, with an empty \
 actions list. Propose an edit that follows from the report only when the \
 user asked for a change, never because the report disagrees with a scene's \
@@ -1593,6 +1614,7 @@ def validate_actions(
     cut_at = sum(_kept_seconds(s, default_frames) for s in board.get("shots") or [])
     sings = song_sync.enabled(board)
     replacements: list[dict[str, Any]] = []
+    swapping: dict[str, Any] | None = None
     for raw in actions[:24]:
         if not isinstance(raw, dict):
             continue
@@ -1682,6 +1704,22 @@ def validate_actions(
                 if template is not None:
                     action["templateShotId"] = template
                 clean.append(action)
+        elif tool == "swap_shots":
+            # Checked against the board as the swaps before it in this
+            # proposal leave it, since each one changes who sits where.
+            if swapping is None:
+                swapping = copy.deepcopy({k: board.get(k) for k in ("shots", "soundtrack", "assembly")})
+            try:
+                todo = scene_swap.plan(swapping, raw.get("shotId"), raw.get("withShotId"))
+            except ValueError as exc:
+                if notes is not None:
+                    notes.append(f"A scene swap was left out: {exc}")
+                continue
+            shots = swapping["shots"]
+            for shot in shots:
+                shot.update(todo["trims"].get(shot.get("id"), {}))
+            shots[todo["first"]], shots[todo["second"]] = shots[todo["second"]], shots[todo["first"]]
+            clean.append({"tool": tool, "shotId": raw["shotId"], "withShotId": raw["withShotId"]})
         elif tool == "start_render":
             requested = raw.get("shotIds")
             action: dict[str, Any] = {"tool": tool}
@@ -1789,7 +1827,7 @@ def _separate_render_from_edits(actions: list[dict[str, Any]]) -> tuple[list[dic
     """
     edit_tools = {
         "set_board_fields", "add_character", "update_character",
-        "add_shot", "update_shot",
+        "add_shot", "update_shot", "swap_shots",
     }
     # A board management action switches, renames or removes the board the
     # rest of the proposal would land on, so it only ever applies alone.

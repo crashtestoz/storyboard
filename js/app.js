@@ -846,6 +846,13 @@ function proposalDetailFields(action) {
 }
 
 function proposalSummary(action) {
+  if (action.tool === "swap_shots") {
+    const name = (id) => {
+      const s = shotById(id);
+      return s ? `scene ${shotIndex(id) + 1} “${s.title || "Untitled"}”` : "a scene";
+    };
+    return `Swap ${name(action.shotId)} with ${name(action.withShotId)} — their clips move with them`;
+  }
   if (action.tool === "make_folder") return `Create the folder ${action.path}/ in this project`;
   if (action.tool === "write_file") {
     const what = action.summary ? ` — ${action.summary}` : "";
@@ -1068,7 +1075,7 @@ function applyBoardEditActions(actions) {
 // proposal into "apply these fields" and "then run these" without the two
 // kinds of action needing to know about each other.
 const OPERATION_TOOLS = new Set(["start_render", "refine_shot", "dub_shot", "stop_render", "assemble", "import_video_scenes",
-  "make_folder", "write_file"]);
+  "make_folder", "write_file", "swap_shots"]);
 
 /* Runs one operation action and returns a human sentence describing what
    happened, for the toast(s) shown after a proposal is applied. Shares the
@@ -1086,6 +1093,15 @@ async function runAssistantOperation(action) {
     if (r.unchanged) return `${r.path} already had exactly this content.`;
     return `${r.created ? "Wrote" : "Replaced"} ${r.path}` +
       (r.backup ? ` (the old version is in ${r.backup}).` : ".");
+  }
+  // Two scenes change places on the server, where their clip folders move
+  // with them; the board it sends back replaces this tab's copy.
+  if (action.tool === "swap_shots") {
+    const selected = state.selectedId;
+    const r = await API.swapShots(state.slug, action.shotId, action.withShotId);
+    setBoard(r.slug, r.board, r.stale);
+    if (selected && shotById(selected)) { state.selectedId = selected; render(); }
+    return r.summary;
   }
   if (action.tool === "import_video_scenes") {
     if (action.templateShotId) state.selectedId = action.templateShotId;

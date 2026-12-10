@@ -925,6 +925,10 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self._set_all_locked(m.group(1), bool((self._read_json() or {}).get("locked")))
 
+        m = re.fullmatch(r"/api/boards/([^/]+)/swap-shots", path)
+        if m:
+            return self._swap_shots(m.group(1), self._read_json() or {})
+
         m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/accept", path)
         if m:
             return self._accept_take(m.group(1), m.group(2))
@@ -1769,6 +1773,17 @@ class Handler(BaseHTTPRequestHandler):
             ensure_render_record(shot, ctx.data_dir, getattr(timings, "path", None))
         board = ctx.store.save(slug, board)
         return self._send_json({"slug": slug, "board": board, "stale": self._staleness(slug, board)})
+
+    def _swap_shots(self, slug: str, payload: dict) -> None:
+        """Exchange two scenes' places in the cut, clips included (scene_swap.py)."""
+        ctx = self.ctx
+        if ctx.orch.busy or ctx.orch.stills_busy:
+            raise RuntimeError("A render or the final cut is running. Wait for it to finish, or stop it, "
+                               "before swapping scenes: their clips move with them.")
+        from . import scene_swap
+        done = scene_swap.swap(ctx.store, slug, str(payload.get("a") or ""), str(payload.get("b") or ""))
+        return self._send_json({"slug": slug, "board": done["board"], "summary": done["summary"],
+                                "stale": self._staleness(slug, done["board"])})
 
     def _set_all_locked(self, slug: str, locked: bool) -> None:
         """Lock or unlock every shot in one save. Like ``_set_locked``, never a page save."""

@@ -134,6 +134,9 @@ const API = {
     req("POST", `/api/boards/${encodeURIComponent(slug)}/files`, { path, content, overwrite }),
   // Pictures and videos in the board's refs/ folder, listed or not.
   refsFolder: (slug) => req("GET", `/api/boards/${encodeURIComponent(slug)}/refs`),
+  // Storyboard AD's swap_shots: two scenes change places, clips included.
+  swapShots: (slug, a, b) =>
+    req("POST", `/api/boards/${encodeURIComponent(slug)}/swap-shots`, { a, b }),
   makeProjectFolder: (slug, path) =>
     req("POST", `/api/boards/${encodeURIComponent(slug)}/folders`, { path }),
   exportUrl: (slug) => `/api/boards/${encodeURIComponent(slug)}/export`,
