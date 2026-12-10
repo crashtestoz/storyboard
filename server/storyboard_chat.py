@@ -20,7 +20,7 @@ from .video_recreation import enabled as video_recreation_enabled
 from .cast_appearance import PARTS as CAST_IDENTITY_PARTS, selected_parts
 from .backends.vpipe_backend import estimate_render_seconds
 from .hardware import describe_hardware
-from . import acestep_preset, ad_memory, captions, listen, project_files, scene_swap
+from . import acestep_preset, ad_memory, ad_settings, captions, listen, project_files, scene_swap
 from . import song_sync
 from .llm import H3_SOUND_RULES, H3_VISUAL_RULES, LLMService, streaming
 from .store import stale_reason
@@ -229,7 +229,7 @@ Reference media and character replacement:
 - The AD can inspect attached reference-video stills when provided, but cannot hear the audio or judge frame-accurate lip-sync from those stills. Distinguish video references used by H3 from what the AD itself has actually seen/heard.
 
 Music video sung to the user's own song (no reference video):
-- Setup the user does in Settings → Soundtrack, which you cannot do: Use my own audio file, upload the song, and switch on "Scenes with a line sing to this soundtrack (lip-sync)". The board context's soundtrack entry says whether a file is attached and lipSync is on; if it is not, say so before laying out scenes. With it on, every scene whose dialogue is non-empty, whose dialogueSource is "native" and whose muteAudio is true is rendered against its own stretch of the song (H3's audio-reuse mode), so the singer's lips follow the real vocal; the context marks those scenes singsToSoundtrack. A scene with muteAudio false keeps its line as ordinary speech heard in the cut (a spoken greeting over the intro, say). The song itself is the voice: a singing scene needs no Cast voice clip and no dialogue take, so never ask for one. This is not followReferenceSinging, which is only for reference videos; leave that false.
+- Setup in Settings → Soundtrack: the user chooses Use my own audio file and uploads the song, which you cannot do; you can switch the soundtrack on with soundtrackSource "upload" and switch on lip-sync with update_settings (soundtrack, soundtrackSource, lipSync). The board context's soundtrack entry says whether a file is attached and lipSync is on; if no file is attached, say so before laying out scenes. With it on, every scene whose dialogue is non-empty, whose dialogueSource is "native" and whose muteAudio is true is rendered against its own stretch of the song (H3's audio-reuse mode), so the singer's lips follow the real vocal; the context marks those scenes singsToSoundtrack. A scene with muteAudio false keeps its line as ordinary speech heard in the cut (a spoken greeting over the intro, say). The song itself is the voice: a singing scene needs no Cast voice clip and no dialogue take, so never ask for one. This is not followReferenceSinging, which is only for reference videos; leave that false.
 - You cannot hear the song. Scene timing must come from the user: lyrics with line start times (an .lrc file from the song generator, or a list like "0:15.7 Born on a Tuesday"), plus the song's length. Without times, ask for them; never guess where a line falls. Use the words as sung in the recording, which can differ from the written lyrics (lines skipped or repeated).
 - Lay scenes end to end along the song so their cut lengths add up to the song's length. One scene per one or two sung lines is typical (about 6–10 seconds); 15 seconds is the limit. Start each singing scene about 0.4 seconds before its first word. For each new scene give "cutEnd": the time in the song where that scene ends, in seconds or as "m:ss.s" copied from the lyric times (usually the next scene's first word less 0.4 seconds). The app measures from where the scene before it ended and sets a legal frame count and trim, so there is no subtraction for you to do. To change the length of a scene that already exists, give "cutSeconds" (its length in the cut) instead. New scenes on such a board are created muted, and with native speech when they have dialogue, unless you set muteAudio or dialogueSource yourself. Each shot's cutStart in the context is where it begins in the song (it ends at cutStart + cutSeconds), and soundtrack.cutLength is the length of the whole cut so far, which should match the song's length when the layout is complete. Changing one scene's length moves every later scene's stretch of the song, so when retiming, change a neighbour by the opposite amount to keep the rest in place.
 - A singing scene: dialogue = exactly the words sung in that stretch (one line per lyric line, plain punctuation, no section tags), dialogueSource "native", the singer in characterIds. Set muteAudio true on every scene of the video, singing or not, unless its own spoken line is meant to be heard: the soundtrack carries the song over the whole cut.
@@ -563,7 +563,8 @@ file writes included, goes in that actions list. Never write <tool_call>,
 Allowed actions:
 {"tool":"set_board_fields","fields":{"sceneDescription":"...","renderStyle":"...","soundscape":"..."}}
 {"tool":"add_character","character":{"name":"...","description":"..."}}
-{"tool":"update_character","characterId":"existing id","fields":{"name":"...","description":"..."}}
+{"tool":"update_character","characterId":"existing id","fields":{"name":"...","description":"...","voiceText":"..."}}
+{"tool":"update_settings","settings":{"draft":true,"lipSync":true,"titleText":"..."}}
 {"tool":"add_shot","shot":{"title":"...","prompt":"...","soundNote":"...","dialogue":"...","dialogueStyle":"...","characterIds":["existing id"],"frames":124,"steps":8,"seed":0,"followReferenceSinging":false}}
 {"tool":"update_shot","shotId":"existing id","fields":{"title":"...","prompt":"...","soundNote":"...","dialogue":"...","dialogueStyle":"...","characterIds":["existing id"],"frames":124,"steps":8,"seed":0,"followReferenceSinging":false}}
 {"tool":"replace_text","find":"exact existing words","replace":"new words","scope":["shots","board","cast"],"shotIds":["existing id"]}
@@ -601,6 +602,33 @@ propose the swaps that get it there, in order.
 - Propose swap_shots only when the user asks to move, swap or re-place
   scenes, and say in the message which scenes change places and which will
   need rendering again.
+
+Board settings: update_settings changes what the user sets in Settings, \
+Settings -> Soundtrack and the final cut's title and upscale. Names, with the \
+values the board has now in the context's "format" and "settings" entries:
+- resolution (a frame size such as "1344x768", "960x544", "544x960"), \
+videoEngine ("ref2va" is H3, or "krea2-still", "wan-i2v", "ltx-2.5"), steps \
+(1-60), draft (true: fast low-quality renders), stillsSize ("small", \
+"large"), stillsStyle ("global", "colored-pencil", "pencil"), \
+soundscapeInShots (send the board's soundscape into every scene's render).
+- soundtrack (true lays music under the whole cut), soundtrackSource \
+("generate" from musicPrompt, or "upload" for the user's file), musicPrompt, \
+musicSeed, musicReferenceStrength (0-1), lipSync (scenes with a line sing to \
+the uploaded song), soundtrackVolume (0-2, 1 = as generated), duck (lower \
+the music under dialogue), duckDb (0-30), duckAttack (0-2 s), duckRelease \
+(0-5 s), noMusicInShots (ask H3 to leave music out of each scene).
+- title (true puts a title over the final cut), titleText and titleGold (up \
+to 80 characters; titleGold is the words shown in gold), titlePosition \
+("bottom", "top"), export1080 (a board under 768p exported at 1080p), \
+upscale ("off", "1080", "1440", "2160"; 768p boards only) and upscaleMethod \
+("ai", "seedvr2" up to 1440, "resize").
+Change only what the user asked for. resolution, videoEngine, steps, draft, \
+soundscapeInShots and noMusicInShots change how scenes render, so rendered \
+scenes go out of date and render again: say so, and how many, before \
+proposing one. Uploading or choosing the song file, which engine or model \
+makes the music, the voice engine, the AD's own model and locking a scene \
+stay with the user in Settings; say where. Never say a setting listed here is \
+something you cannot change.
 
 A shot with "locked": true is final and frozen. Never propose update_shot,
 replace_text, start_render or dub_shot for it — the app drops them. If the
@@ -668,7 +696,7 @@ second time in the same exchange. Read a board whenever the user's request
 depends on what it contains, rather than guessing from its name.
 
 Rules:
-- Use only the allowed tools and fields. Never invent IDs. Existing-board add_shot/update_shot may also set referenceImages/referenceVideos (lists of known reference objects or paths), followReferenceSinging (boolean), trimIn/trimOut (finite nonnegative seconds; divide a frame count by 24), dialogueSource ("native": the video model voices the line itself, or "recording": a separate TTS take is laid over the clip), muteAudio (boolean: leave the scene's own audio out of the final cut), dialogueAt (seconds from the start of the scene's clip to where its line begins, for a line that belongs after an opening action or pause instead of in the first second; it must fall inside the clip, and 0 clears it so the app picks its usual short lead-in; on a scene marked singsToSoundtrack it is where the vocal comes in, and the singer keeps their lips closed until then), cutSeconds (the scene's length in the cut, up to 15; the app sets frames and trims to match, so give cutSeconds instead of frames when a scene must last an exact time) and, on add_shot only, cutEnd (where the new scene ends in the cut, in seconds or "m:ss.s"; the app sets its length from where the previous scene ended). A scene's transitions in the final cut are fields too, on add_shot and update_shot: crossfadeSeconds (0 to 2: the scene blends in from the scene before it over its own first seconds; 0 is a straight cut; the first scene has none, and it must be shorter than the scene), fadeInSeconds and fadeOutSeconds (0 to 3: the scene fades in from black at its start, or out to black at its end; 0 is off). None of the three changes a scene's length, where any scene falls in the cut or in a song, or lip-sync, and none needs a re-render: they take effect the next time the cut is assembled. Under a crossfade the scene before runs on with the end trimmed off it, then holds its last frame, so a long crossfade after a scene with nothing trimmed off its end shows a held frame; say so when you propose one over about half a second there. Set these whenever the user asks for a crossfade, dissolve or fade between scenes; never say you cannot. Never reset imported trims merely to tidy a duration. import_video_scenes must be proposed alone; it opens review controls without splitting or rendering until the user acts.
+- Use only the allowed tools and fields. Never invent IDs. Existing-board add_shot/update_shot may also set referenceImages/referenceVideos (lists of known reference objects or paths), followReferenceSinging (boolean), trimIn/trimOut (finite nonnegative seconds; divide a frame count by 24), dialogueSource ("native": the video model voices the line itself, or "recording": a separate TTS take is laid over the clip), muteAudio (boolean: leave the scene's own audio out of the final cut), dialogueAt (seconds from the start of the scene's clip to where its line begins, for a line that belongs after an opening action or pause instead of in the first second; it must fall inside the clip, and 0 clears it so the app picks its usual short lead-in; on a scene marked singsToSoundtrack it is where the vocal comes in, and the singer keeps their lips closed until then), cutSeconds (the scene's length in the cut, up to 15; the app sets frames and trims to match, so give cutSeconds instead of frames when a scene must last an exact time) and, on add_shot only, cutEnd (where the new scene ends in the cut, in seconds or "m:ss.s"; the app sets its length from where the previous scene ended). A scene's transitions in the final cut are fields too, on add_shot and update_shot: crossfadeSeconds (0 to 2: the scene blends in from the scene before it over its own first seconds; 0 is a straight cut; the first scene has none, and it must be shorter than the scene), fadeInSeconds and fadeOutSeconds (0 to 3: the scene fades in from black at its start, or out to black at its end; 0 is off). None of the three changes a scene's length, where any scene falls in the cut or in a song, or lip-sync, and none needs a re-render: they take effect the next time the cut is assembled. Under a crossfade the scene before runs on with the end trimmed off it, then holds its last frame, so a long crossfade after a scene with nothing trimmed off its end shows a held frame; say so when you propose one over about half a second there. Set these whenever the user asks for a crossfade, dissolve or fade between scenes; never say you cannot. Also on add_shot and update_shot: speakerId (which of the scene's characterIds speaks its line, when it has more than one), dubMode ("mix" lays a dialogue take over the clip's own sound, "replace" replaces the clip's voice with it), chainFrom (an earlier scene's id: this scene starts from that scene's last frame; "" removes the chain), and soundEffects (the scene's whole list of effects, each {"path": a path already used as a sound effect on this board, "at": seconds into the clip, "volume": 0-4, 1 = as recorded}; [] removes them all; effects are mixed into the final cut, need no render, and may be changed on a locked scene). Never reset imported trims merely to tidy a duration. import_video_scenes must be proposed alone; it opens review controls without splitting or rendering until the user acts.
 - Prefer updating an existing shot when it represents the same story beat.
 - To change a word or phrase while leaving the rest of the text alone —
   renaming a prop, swapping a detail, trimming a repeated description — use
@@ -890,14 +918,19 @@ class _Progress:
                    "thinking": thinking, "reply": reply, "tps": tps})
 
 BOARD_FIELDS = {"sceneDescription", "renderStyle", "soundscape", "videoRecreation"}
-CHARACTER_FIELDS = {"name", "description"}
+CHARACTER_FIELDS = {"name", "description", "voiceText"}
 SHOT_FIELDS = {
     "title", "prompt", "soundNote", "dialogue", "dialogueStyle",
     "characterIds", "frames", "steps", "seed", "followReferenceSinging", "trimIn", "trimOut", "castIdentityScope", "castIdentityParts", "recreationAdapter", "recreationStrength",
     "recreationMasked", "recreationIndividual", "recreationCaption",
     "dialogueSource", "muteAudio", "dialogueAt",
     "fadeInSeconds", "fadeOutSeconds", "crossfadeSeconds",
+    "speakerId", "dubMode",
 }
+#: Sound effects are laid over the cut, not rendered into the clip, so they
+#: are the one thing the AD may change on a locked scene (as the page may).
+MAX_EFFECT_VOLUME = 4.0
+MAX_EFFECTS = 12
 #: A scene's own transitions in the final cut, and the longest each may be
 #: (``assemble.FADE_MAX`` / ``CROSSFADE_MAX``).
 FADE_FIELDS = {"fadeInSeconds": 3.0, "fadeOutSeconds": 3.0, "crossfadeSeconds": 2.0}
@@ -1024,6 +1057,70 @@ def _clean_shot_fields(value: Any, board: dict) -> dict:
     return fields
 
 
+def _scene_extras(raw: Any, board: dict[str, Any], at: int, notes: list[str] | None) -> dict[str, Any]:
+    """chainFrom and soundEffects for the scene at list position *at* (the
+    end of the list for a new one), as the page's own controls store them."""
+    if not isinstance(raw, dict):
+        return {}
+    say = notes.append if notes is not None else (lambda _: None)
+    shots = board.get("shots") or []
+    out: dict[str, Any] = {}
+    if "chainFrom" in raw:
+        source = raw.get("chainFrom")
+        here = shots[at] if at < len(shots) else {}
+        index = next((i for i, s in enumerate(shots) if s.get("id") == source), None)
+        if source in ("", None):
+            ref = here.get("startRef")
+            if isinstance(ref, dict) and ref.get("kind") == "chain":
+                out["startRef"] = None
+        elif index is None or index >= at:
+            say(f"A chained start frame for scene {at + 1} was left out: it can only start from an earlier scene's last frame.")
+        else:
+            out["startRef"] = {"kind": "chain", "from": source, "label": f"last frame of shot {index + 1}"}
+    if "soundEffects" in raw:
+        effects = raw.get("soundEffects")
+        known = {e["path"]: e for s in shots for e in (s.get("soundEffects") or [])
+                 if isinstance(e, dict) and isinstance(e.get("path"), str)}
+        if not isinstance(effects, list) or len(effects) > MAX_EFFECTS:
+            say(f"The sound effects for scene {at + 1} were left out: give a list of at most {MAX_EFFECTS}.")
+            return out
+        cleaned = []
+        for effect in effects:
+            path = effect.get("path") if isinstance(effect, dict) else effect
+            if path not in known:
+                say(f"A sound effect for scene {at + 1} was left out: {path!r} is not a sound effect on "
+                    "this board. New effect files are added in the scene's Sound effects tab.")
+                continue
+            item = {k: known[path][k] for k in ("path", "url", "label") if k in known[path]}
+            for key, default, high in (("at", 0.0, CUT_MAX_FRAMES / CUT_FPS), ("volume", 1.0, MAX_EFFECT_VOLUME)):
+                value = effect.get(key, default) if isinstance(effect, dict) else default
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
+                        or not 0 <= value <= high:
+                    value = default
+                item[key] = round(float(value), 2)
+            cleaned.append(item)
+        if cleaned or not effects:
+            out["soundEffects"] = cleaned
+    return out
+
+
+def _effects_context(shot: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"path": e.get("path"), "label": e.get("label") or Path(str(e.get("path"))).name,
+             "at": e.get("at", 0), "volume": e.get("volume", 1)}
+            for e in shot.get("soundEffects") or [] if isinstance(e, dict) and e.get("path")]
+
+
+def _check_speaker(fields: dict[str, Any], shot: dict[str, Any], at: int, notes: list[str] | None) -> None:
+    """A speaker has to be one of the scene's own cast, as the page's picker offers."""
+    if "speakerId" not in fields:
+        return
+    cast = fields.get("characterIds", shot.get("characterIds") or [])
+    if fields["speakerId"] not in cast:
+        fields.pop("speakerId")
+        if notes is not None:
+            notes.append(f"Who speaks in scene {at + 1} was left out: the speaker has to be one of the scene's characters.")
+
+
 def _soundtrack_context(board: dict[str, Any]) -> dict[str, Any]:
     """What the AD needs to know about the music: whether there is any,
     whether it is the user's own file, and whether scenes sing to it."""
@@ -1080,6 +1177,13 @@ def compact_board_context(
             "steps": shot.get("steps", defaults.get("steps", 8)),
             "seed": shot.get("seed", 0),
             "hasStartFrame": bool(shot.get("startRef")),
+            # Only when set: the earlier scene this one starts from, who
+            # speaks, how a take is laid in, and the effects over the cut.
+            **({"chainFrom": shot["startRef"].get("from")}
+               if isinstance(shot.get("startRef"), dict) and shot["startRef"].get("kind") == "chain" else {}),
+            **({"speakerId": shot["speakerId"]} if shot.get("speakerId") else {}),
+            **({"dubMode": "replace"} if shot.get("dubMode") == "replace" else {}),
+            **({"soundEffects": _effects_context(shot)} if shot.get("soundEffects") else {}),
             "hasEndFrame": bool(shot.get("endRef")),
             "followReferenceSinging": bool(shot.get("followReferenceSinging")),
             "recreationAdapter": shot.get("recreationAdapter", ""),
@@ -1132,6 +1236,7 @@ def compact_board_context(
                    "defaultSteps": defaults.get("steps"),
                    "videoEngine": defaults.get("model", "ref2va"),
                    "draft": bool(defaults.get("draft")), "sketch": bool(defaults.get("sketch"))},
+        "settings": ad_settings.current(board),
         "characters": characters,
         "styleReferenceCount": len(board.get("styleRefs") or []),
         "referenceLibrary": [_compact_ref(r) for r in board.get("styleRefs") or []],
@@ -1400,6 +1505,8 @@ def _clean_fields(value: Any, allowed: set[str]) -> dict[str, Any]:
         out.pop("muteAudio")
     if "dialogueSource" in out and out["dialogueSource"] not in ("native", "recording"):
         out.pop("dialogueSource")
+    if "dubMode" in out and out["dubMode"] not in ("mix", "replace"):
+        out.pop("dubMode")
     for key in ('recreationMasked','recreationIndividual'):
         if key in out and type(out[key]) is not bool:out.pop(key)
     if isinstance(out.get('recreationCaption'),str) and len(out['recreationCaption'])>80:out.pop('recreationCaption')
@@ -1646,6 +1753,10 @@ def validate_actions(
             fields = _clean_fields(raw.get("fields"), BOARD_FIELDS)
             if fields:
                 clean.append({"tool": tool, "fields": fields})
+        elif tool == "update_settings":
+            action = ad_settings.clean(raw, board, notes)
+            if action:
+                clean.append(action)
         elif tool == "add_character":
             fields = _clean_fields(raw.get("character"), CHARACTER_FIELDS)
             if fields.get("name"):
@@ -1658,6 +1769,9 @@ def validate_actions(
             fields = _clean_shot_fields(raw.get("shot"), board)
             if "characterIds" in fields:
                 fields["characterIds"] = [v for v in fields["characterIds"] if v in character_ids]
+            new_at = len(board.get("shots") or [])
+            fields.update(_scene_extras(raw.get("shot"), board, new_at, notes))
+            _check_speaker(fields, {}, new_at, notes)
             end = _song_time(raw["shot"].get("cutEnd")) if isinstance(raw.get("shot"), dict) else None
             if end is not None:
                 if end - cut_at >= 1 / CUT_FPS:
@@ -1675,6 +1789,12 @@ def validate_actions(
             if fields:
                 clean.append({"tool": tool, "shot": fields})
                 cut_at += _kept_seconds(fields, default_frames)
+        elif (tool == "update_shot" and raw.get("shotId") in locked_ids and isinstance(raw.get("fields"), dict)
+              and set(raw["fields"]) == {"soundEffects"}):
+            at = next(i for i, s in enumerate(board.get("shots") or []) if s.get("id") == raw["shotId"])
+            fields = _scene_extras(raw["fields"], board, at, notes)
+            if fields:
+                clean.append({"tool": tool, "shotId": raw["shotId"], "fields": fields})
         elif tool in ("update_shot", "dub_shot") and raw.get("shotId") in locked_ids:
             if notes is not None:
                 notes.append("A proposed change to a locked shot was dropped — unlock it first.")
@@ -1682,6 +1802,9 @@ def validate_actions(
             fields = _clean_shot_fields(raw.get("fields"), board)
             if "characterIds" in fields:
                 fields["characterIds"] = [v for v in fields["characterIds"] if v in character_ids]
+            at = next(i for i, s in enumerate(board.get("shots") or []) if s.get("id") == raw["shotId"])
+            fields.update(_scene_extras(raw.get("fields"), board, at, notes))
+            _check_speaker(fields, (board.get("shots") or [])[at], at, notes)
             if fields.get("crossfadeSeconds"):
                 shots = board.get("shots") or []
                 at = next(i for i, s in enumerate(shots) if s.get("id") == raw["shotId"])
@@ -1827,7 +1950,7 @@ def _separate_render_from_edits(actions: list[dict[str, Any]]) -> tuple[list[dic
     """
     edit_tools = {
         "set_board_fields", "add_character", "update_character",
-        "add_shot", "update_shot", "swap_shots",
+        "add_shot", "update_shot", "swap_shots", "update_settings",
     }
     # A board management action switches, renames or removes the board the
     # rest of the proposal would land on, so it only ever applies alone.

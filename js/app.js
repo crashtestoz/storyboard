@@ -832,6 +832,12 @@ function proposalDetailFields(action) {
   if (action.tool === "set_board_fields") {
     return Object.entries(action.fields || {}).map(([k, v]) => ({ label: k, before: state.board[k], after: v }));
   }
+  if (action.tool === "update_settings") {
+    const paths = Object.keys(action.set || {});
+    return Object.entries(action.settings || {}).map(([k, v], i) => ({
+      label: k, before: getBoardPath(paths[i]), after: v,
+    }));
+  }
   if (action.tool === "create_board") {
     return [
       ...Object.entries(action.fields || {}).map(([k, v]) => ({ label: k, before: undefined, after: v })),
@@ -860,6 +866,13 @@ function proposalSummary(action) {
   }
   if (action.tool === "import_video_scenes") return "Open video scene import for review";
   if (action.tool === "set_board_fields") return "Update project scene, render style or sound";
+  if (action.tool === "update_settings") {
+    const what = Object.entries(action.settings || {}).map(([k, v]) =>
+      `${k} ${typeof v === "boolean" ? (v ? "on" : "off") : typeof v === "string" && v.length > 40 ? "(new text)" : v}`);
+    const n = (action.outdates || []).length;
+    return `Change settings: ${what.join(", ")}` +
+      (n ? ` — ${n} rendered scene${n === 1 ? "" : "s"} will need rendering again` : "");
+  }
   if (action.tool === "add_character") return `Add cast member “${action.character.name}”`;
   if (action.tool === "update_character") {
     const c = (state.board.characters || []).find((x) => x.id === action.characterId);
@@ -1043,10 +1056,46 @@ function assistantShot(fields, defaults) {
   }, fields || {});
 }
 
+/* A board setting the AD changed (server/ad_settings.py), at the place on the
+   board the Settings control itself writes: "defaults.draft",
+   "assembly.textOverlay.text". Groups are created the way their panels
+   create them, so a panel opened afterwards finds every key it expects. */
+function getBoardPath(path) {
+  return path.split(".").reduce((node, key) => (node && typeof node === "object" ? node[key] : undefined), state.board);
+}
+
+function applyBoardSettings(paths) {
+  const groups = {
+    "assembly.textOverlay": () => ({ enabled: false, text: "", highlight: "", position: "bottom" }),
+    "assembly.upscale": () => ({ target: "off", method: defaultUpscaleMethod() }),
+  };
+  for (const [path, value] of Object.entries(paths || {})) {
+    if (path.startsWith("soundtrack.")) soundtrackOpts();
+    const keys = path.split(".");
+    let node = state.board;
+    keys.slice(0, -1).forEach((key, i) => {
+      const at = keys.slice(0, i + 1).join(".");
+      if (!node[key] || typeof node[key] !== "object") node[key] = groups[at] ? groups[at]() : {};
+      node = node[key];
+    });
+    node[keys[keys.length - 1]] = value;
+  }
+  // The same follow-ons as the Settings controls: a new video engine brings
+  // its own step count unless one was given, and a soundtrack switched on
+  // gets a seed so its music can be made again.
+  if ("defaults.model" in paths && !("defaults.steps" in paths)) {
+    const cap = modelCap(paths["defaults.model"] || STORYBOARD_MODEL);
+    if (cap) state.board.defaults.steps = cap.defaultSteps;
+  }
+  const s = state.board.soundtrack;
+  if (s && s.enabled && !s.seed) s.seed = 1 + Math.floor(Math.random() * 2147483646);
+}
+
 function applyBoardEditActions(actions) {
   let lastAdded = null;
   actions.forEach((action) => {
     if (action.tool === "set_board_fields") Object.assign(state.board, action.fields);
+    if (action.tool === "update_settings") applyBoardSettings(action.set);
     if (action.tool === "add_character") {
       state.board.characters.push(Object.assign({
         id: assistantId("c"), name: "", description: "", image: null,
@@ -1257,6 +1306,10 @@ async function applyAssistantActions(actions) {
   const opActions = actions.filter((a) => OPERATION_TOOLS.has(a.tool));
   applyBoardEditActions(editActions);
   if (editActions.length) await saveNow();
+  if (editActions.some((a) => a.tool === "update_settings" &&
+      Object.keys(a.set || {}).some((p) => p.startsWith("soundtrack.") || p === "assembly.backgroundVolume"))) {
+    refreshSoundtrackStatus();
+  }
   const messages = [];
   for (const action of opActions) {
     messages.push(await runAssistantOperation(action));
