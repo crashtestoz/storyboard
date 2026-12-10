@@ -1773,6 +1773,19 @@ TOOL_CALL_RETRY_NOTE = (
     "cannot read. Answer again with the one JSON object as plain text; put "
     "every action, file writes included, in its actions list.")
 
+#: Sent when a reply held no JSON object at all. Qwen4 with thinking on
+#: sometimes answers in ordinary prose ("Applying the scene 4 fix: ...") and
+#: describes an edit without proposing it, so the blade showed the text with
+#: no Apply / Preview / Discard buttons and nothing could be applied.
+PROSE_RETRY_NOTE = (
+    "\n\nYour last reply, quoted below, was plain prose, which this app cannot "
+    "act on: nothing in it reaches the storyboard, and the user gets no Apply "
+    "button. Answer again as the one JSON object {\"message\":...,\"actions\":[...]} "
+    "and nothing else. Keep what you said as the message, and put every change "
+    "you described or promised in the actions list, written out in full. Leave "
+    "actions empty only if you are asking a question or changing nothing.\n\n"
+    "YOUR LAST REPLY:\n")
+
 
 def _parse_reply(raw: str) -> dict[str, Any]:
     text = (raw or "").strip()
@@ -1787,10 +1800,11 @@ def _parse_reply(raw: str) -> dict[str, Any]:
         text = fenced.group(1).strip()
     doc = _first_json_object(text)
     if doc is None:
-        return {"message": text or EMPTY_REPLY, "actions": [],
+        return {"message": text or EMPTY_REPLY, "actions": [], "prose": bool(text),
                 "search": "", "read": [], "readFiles": []}
     if not isinstance(doc, dict):
-        return {"message": text, "actions": [], "search": "", "read": [], "readFiles": []}
+        return {"message": text, "actions": [], "prose": True,
+                "search": "", "read": [], "readFiles": []}
     read = doc.get("read")
     if isinstance(read, str):
         read = [read]
@@ -1970,6 +1984,15 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
             if progress:
                 progress.phase("Retrying — the model sent nothing")
             reply = _parse_reply(complete(prompt))
+        if reply.get("prose"):
+            # Prose instead of the JSON object: any edit it describes is lost.
+            # Ask once for the same answer in the format; if that fails too,
+            # the prose is still the better thing to show.
+            if progress:
+                progress.phase("Retrying — the model answered without its proposal format")
+            again = _parse_reply(complete(prompt + PROSE_RETRY_NOTE + reply["message"]))
+            if not again.get("prose") and again["message"] != EMPTY_REPLY:
+                reply = again
         return reply
 
     if progress:

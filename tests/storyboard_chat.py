@@ -133,6 +133,30 @@ class StoryboardChatTests(unittest.TestCase):
         self.assertEqual(result["actions"], [])
         self.assertIn("pacing works", result["message"])
 
+    def test_prose_reply_that_promises_an_edit_is_asked_again_for_the_proposal(self):
+        # Qwen4 with thinking on sometimes answers "Applying the fix: ..." in
+        # prose, so the blade showed text with no Apply button and nothing
+        # could be applied. One more ask, quoting the prose, gets the action.
+        sid = self.board["shots"][0]["id"]
+        prose = "Applying the fix: open with the flower in her hand."
+        model = FakeLLM([prose, json.dumps({
+            "message": "Rewrote it so the flower starts in her hand.",
+            "actions": [{"tool": "update_shot", "shotId": sid,
+                         "fields": {"prompt": "She holds a flower."}}],
+        })])
+        result = chat(model, self.board, "ok update the prompt", selected_id=sid)
+        self.assertEqual(len(model.calls), 2)
+        self.assertIn(prose, model.calls[1][1])
+        self.assertEqual(result["actions"][0]["fields"]["prompt"], "She holds a flower.")
+        self.assertIn("flower starts in her hand", result["message"])
+
+    def test_prose_twice_keeps_the_first_answer_and_stops_asking(self):
+        model = FakeLLM(["Which scene did you mean?", "Still prose.", "never asked"])
+        result = chat(model, self.board, "Make her smile")
+        self.assertEqual(len(model.calls), 2)
+        self.assertEqual(result["message"], "Which scene did you mean?")
+        self.assertEqual(result["actions"], [])
+
     def test_duplicated_json_reply_still_parses_cleanly(self):
         # A small local model occasionally repeats its whole JSON reply two
         # or three times back to back instead of stopping. That must not
