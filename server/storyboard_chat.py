@@ -647,7 +647,7 @@ second time in the same exchange. Read a board whenever the user's request
 depends on what it contains, rather than guessing from its name.
 
 Rules:
-- Use only the allowed tools and fields. Never invent IDs. Existing-board add_shot/update_shot may also set referenceImages/referenceVideos (lists of known reference objects or paths), followReferenceSinging (boolean), trimIn/trimOut (finite nonnegative seconds; divide a frame count by 24), dialogueSource ("native": the video model voices the line itself, or "recording": a separate TTS take is laid over the clip), muteAudio (boolean: leave the scene's own audio out of the final cut), dialogueAt (seconds from the start of the scene's clip to where its line begins, for a line that belongs after an opening action or pause instead of in the first second; it must fall inside the clip, and 0 clears it so the app picks its usual short lead-in; on a scene marked singsToSoundtrack it is where the vocal comes in, and the singer keeps their lips closed until then), cutSeconds (the scene's length in the cut, up to 15; the app sets frames and trims to match, so give cutSeconds instead of frames when a scene must last an exact time) and, on add_shot only, cutEnd (where the new scene ends in the cut, in seconds or "m:ss.s"; the app sets its length from where the previous scene ended). Never reset imported trims merely to tidy a duration. import_video_scenes must be proposed alone; it opens review controls without splitting or rendering until the user acts.
+- Use only the allowed tools and fields. Never invent IDs. Existing-board add_shot/update_shot may also set referenceImages/referenceVideos (lists of known reference objects or paths), followReferenceSinging (boolean), trimIn/trimOut (finite nonnegative seconds; divide a frame count by 24), dialogueSource ("native": the video model voices the line itself, or "recording": a separate TTS take is laid over the clip), muteAudio (boolean: leave the scene's own audio out of the final cut), dialogueAt (seconds from the start of the scene's clip to where its line begins, for a line that belongs after an opening action or pause instead of in the first second; it must fall inside the clip, and 0 clears it so the app picks its usual short lead-in; on a scene marked singsToSoundtrack it is where the vocal comes in, and the singer keeps their lips closed until then), cutSeconds (the scene's length in the cut, up to 15; the app sets frames and trims to match, so give cutSeconds instead of frames when a scene must last an exact time) and, on add_shot only, cutEnd (where the new scene ends in the cut, in seconds or "m:ss.s"; the app sets its length from where the previous scene ended). A scene's transitions in the final cut are fields too, on add_shot and update_shot: crossfadeSeconds (0 to 2: the scene blends in from the scene before it over its own first seconds; 0 is a straight cut; the first scene has none, and it must be shorter than the scene), fadeInSeconds and fadeOutSeconds (0 to 3: the scene fades in from black at its start, or out to black at its end; 0 is off). None of the three changes a scene's length, where any scene falls in the cut or in a song, or lip-sync, and none needs a re-render: they take effect the next time the cut is assembled. Under a crossfade the scene before runs on with the end trimmed off it, then holds its last frame, so a long crossfade after a scene with nothing trimmed off its end shows a held frame; say so when you propose one over about half a second there. Set these whenever the user asks for a crossfade, dissolve or fade between scenes; never say you cannot. Never reset imported trims merely to tidy a duration. import_video_scenes must be proposed alone; it opens review controls without splitting or rendering until the user acts.
 - Prefer updating an existing shot when it represents the same story beat.
 - To change a word or phrase while leaving the rest of the text alone —
   renaming a prop, swapping a detail, trimming a repeated description — use
@@ -834,7 +834,11 @@ SHOT_FIELDS = {
     "characterIds", "frames", "steps", "seed", "followReferenceSinging", "trimIn", "trimOut", "castIdentityScope", "castIdentityParts", "recreationAdapter", "recreationStrength",
     "recreationMasked", "recreationIndividual", "recreationCaption",
     "dialogueSource", "muteAudio", "dialogueAt",
+    "fadeInSeconds", "fadeOutSeconds", "crossfadeSeconds",
 }
+#: A scene's own transitions in the final cut, and the longest each may be
+#: (``assemble.FADE_MAX`` / ``CROSSFADE_MAX``).
+FADE_FIELDS = {"fadeInSeconds": 3.0, "fadeOutSeconds": 3.0, "crossfadeSeconds": 2.0}
 #: MiniMax H3's clip lengths: 17n + 5 frames, from 22 up to h3.c's 362 (15 s).
 CUT_FPS, CUT_MIN_FRAMES, CUT_MAX_FRAMES = 24, 22, 362
 
@@ -1026,6 +1030,8 @@ def compact_board_context(
             "muteAudio": bool(shot.get("muteAudio")),
             # Only when set: seconds into the clip where the line starts.
             **({"dialogueAt": shot["dialogueAt"]} if shot.get("dialogueAt") else {}),
+            # Only when set: the scene's own transitions in the final cut.
+            **{key: shot[key] for key in FADE_FIELDS if shot.get(key)},
             # Only on a board whose scenes sing to an uploaded song: where the
             # scene starts in that song, and whether it performs to it.
             **({"cutStart": round(song_sync.cut_start(shot.get("id") or "", board) or 0, 3),
@@ -1303,7 +1309,7 @@ def _clean_fields(value: Any, allowed: set[str]) -> dict[str, Any]:
     if isinstance(out.get("prompt"), str):
         out["prompt"] = space_prompt_sections(out["prompt"])
     for key in tuple(out):
-        if key not in {"characterIds", "frames", "steps", "seed", "trimIn", "trimOut", "followReferenceSinging", "castIdentityParts", "videoRecreation", "recreationStrength", "recreationMasked", "recreationIndividual", "muteAudio", "dialogueAt"} and not isinstance(out[key], str):
+        if key not in {"characterIds", "frames", "steps", "seed", "trimIn", "trimOut", "followReferenceSinging", "castIdentityParts", "videoRecreation", "recreationStrength", "recreationMasked", "recreationIndividual", "muteAudio", "dialogueAt", *FADE_FIELDS} and not isinstance(out[key], str):
             out.pop(key)
     if "characterIds" in out:
         if isinstance(out["characterIds"], list):
@@ -1341,6 +1347,14 @@ def _clean_fields(value: Any, allowed: set[str]) -> dict[str, Any]:
     for key in ("trimIn", "trimOut"):
         if key in out and (not isinstance(out[key], (int, float)) or isinstance(out[key], bool) or not math.isfinite(out[key]) or out[key] < 0):
             out.pop(key)
+    for key, longest in FADE_FIELDS.items():
+        if key in out:
+            value = out[key]
+            if (not isinstance(value, (int, float)) or isinstance(value, bool)
+                    or not math.isfinite(value) or not 0 <= value <= longest):
+                out.pop(key)
+            else:
+                out[key] = round(float(value), 2)
     if "dialogueAt" in out:
         # Seconds into the clip where the line starts; 0 hands the timing
         # back to the prompt builder's own short lead-in. No clip is longer
@@ -1605,6 +1619,17 @@ def validate_actions(
             fields = _clean_shot_fields(raw.get("fields"), board)
             if "characterIds" in fields:
                 fields["characterIds"] = [v for v in fields["characterIds"] if v in character_ids]
+            if fields.get("crossfadeSeconds"):
+                shots = board.get("shots") or []
+                at = next(i for i, s in enumerate(shots) if s.get("id") == raw["shotId"])
+                kept = _kept_seconds({**shots[at], **fields}, default_frames)
+                problem = ("the first scene has nothing before it to crossfade from" if at == 0
+                           else f"it has to be shorter than the scene itself ({kept:g}s in the cut)"
+                           if fields["crossfadeSeconds"] >= kept else "")
+                if problem:
+                    fields.pop("crossfadeSeconds")
+                    if notes is not None:
+                        notes.append(f"A crossfade on scene {at + 1} was left out: {problem}.")
             if fields:
                 clean.append({"tool": tool, "shotId": raw["shotId"], "fields": fields})
         elif tool == "import_video_scenes":

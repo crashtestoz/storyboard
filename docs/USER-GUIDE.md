@@ -391,6 +391,7 @@ The AD also knows the image/video library, **Add viewpoint**, scene import and r
 - "Add a shot where Mara walks into the café."
 - "In shot 5, make the line start two seconds in."
 - "What's wrong with shot 7?"
+- "Add a half-second crossfade into shots 4 and 6, and fade the last shot out to black."
 
 The AD never changes your project on its own. Its suggested edits arrive as a card with **Apply changes** and **Discard**. It can't start renders or record voices. It will point you at the right button instead.
 

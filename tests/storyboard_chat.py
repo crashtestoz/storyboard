@@ -157,6 +157,39 @@ class StoryboardChatTests(unittest.TestCase):
         self.assertEqual(result["message"], "Which scene did you mean?")
         self.assertEqual(result["actions"], [])
 
+    def test_the_ad_can_set_a_scenes_crossfade_and_fades(self):
+        # It used to answer "Cross fades aren't something I can write into the board".
+        second = default_shot(self.board["defaults"])
+        self.board["shots"].append(second)
+        self.assertIn("crossfadeSeconds", CHAT_SYSTEM_PROMPT)
+        actions = validate_actions([{"tool": "update_shot", "shotId": second["id"], "fields": {
+            "crossfadeSeconds": 0.75, "fadeOutSeconds": 1, "fadeInSeconds": "soon"}}], self.board)
+        self.assertEqual(actions[0]["fields"], {"crossfadeSeconds": 0.75, "fadeOutSeconds": 1.0})
+        # out of range is dropped, not clamped
+        self.assertEqual(validate_actions([{"tool": "update_shot", "shotId": second["id"],
+                                            "fields": {"crossfadeSeconds": 5, "fadeInSeconds": -1}}], self.board), [])
+
+    def test_a_crossfade_the_cut_would_refuse_is_left_out_with_a_reason(self):
+        first, second = self.board["shots"][0], default_shot(self.board["defaults"])
+        second.update({"frames": 56, "trimOut": 1.5})          # 0.83 s in the cut
+        self.board["shots"].append(second)
+        notes: list[str] = []
+        actions = validate_actions([
+            {"tool": "update_shot", "shotId": first["id"], "fields": {"crossfadeSeconds": 1, "title": "Gate"}},
+            {"tool": "update_shot", "shotId": second["id"], "fields": {"crossfadeSeconds": 1}},
+        ], self.board, notes=notes)
+        self.assertEqual(actions, [{"tool": "update_shot", "shotId": first["id"], "fields": {"title": "Gate"}}])
+        self.assertIn("nothing before it", notes[0])
+        self.assertIn("shorter than the scene", notes[1])
+
+    def test_context_shows_fades_only_where_a_scene_has_one(self):
+        second = default_shot(self.board["defaults"])
+        second["crossfadeSeconds"] = 0.5
+        self.board["shots"].append(second)
+        shots = compact_board_context(self.board)["shots"]
+        self.assertNotIn("crossfadeSeconds", shots[0])
+        self.assertEqual(shots[1]["crossfadeSeconds"], 0.5)
+
     def test_duplicated_json_reply_still_parses_cleanly(self):
         # A small local model occasionally repeats its whole JSON reply two
         # or three times back to back instead of stopping. That must not
