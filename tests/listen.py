@@ -234,6 +234,30 @@ class ListeningTurn(unittest.TestCase):
             self.ask(model)
             self.assertIn("SOUNDTRACK LISTENING REPORT", model.calls[1][1], asked)
 
+    def test_a_listen_request_filed_under_actions_is_still_heard(self):
+        # What Qwen4 wrote in 8 of 12 tries when the message also asked for a change.
+        for actions in ([{"tool": "listen", "listen": ["bass"]}],
+                        [{"tool": "__listen", "listen": ["bass"]}],
+                        [{"tool": "listen", "sounds": ["bass"]}],
+                        [{"tool": "listen"}],
+                        [{"tool": "listen", "listen": ["bass"], "readFiles": ["song.txt"]}],
+                        [{"tool": "listen", "listen": ["bass"]}, {"tool": "readFiles", "readFiles": ["song.txt"]}]):
+            model = FakeLLM([json.dumps({"message": "I'll listen.", "actions": actions}),
+                             json.dumps({"message": "The bass stops at 0:22.", "actions": []})])
+            result, analyse = self.ask(model)
+            self.assertEqual(result["message"], "The bass stops at 0:22.", actions)
+            self.assertIn("SOUNDTRACK LISTENING REPORT", model.calls[1][1], actions)
+            analyse.assert_called_once()
+
+    def test_a_real_action_beside_a_misfiled_request_is_kept(self):
+        from server.storyboard_chat import _parse_reply
+        parsed = _parse_reply(json.dumps({"message": "", "actions": [
+            {"tool": "update_shot", "shotId": "s1", "fields": {"title": "Bass"}},
+            {"tool": "readFiles", "readFiles": "a.txt"}], "readFiles": ["b.txt"]}))
+        self.assertEqual(parsed["actions"], [{"tool": "update_shot", "shotId": "s1", "fields": {"title": "Bass"}}])
+        self.assertEqual(parsed["readFiles"], ["b.txt", "a.txt"])
+        self.assertIsNone(parsed["listen"])
+
     def test_a_failed_listen_is_passed_on_instead_of_guessed(self):
         model = FakeLLM([json.dumps({"message": "", "listen": []}), json.dumps({"message": "I could not listen."})])
         self.ask(model, analyse={"side_effect": RuntimeError("The song could not be analysed: no audio.")})

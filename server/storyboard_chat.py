@@ -781,7 +781,11 @@ recorded. When the user asks where a sound or instrument plays, asks you to \
 put a scene on its sound (an instrument close-up on that instrument's \
 phrase), or asks whether the scenes match what is heard, add one more key, \
 named listen, to that same JSON object: a list of the sounds to find, such as \
-["trumpet","bass","piano"], or [] for every instrument. You will be given a \
+["trumpet","bass","piano"], or [] for every instrument. It sits beside \
+message and actions, as in {"message":"...","actions":[],"listen":["bass"]}: \
+listen is not a tool, never goes inside actions, and needs no file written. \
+Leave actions empty in that reply, even when the user asked for a change: \
+the change is proposed in the next turn, from the report. You will be given a \
 listening report and one more turn to answer with it; do not set listen a \
 second time in the same exchange. The first listen to a song takes about a \
 minute; after that it is instant.
@@ -1867,6 +1871,7 @@ def _parse_reply(raw: str) -> dict[str, Any]:
     if not isinstance(doc, dict):
         return {"message": text, "actions": [], "prose": True,
                 "search": "", "read": [], "readFiles": [], "listen": None}
+    doc = _lift_requests(doc)
     read = doc.get("read")
     if isinstance(read, str):
         read = [read]
@@ -1881,6 +1886,45 @@ def _parse_reply(raw: str) -> dict[str, Any]:
         "readFiles": [v for v in files if isinstance(v, str)] if isinstance(files, list) else [],
         "listen": _listen_request(doc.get("listen")),
     }
+
+
+#: What a model calls a request for more when it files it as an action.
+_REQUEST_TOOLS = {"listen": "listen", "readfiles": "readFiles", "read_files": "readFiles",
+                  "read": "read", "search": "search"}
+
+
+def _lift_requests(doc: dict[str, Any]) -> dict[str, Any]:
+    """Move a request for more (listen, readFiles, read, search) that a model
+    wrote as an entry of ``actions`` up to the reply itself, where it belongs.
+
+    Qwen4 does this more often than not when the same message also asks for a
+    change: ``"actions":[{"tool":"listen","listen":["bass"]}]``. Left alone,
+    the entry is dropped as an unknown tool and the reply reads "I'll listen"
+    with nothing after it. No real tool has one of these names, so an entry
+    that does is never an edit."""
+    actions = doc.get("actions")
+    if not isinstance(actions, list):
+        return doc
+    doc, kept = dict(doc), []
+    for action in actions:
+        name = str(action.get("tool") or "").strip("_ ").lower() if isinstance(action, dict) else ""
+        if name not in _REQUEST_TOOLS:
+            kept.append(action)
+            continue
+        asked = dict(action)
+        if _REQUEST_TOOLS[name] == "listen" and "listen" not in asked:
+            asked["listen"] = next((asked[k] for k in ("sounds", "instruments") if k in asked), True)
+        for key in ("listen", "readFiles", "read", "search"):
+            value = asked.get(key)
+            if value is None or value == "":
+                continue
+            if key in ("readFiles", "read"):
+                both = [doc.get(key), value]
+                doc[key] = [v for part in both for v in ([part] if isinstance(part, str) else part or [])]
+            elif not doc.get(key):
+                doc[key] = value
+    doc["actions"] = kept
+    return doc
 
 
 def _listen_request(value: Any) -> list[str] | None:
