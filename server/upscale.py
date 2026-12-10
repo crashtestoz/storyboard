@@ -4,7 +4,8 @@ Settings -> Frame size offers this once the frame size is the 768p canvas
 (768 px on the short side, H3-Base's largest). The choice lives in
 ``board["assembly"]["upscale"]``::
 
-    {"target": "off" | "1080" | "1440" | "2160", "method": "ai" | "seedvr2" | "resize"}
+    {"target": "off" | "1080" | "1440" | "2160", "method": "ai" | "seedvr2" | "resize",
+     "rawBlend": 0-100}
 
 Three methods, so they can be compared:
 
@@ -19,6 +20,11 @@ Three methods, so they can be compared:
     each render, and stops at 2K: a 4K choice is made at 2K. The clip sits
     next to its source as ``<stem>-seedvr2-<short>.mp4``, with the same kind
     of sidecar. ``setup/install-seedvr2.sh`` installs it in vendor/seedvr2.
+    ``rawBlend`` mixes that much (percent) of the scene's own render, resized
+    with Lanczos, back into SeedVR2's clip, as ``<stem>-seedvr2-<short>-raw<N>.mp4``:
+    SeedVR2-3B smooths skin and sharpens brows, lashes and lips until a face
+    looks painted, and the mix calms that. A quick ffmpeg pass, so changing
+    the amount needs no new upscale.
 *   ``resize``: no per-scene work; the joined cut is scaled to the target with
     Lanczos, as the older "Export the final cut at 1080p" switch did.
 
@@ -61,6 +67,11 @@ METHODS = {"ai": "AI upscale (Real-ESRGAN)", "seedvr2": "AI video upscale (SeedV
 # Methods that make an upscaled copy of each scene's clip before the join.
 PER_SCENE = ("ai", "seedvr2")
 MIN_SHORT_EDGE = 768
+#: How much of the resized raw render goes back into each SeedVR2 clip, in
+#: percent, when a board hasn't chosen. GWEN Summer (2026-12-09): SeedVR2 left
+#: her face "like too much matte make up"; Peter picked an even mix by eye
+#: over 30% and none.
+RAW_BLEND_DEFAULT = 50
 SCALE = 2
 MODEL = "x2plus"
 MODEL_PACKAGE = "RealESRGAN_x2plus_522_fp16.mlpackage"
@@ -86,7 +97,17 @@ def settings(board: dict[str, Any]) -> dict[str, Any] | None:
     if method == "seedvr2" and TARGETS[target][1] > SEEDVR2_MAX_SHORT:
         target = "1440"
     label, short = TARGETS[target]
-    return {"target": target, "short": short, "method": method, "label": label}
+    blend = _raw_blend(raw.get("rawBlend")) if method == "seedvr2" else 0
+    return {"target": target, "short": short, "method": method, "label": label, "rawBlend": blend}
+
+
+def _raw_blend(value: Any) -> int:
+    if value is None or isinstance(value, bool):
+        return RAW_BLEND_DEFAULT
+    try:
+        return max(0, min(100, int(round(float(value)))))
+    except (TypeError, ValueError):
+        return RAW_BLEND_DEFAULT
 
 
 def default_method() -> str:
@@ -110,7 +131,8 @@ def per_scene(board: dict[str, Any]) -> bool:
 
 def describe(s: dict[str, Any] | None) -> str:
     if s and s["method"] == "seedvr2":
-        return f"to {s['short']}p (SeedVR2)"
+        mix = f", {s['rawBlend']}% raw render mixed in" if s.get("rawBlend") else ""
+        return f"to {s['short']}p (SeedVR2{mix})"
     return f"{SCALE}x (Real-ESRGAN)"
 
 
@@ -183,6 +205,85 @@ def current(clip: Path, s: dict[str, Any] | None = None) -> Path | None:
     except (OSError, ValueError):
         return None
     return out
+
+
+def blend_path(clip: Path, s: dict[str, Any]) -> Path:
+    up = upscaled_path(clip, s)
+    return up.with_name(f"{up.stem}-raw{s['rawBlend']}.mp4")
+
+
+def _blend_stamp(clip: Path, up: Path, s: dict[str, Any]) -> dict[str, Any]:
+    st = up.stat()
+    return {**_stamp(clip, s), "upscaled": up.name, "upscaledSize": st.st_size,
+            "upscaledMtimeNs": st.st_mtime_ns, "rawBlend": s["rawBlend"]}
+
+
+def blend_current(clip: Path, s: dict[str, Any]) -> Path | None:
+    """*clip*'s SeedVR2 clip with ``s["rawBlend"]`` percent of the raw render
+    mixed in, if both it and the SeedVR2 clip under it are up to date."""
+    up = current(clip, s)
+    if up is None:
+        return None
+    out = blend_path(clip, s)
+    side = out.with_suffix(".json")
+    if not (out.is_file() and side.is_file()):
+        return None
+    try:
+        if json.loads(side.read_text()) != _blend_stamp(clip, up, s):
+            return None
+    except (OSError, ValueError):
+        return None
+    return out
+
+
+def _wants_blend(s: dict[str, Any] | None) -> bool:
+    return bool(_seedvr2(s) and s.get("rawBlend"))  # type: ignore[union-attr]
+
+
+def blend_missing(board: dict[str, Any], project_dir: Path) -> list[tuple[int, Path]]:
+    """(scene number, clip) for every upscaled scene still without its mix of
+    the raw render; empty unless this board asks for one."""
+    from .assemble import shot_clip
+    s = settings(board)
+    if not _wants_blend(s):
+        return []
+    out = []
+    for i, shot in enumerate(board.get("shots") or [], 1):
+        clip = shot_clip(project_dir / "shots" / f"{i:02d}", shot)
+        if clip is not None and current(clip, s) is not None and blend_current(clip, s) is None:
+            out.append((i, clip))
+    return out
+
+
+def blend_clip(clip: Path, s: dict[str, Any]) -> tuple[bool, str]:
+    """Write *clip*'s SeedVR2 clip with ``s["rawBlend"]`` percent of *clip*
+    itself, resized to match with Lanczos, mixed in. Sound is SeedVR2's copy
+    (the clip's own). Other mixes of the same clip are removed."""
+    up = current(clip, s)
+    if up is None:
+        return False, f"{clip.name} has no SeedVR2 version yet"
+    width, height, _, _ = _probe_video(up)
+    share = s["rawBlend"] / 100
+    out = blend_path(clip, s)
+    tmp = out.with_name(out.stem + ".mixing.mp4")
+    stamp = _blend_stamp(clip, up, s)
+    graph = (f"[1:v]scale={width}:{height}:flags=lanczos,format=yuv420p[raw];"
+             f"[0:v]format=yuv420p[up];[up][raw]blend=all_expr='A*{1 - share:.4f}+B*{share:.4f}'[v]")
+    run = subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-i", str(up), "-i", str(clip), "-filter_complex", graph,
+         "-map", "[v]", "-map", "0:a?", "-c:a", "copy",
+         "-c:v", "libx264", "-preset", "medium", "-crf", "14", "-pix_fmt", "yuv420p",
+         "-movflags", "+faststart", str(tmp)], capture_output=True, text=True)
+    if run.returncode != 0 or not tmp.is_file() or tmp.stat().st_size < 1024:
+        tmp.unlink(missing_ok=True)
+        return False, "mixing the raw render failed: " + (run.stderr.strip()[-300:] or f"exit {run.returncode}")
+    tmp.replace(out)
+    out.with_suffix(".json").write_text(json.dumps(stamp))
+    for old in up.parent.glob(f"{up.stem}-raw*.mp4"):
+        if old != out and re.fullmatch(rf"{re.escape(up.stem)}-raw\d+\.mp4", old.name):
+            old.unlink(missing_ok=True)
+            old.with_suffix(".json").unlink(missing_ok=True)
+    return True, f"mixed {s['rawBlend']}% of {clip.name} into {up.name}"
 
 
 def missing(board: dict[str, Any], project_dir: Path) -> list[tuple[int, Path]]:
@@ -269,19 +370,30 @@ def assembly_inputs(board: dict[str, Any], parts: list[tuple[str, Path | None]],
     if not per_scene(board):
         return {}, width, height, ""
     s = settings(board)
-    inputs, lacking = {}, []
+    inputs, lacking, unmixed = {}, [], []
     for label, clip in parts:
         if clip is None:
             continue
+        number = label.split(" ", 1)[0].lstrip("0") or label
         up = current(clip, s)
         if up is None:
-            lacking.append(label.split(" ", 1)[0].lstrip("0") or label)
+            lacking.append(number)
+        elif _wants_blend(s):
+            mixed = blend_current(clip, s)
+            if mixed is None:
+                unmixed.append(number)
+            else:
+                inputs[str(clip)] = str(mixed)
         else:
             inputs[str(clip)] = str(up)
     if lacking:
         return {}, width, height, (
             f"{len(lacking)} scene(s) not upscaled yet (scene {', '.join(lacking[:8])}"
             + ("…" if len(lacking) > 8 else "") + ")")
+    if unmixed:
+        return {}, width, height, (
+            f"{len(unmixed)} scene(s) without the raw render mixed in yet (scene {', '.join(unmixed[:8])}"
+            + ("…" if len(unmixed) > 8 else "") + ")")
     if _seedvr2(s):
         return (inputs, *seedvr2_size(width, height, int(s["short"])), "")  # type: ignore[index]
     return inputs, width * SCALE, height * SCALE, ""
@@ -324,7 +436,8 @@ def final_extras(board: dict[str, Any], project_dir: Path, final_url: str) -> di
     if s:
         w, h = frame_size((board.get("defaults") or {}).get("resolution"))
         ew, eh = output_size(w, h, True, s["short"])
-        out["exportSize"] = f"{ew}×{eh} ({s['label']}, {METHODS[s['method']].lower()})"
+        mix = f", {s['rawBlend']}% raw render mixed in" if _wants_blend(s) else ""
+        out["exportSize"] = f"{ew}×{eh} ({s['label']}, {METHODS[s['method']].lower()}{mix})"
     base = final_url.split("?", 1)[0].rsplit("/", 1)[0]
     kept = versions(project_dir)
     if kept:

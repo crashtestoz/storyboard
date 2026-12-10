@@ -7465,6 +7465,12 @@ const UPSCALE_TARGETS = [["off", "Off"], ["1080", "1080p"], ["1440", "2K (1440p)
 const UPSCALE_METHODS = [["ai", "AI upscale (Real-ESRGAN)"], ["seedvr2", "AI video upscale (SeedVR2, up to 2K)"],
                          ["resize", "Simple resize (to compare)"]];
 const UPSCALE_LONG = { 1080: 1920, 1440: 2560, 2160: 3840 };
+// How much of each scene's own render is mixed back into SeedVR2's clip
+// (server/upscale.py RAW_BLEND_DEFAULT): SeedVR2 alone can make faces look
+// painted, as if wearing heavy matte make-up.
+const RAW_BLEND_DEFAULT = 50;
+const RAW_BLEND_CHOICES = [["0", "None (SeedVR2 only)"], ["25", "25%"], ["40", "40%"],
+                           ["50", "50%"], ["60", "60%"], ["75", "75%"]];
 
 // A board that hasn't picked a method: SeedVR2 when it is installed, as on the server.
 function defaultUpscaleMethod() {
@@ -7509,7 +7515,10 @@ function renderUpscaleSettings() {
   const u = upscaleChoice() || {};
   const set = (patch) => {
     state.board.assembly = state.board.assembly || {};
-    state.board.assembly.upscale = { target: u.target || "off", method: u.method || defaultUpscaleMethod(), ...patch };
+    state.board.assembly.upscale = {
+      target: u.target || "off", method: u.method || defaultUpscaleMethod(),
+      ...(u.rawBlend !== undefined ? { rawBlend: u.rawBlend } : {}), ...patch,
+    };
     markDirty();
     render();
   };
@@ -7530,6 +7539,13 @@ function renderUpscaleSettings() {
   const row = el("div", "field-row");
   row.append(field("Upscale the final video", select(targets, target, (v) => set({ target: v }))),
              field("Method", methodSel));
+  const blend = Number.isFinite(Number(u.rawBlend)) ? Math.round(Number(u.rawBlend)) : RAW_BLEND_DEFAULT;
+  if (method === "seedvr2" && target !== "off") {
+    const choices = RAW_BLEND_CHOICES.some(([v]) => Number(v) === blend)
+      ? RAW_BLEND_CHOICES : [...RAW_BLEND_CHOICES, [String(blend), `${blend}%`]];
+    row.append(field("Mix in the raw render",
+                     select(choices, String(blend), (v) => set({ rawBlend: Number(v) }))));
+  }
   host.appendChild(row);
   const size = target !== "off" ? upscaleSize(Number(target)) : "";
   const tool = (state.info && (method === "seedvr2" ? state.info.seedvr2 : state.info.upscaler)) || {};
@@ -7545,6 +7561,10 @@ function renderUpscaleSettings() {
       `keeps detail steady from frame to frame. It is slow: about 6 seconds a frame at 2K (12–15 minutes ` +
       `a scene, roughly 7½ hours for a 3-minute video the first time), and uses most of the Mac's memory ` +
       `while it runs. Later assemblies redo only scenes that were re-rendered.`;
+    if (blend > 0) {
+      note += ` Each upscaled scene then has ${blend}% of its own render mixed back in, which keeps ` +
+        `faces from looking painted; it takes seconds a scene, and changing the amount needs no new upscale.`;
+    }
   } else {
     note = `The joined cut is resized to ${size} (Lanczos): quick, but it adds no detail.`;
   }

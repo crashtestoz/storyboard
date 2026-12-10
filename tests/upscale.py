@@ -190,6 +190,7 @@ class Files(unittest.TestCase):
     def test_a_seedvr2_clip_is_its_own_file_and_sets_the_join_size(self):
         a = clip(self.tmp / "a.mp4", "64x36")
         brd = board("1344x768", "1440", "seedvr2")
+        brd["assembly"]["upscale"]["rawBlend"] = 0         # SeedVR2's clip as it is
         s = upscale.settings(brd)
         inputs, w, h, problem = upscale.assembly_inputs(brd, [("01 a", a)], 64, 36)
         self.assertIn("1 scene(s) not upscaled", problem)
@@ -203,6 +204,53 @@ class Files(unittest.TestCase):
         inputs, w, h, problem = upscale.assembly_inputs(brd, [("01 a", a)], 64, 36)
         self.assertEqual((problem, w, h, inputs[str(a)]), ("", 2560, 1440, str(out)))
         self.assertEqual(upscale.missing({**brd, "shots": []}, self.tmp), [])
+
+    def test_the_raw_render_is_mixed_into_seedvr2s_clip(self):
+        a = clip(self.tmp / "a.mp4", "64x36", color="0x000000")       # black raw render
+        brd = board("1344x768", "1080", "seedvr2")
+        brd["shots"] = [{"id": "s1"}]
+        s = upscale.settings(brd)
+        self.assertEqual(s["rawBlend"], upscale.RAW_BLEND_DEFAULT)
+        self.assertIn("50% raw render mixed in", upscale.describe(s))
+        up = clip(upscale.upscaled_path(a, s), "128x72", color="0xC8C8C8")   # light SeedVR2 clip
+        up.with_suffix(".json").write_text(json.dumps(upscale._stamp(a, s)))
+        self.assertIsNone(upscale.blend_current(a, s))
+        inputs, w, h, problem = upscale.assembly_inputs(brd, [("01 a", a)], 64, 36)
+        self.assertIn("1 scene(s) without the raw render mixed in", problem)
+
+        ok, message = upscale.blend_clip(a, s)
+        self.assertTrue(ok, message)
+        mixed = upscale.blend_current(a, s)
+        self.assertEqual(mixed.name, "a-seedvr2-1080-raw50.mp4")
+        info = probe(mixed)
+        self.assertEqual(info["size"], (128, 72))
+        self.assertTrue(info["audio"])
+        luma = subprocess.run([FFMPEG, "-v", "error", "-i", str(mixed), "-vf", "signalstats,metadata=print:file=-",
+                               "-frames:v", "1", "-f", "null", "-"], capture_output=True, text=True).stdout
+        y = float(next(l for l in luma.splitlines() if "YAVG" in l).split("=")[1])
+        self.assertTrue(100 < y < 140, y)                    # half way between black and 0xC8
+        inputs, w, h, problem = upscale.assembly_inputs(brd, [("01 a", a)], 64, 36)
+        self.assertEqual((problem, inputs[str(a)]), ("", str(mixed)))
+
+        # A new SeedVR2 clip makes the mix stale; another amount replaces the old file.
+        time.sleep(0.01)
+        clip(up, "128x72", color="0xB0B0B0")
+        up.with_suffix(".json").write_text(json.dumps(upscale._stamp(a, s)))
+        self.assertIsNone(upscale.blend_current(a, s))
+        brd["assembly"]["upscale"]["rawBlend"] = 30
+        s30 = upscale.settings(brd)
+        with mock.patch("server.assemble.shot_clip", return_value=a):
+            self.assertEqual(upscale.blend_missing(brd, self.tmp), [(1, a)])
+        self.assertTrue(upscale.blend_clip(a, s30)[0])
+        self.assertFalse(mixed.exists())
+        self.assertEqual(upscale.blend_current(a, s30).name, "a-seedvr2-1080-raw30.mp4")
+
+    def test_raw_blend_is_only_for_seedvr2_and_kept_in_range(self):
+        brd = board("1344x768", "1080", "seedvr2")
+        for given, want in ((0, 0), (75, 75), (150, 100), (-5, 0), ("40", 40), ("x", 50), (True, 50)):
+            brd["assembly"]["upscale"]["rawBlend"] = given
+            self.assertEqual(upscale.settings(brd)["rawBlend"], want, given)
+        self.assertEqual(upscale.settings(board("1344x768", "1080", "ai"))["rawBlend"], 0)
 
     @unittest.skipUnless(os.environ.get("SBV_TEST_SEEDVR2") and upscale.seedvr2_tool()["ok"],
                          "set SBV_TEST_SEEDVR2=1 to run SeedVR2 itself (loads a 7 GB model)")

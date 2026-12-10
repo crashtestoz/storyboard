@@ -1994,6 +1994,16 @@ class Orchestrator:
                                                      f"{up_tool['message'] if not up_tool['ok'] else 'see its Backend output'}")
                     return
             board = self.store.load(slug)
+            mixing = upscale.blend_missing(board, project_dir)
+            for n, (number, clip) in enumerate(mixing, 1):
+                if self._cancel.is_set():
+                    self._set_assembly("failed", "stopped while mixing in the raw renders — the scenes done so far are kept")
+                    return
+                self._set_assembly("running", f"mixing the raw render into scene {number} ({n} of {len(mixing)})")
+                ok, message = upscale.blend_clip(clip, upscale.settings(board))
+                if not ok:
+                    self._set_assembly("failed", f"scene {number}: {message}")
+                    return
             parts = assembly.board_parts(board, project_dir)
         inputs, width, height, problem = upscale.assembly_inputs(board, parts, width, height)
         if problem:
