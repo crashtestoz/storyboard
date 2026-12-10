@@ -69,11 +69,17 @@ class Window(unittest.TestCase):
         b["shots"][1]["frames"] = 362
         self.assertEqual(song_sync.window(b["shots"][1], b)["seconds"], 15.0)
 
-    def test_a_crossfade_pulls_the_scene_earlier(self):
+    def test_a_crossfade_moves_no_scene_in_the_song(self):
+        # It used to pull its scene, and every scene after it, earlier by its
+        # length: three 1 s crossfades put a music video's lip-sync 3 s out.
         b = board()
-        b["shots"][2]["crossfadeSeconds"] = 1.0
-        self.assertAlmostEqual(song_sync.window(b["shots"][2], b)["start"],
-                               124 / 24 + 7.5 - 1.0 - 0.25, places=3)
+        before = [song_sync.cut_start(s["id"], b) for s in b["shots"]]
+        window = song_sync.window(b["shots"][2], b)
+        for shot in b["shots"][1:]:
+            shot["crossfadeSeconds"] = 1.0
+        self.assertEqual([song_sync.cut_start(s["id"], b) for s in b["shots"]], before)
+        self.assertEqual(song_sync.window(b["shots"][2], b), window)
+        self.assertAlmostEqual(window["start"], 124 / 24 + 7.5 - 0.25, places=3)
 
     def test_only_sung_lines_on_an_uploaded_lip_sync_soundtrack(self):
         b = board()

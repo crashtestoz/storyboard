@@ -5121,14 +5121,12 @@ function renderBoundaryReview(host, raw, idx) {
 
 // From the shots as planned, not any rendered clip, so it works pre-render.
 // Still-image shots contribute no clip to the cut (see assemble.py), so they
-// are excluded; trims and each shot's crossfade are applied the way assemble.py
-// applies them (the first shot has nothing before it to crossfade from).
+// are excluded; trims are applied the way assemble.py applies them. A crossfade
+// plays over the start of its own shot, so it takes nothing off the cut.
 function estimatedFinalStats() {
   const counted = shots().filter((raw) => (modelCap(effectiveShotModel(raw)) || {}).kind !== "image");
   const lengths = counted.map((raw) => Math.max(0, (raw.frames || 0) / 24 - (raw.trimIn || 0) - (raw.trimOut || 0)));
-  const overlap = counted.slice(1)
-    .reduce((sum, raw) => sum + Math.min(2, Math.max(0, Number(raw.crossfadeSeconds) || 0)), 0);
-  const seconds = Math.max(0, lengths.reduce((a, b) => a + b, 0) - overlap);
+  const seconds = Math.max(0, lengths.reduce((a, b) => a + b, 0));
   return { clips: lengths.length, seconds, frames: Math.round(seconds * 24) };
 }
 
@@ -7150,12 +7148,13 @@ function renderEditorBody() {
       label.appendChild(input); trimFields.appendChild(label);
     }
     // Fades belong to the shot they happen in. A fade goes to or from black over
-    // the shot itself, sound included; a crossfade overlaps this shot with the
-    // one before it, so it shortens the cut and the first shot has none.
+    // the shot itself, sound included; a crossfade plays over the start of this
+    // shot while the one before runs on underneath, so nothing moves in the cut
+    // (and the first shot has none).
     const fadeFields = [
       ["fadeInSeconds", "Fade in (sec)", 3, "Fade in from black at the start of this shot, in seconds. 0 = off"],
       ["fadeOutSeconds", "Fade out (sec)", 3, "Fade out to black at the end of this shot, in seconds. 0 = off"],
-      ...(idx > 0 ? [["crossfadeSeconds", "Crossfade in (sec)", 2, "Blend this shot into the previous one over this many seconds. 0 = a straight cut"]] : []),
+      ...(idx > 0 ? [["crossfadeSeconds", "Crossfade in (sec)", 2, "Blend in from the previous shot over the first seconds of this one. The cut's timing does not change. 0 = a straight cut"]] : []),
     ];
     for (const [key, title, max, hint] of fadeFields) {
       const label = el("label", "field-note trim-field", title);
@@ -7171,7 +7170,8 @@ function renderEditorBody() {
     }
     trim.appendChild(el("div", "field-note",
       "0 = off. A fade goes to or from black over this shot (the soundtrack dips with it) and never adds time. " +
-      "A crossfade blends this shot into the previous one and makes the cut shorter by that long."));
+      "A crossfade blends in from the previous shot over the start of this one and never changes the cut's timing or lip-sync: " +
+      "the previous shot runs on underneath, using the end you trimmed off it, then holding its last frame."));
     trim.appendChild(el("div", "field-note", "Trims and fades affect assembly only. Continuity references use the original final rendered frame."));
     // H3 always generates sound, even for a title card with nothing to hear.
     // Muting drops the clip's own audio (and any dub on it) from the cut; the

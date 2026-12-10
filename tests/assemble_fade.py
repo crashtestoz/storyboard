@@ -50,6 +50,25 @@ def audio_peak_db(video: Path, start: float, seconds: float) -> float:
     return -91.0   # no samples at all
 
 
+def two_tone(path: Path, first: str, second: str, a: float, b: float) -> Path:
+    """A clip that is *first* for *a* seconds and then *second* for *b*."""
+    subprocess.run([FFMPEG, "-y", "-loglevel", "error",
+                    "-f", "lavfi", "-i", f"color=c={first}:s=320x180:r=24:d={a}",
+                    "-f", "lavfi", "-i", f"color=c={second}:s=320x180:r=24:d={b}",
+                    "-f", "lavfi", "-i", f"sine=f=440:r=48000:d={a + b}",
+                    "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+                    "-map", "[v]", "-map", "2:a", "-pix_fmt", "yuv420p", str(path)], check=True)
+    return path
+
+
+def lumas(video: Path) -> list[float]:
+    """Mean brightness of every frame of *video*, in order."""
+    out = subprocess.run([FFMPEG, "-v", "error", "-i", str(video),
+                          "-vf", "signalstats,metadata=mode=print:file=-", "-f", "null", "-"],
+                         capture_output=True, text=True).stdout
+    return [float(line.split("=")[1]) for line in out.splitlines() if "signalstats.YAVG=" in line]
+
+
 def tone(path: Path, seconds: float) -> Path:
     subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-f", "lavfi",
                     "-i", f"sine=f=880:r=48000:d={seconds}", str(path)], check=True)
@@ -142,10 +161,50 @@ class ShotFadeTests(unittest.TestCase):
     def test_a_shots_own_crossfade_blends_it_with_the_one_before(self):
         r = assemble(self.parts, self.out, 320, 180, options=self.fades(b=(0, 0, 0.5)))
         self.assertTrue(r.ok, r.error or r.log)
-        self.assertAlmostEqual(r.seconds, 3.5, delta=0.15)         # the overlap shortens the cut
-        self.assertGreater(luma(self.out, 1.4), 200)               # white before the blend
-        mid = luma(self.out, 1.75)
+        self.assertAlmostEqual(r.seconds, 4.0, delta=0.05)         # the cut keeps its length
+        self.assertGreater(luma(self.out, 1.9), 200)               # white up to the cut point
+        mid = luma(self.out, 2.25)                                 # the blend is over the start of B
         self.assertTrue(130 < mid < 235, mid)                      # halfway between white and grey
+        self.assertLess(luma(self.out, 2.6), 135)                  # then B alone
+
+    def test_a_crossfade_leaves_every_shot_on_its_own_frame(self):
+        # B turns from black to white 24 frames in. With a hard cut that is
+        # frame 72 of the cut, and a crossfade must not move it by one frame:
+        # on a music video the scene is singing to that frame's stretch of song.
+        b = two_tone(self.dir / "step.mp4", "black", "white", 1.0, 1.0)
+        c = clip(self.dir / "c.mp4", "gray")
+        parts = [("01 A", self.a), ("02 B", b), ("03 C", c)]
+
+        def step(options):
+            r = assemble(parts, self.out, 320, 180, options=options)
+            self.assertTrue(r.ok, r.error or r.log)
+            y = lumas(self.out)
+            return len(y), next(i for i in range(50, len(y)) if y[i] > 150 > y[i - 1])
+
+        hard = step({})
+        self.assertEqual(hard, (144, 72))
+        self.assertEqual(step({"fades": {str(b): [0, 0, 0.5]}}), hard)
+        self.assertEqual(step({"fades": {str(b): [0, 0, 1.0], str(c): [0, 0, 0.5]}}), hard)
+
+    def test_the_shot_before_runs_on_with_the_end_trimmed_off_it(self):
+        # A is white, then black for its last half second, which is trimmed off.
+        # Under B's crossfade A runs on into that black end, not a held white frame.
+        a = two_tone(self.dir / "tail.mp4", "white", "black", 1.5, 0.5)
+        options = {"trims": {str(a): [0, 0.5]}, "fades": {str(self.b): [0, 0, 0.5]}}
+        r = assemble([("01 A", a), ("02 B", self.b)], self.out, 320, 180, options=options)
+        self.assertTrue(r.ok, r.error or r.log)
+        y = lumas(self.out)
+        self.assertEqual(len(y), 36 + 48)                          # 1.5 s kept + B, nothing taken off
+        self.assertGreater(y[35], 200)                             # A's last kept frame is white
+        self.assertLess(y[37], 60)                                 # then its black end, B barely in yet
+        self.assertTrue(100 < y[47] < 135, y[47])                  # nearly all B by the end of the blend
+
+    def test_with_nothing_trimmed_off_the_shot_before_holds_its_last_frame(self):
+        r = assemble(self.parts, self.out, 320, 180, options=self.fades(b=(0, 0, 0.5)))
+        self.assertTrue(r.ok, r.error or r.log)
+        y = lumas(self.out)
+        self.assertGreater(y[49], 200)                             # still mostly white A, held
+        self.assertEqual(y[48:60], sorted(y[48:60], reverse=True)) # a steady blend down to grey
 
     def test_the_first_shots_crossfade_is_ignored(self):
         r = assemble(self.parts, self.out, 320, 180, options=self.fades(a=(0, 0, 1)))
@@ -158,18 +217,18 @@ class ShotFadeTests(unittest.TestCase):
         options = {"fades": {str(self.a): [0, 0, 0], str(self.b): [0, 0, 0], str(c): [0, 0, 0.5]}}
         r = assemble(parts, self.out, 320, 180, options=options)   # cut, then crossfade
         self.assertTrue(r.ok, r.error or r.log)
-        self.assertAlmostEqual(r.seconds, 5.5, delta=0.15)
+        self.assertAlmostEqual(r.seconds, 6.0, delta=0.05)
         self.assertGreater(luma(self.out, 1.9), 200)               # hard cut: white to grey
         self.assertLess(luma(self.out, 2.1), 160)
         options = {"fades": {str(self.a): [0, 0, 0], str(self.b): [0, 0, 0.5], str(c): [0, 0, 0]}}
         r = assemble(parts, self.out, 320, 180, options=options)   # crossfade, then cut
         self.assertTrue(r.ok, r.error or r.log)
-        self.assertAlmostEqual(r.seconds, 5.5, delta=0.15)
+        self.assertAlmostEqual(r.seconds, 6.0, delta=0.05)
 
     def test_fades_with_crossfades_between_shots(self):
         r = assemble(self.parts, self.out, 320, 180, options=self.fades(a=(0.75, 0, 0), b=(0, 0.75, 0.5)))
         self.assertTrue(r.ok, r.error)
-        self.assertAlmostEqual(r.seconds, 4.0 - 0.5, delta=0.15)
+        self.assertAlmostEqual(r.seconds, 4.0, delta=0.05)
         self.assertLess(luma(self.out, 0.0), 30)
         self.assertLess(luma(self.out, r.seconds - 0.05), 30)
 

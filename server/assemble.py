@@ -229,6 +229,10 @@ def assembly_fingerprint(board: dict) -> str:
              if s.get("fadeInSeconds") or s.get("fadeOutSeconds") or s.get("crossfadeSeconds")]
     if fades:
         payload.append({"fades": fades})
+    # A crossfade used to pull its shot earlier and shorten the cut; a cut
+    # joined that way is out of date now that it leaves the timing alone.
+    if any(f[3] for f in fades):
+        payload.append({"crossfade": "over-the-incoming-shot"})
     # Sound effects laid over the cut, appended only when a shot has one, so
     # cuts without any keep their fingerprint.
     effects = [[s.get("id"), [[e.get("path"), e.get("at", 0), e.get("volume", 1)]
@@ -450,22 +454,21 @@ def cut_timings(clips: list[Path], options: dict) -> tuple[list[tuple[float, flo
             if duration+.001 < exact:
                 raise ValueError(f'{clip.parent.name}: rendered clip is shorter than its original source range')
             duration=exact
-        # A clip is crossfaded at both ends, so it has to outlast both overlaps.
-        overlap = fades[n][2] + (fades[n + 1][2] if n + 1 < len(clips) else 0.0)
-        if duration <= 0 or (overlap and duration <= overlap):
+        # A crossfade plays over the start of its own clip (see ``assemble``),
+        # so the clip has to outlast it.
+        if duration <= 0 or (fades[n][2] and duration <= fades[n][2]):
             raise ValueError(f"{clip.parent.name}: trims leave too little video for this transition")
         timings.append((start, duration))
-    total = sum(d for _, d in timings) - sum(f[2] for f in fades)
+    # No crossfade term: a crossfade never moves a clip or shortens the cut.
+    total = sum(d for _, d in timings)
     return timings, total
 
 
-def clip_offsets(timings: list[tuple[float, float]], overlaps: list[float]) -> list[float]:
-    """Where each clip starts in the cut. *overlaps* is how long each clip is
-    crossfaded into the one before it (the first is ignored)."""
+def clip_offsets(timings: list[tuple[float, float]]) -> list[float]:
+    """Where each clip starts in the cut: the clips end to end. A crossfade
+    plays over the start of its clip, so it moves nothing."""
     offsets, at = [], 0.0
-    for n, (_, duration) in enumerate(timings):
-        if n:
-            at -= overlaps[n]
+    for _, duration in timings:
         offsets.append(at)
         at += duration
     return offsets
@@ -642,8 +645,17 @@ def assemble(
     # and its own fades from and to black. A fade is part of the clip itself, so
     # it happens before the clips are joined; a crossfade then blends two clips
     # that may each be fading at that edge.
+    #
+    # A crossfade plays over the first seconds of the shot it belongs to, and
+    # every shot starts exactly where it would after a hard cut. The shot
+    # before runs on underneath for that long: the footage its trim-out left
+    # off, as far as there is any, then its last frame held. Overlapping the
+    # two shots instead (pulling the incoming one earlier) shortened the cut
+    # and moved every later scene against the song: three 1 s crossfades put a
+    # music video's lip-sync 3 s out.
     crossfades = [f[2] for f in fades]
     crossfading = any(crossfades)
+    runs_on = [crossfades[i + 1] if i + 1 < len(clips) else 0.0 for i in range(len(clips))]
     edges = [edge_fades(d, f[0], f[1]) for (_, d), f in zip(timings, fades)]
     muted = set(options.get("muted") or [])
     filters = []
@@ -658,18 +670,25 @@ def assemble(
         # lands a rounding error either side of it is kept or dropped as the
         # frame grid says, never both ways at once.
         half = 0.5 / fps
+        # The stream this clip gives the join: its part of the cut, plus the
+        # length of the next clip's crossfade when there is one. The frame
+        # count is exact, so the clip after it starts on its own frame.
+        extra = runs_on[i]
+        length = duration + extra
+        hold = (f",tpad=stop_mode=clone:stop_duration={extra:.6f},"
+                f"trim=end_frame={round(length * fps)},setpts=PTS-STARTPTS") if extra else ""
         filters.append(
-            f"[{i}:v]trim=start={max(0.0, start - half):.6f}:end={start + duration - half:.6f},setpts=PTS-STARTPTS,"
+            f"[{i}:v]trim=start={max(0.0, start - half):.6f}:end={start + length - half:.6f},setpts=PTS-STARTPTS,"
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-            f"fps={fps},format=yuv420p{video_fades},settb=AVTB[v{i}]"
+            f"fps={fps}{hold},format=yuv420p{video_fades},settb=AVTB[v{i}]"
         )
         if str(clip) not in muted and _has_audio(clip):
-            audio = f"[{i}:a]atrim=start={start}:duration={duration},asetpts=PTS-STARTPTS"
+            audio = f"[{i}:a]atrim=start={start}:duration={length},asetpts=PTS-STARTPTS"
         else:
-            audio = f"anullsrc=r={SAMPLE_RATE}:cl=stereo,atrim=duration={duration}"
+            audio = f"anullsrc=r={SAMPLE_RATE}:cl=stereo,atrim=duration={length}"
         audio += f",aresample={SAMPLE_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo"
-        audio += f",apad,atrim=duration={duration},asetpts=PTS-STARTPTS"
+        audio += f",apad,atrim=duration={length},asetpts=PTS-STARTPTS"
         if fade_in:
             audio += f",afade=t=in:d={fade_in}"
         if fade_out:
@@ -677,19 +696,23 @@ def assemble(
         filters.append(audio + f"[a{i}]")
     total = sum(d for _, d in timings)
     if crossfading:
-        accumulated = timings[0][1]
+        accumulated = timings[0][1]     # where clip i starts: the clips before it, end to end
         video, audio = "v0", "a0"
         for i in range(1, len(clips)):
             cross = crossfades[i]
             if cross:
-                filters.append(f"[{video}][v{i}]xfade=transition=fade:duration={cross}:offset={accumulated-cross}[vx{i}]")
+                # The joined stream so far runs `cross` past this point (the
+                # clip before running on), which is what both filters blend
+                # away. Half a frame early, so the blend starts on this clip's
+                # first frame whichever way its timestamp rounds.
+                filters.append(f"[{video}][v{i}]xfade=transition=fade:duration={cross}"
+                               f":offset={max(0.0, accumulated - 0.5 / fps):.6f}[vx{i}]")
                 filters.append(f"[{audio}][a{i}]acrossfade=d={cross}:c1=tri:c2=tri[ax{i}]")
-                accumulated += timings[i][1] - cross
             else:
                 # a hard cut between two crossfaded neighbours
                 filters.append(f"[{video}][v{i}]concat=n=2:v=1:a=0,fps={fps},format=yuv420p,settb=AVTB[vx{i}]")
                 filters.append(f"[{audio}][a{i}]concat=n=2:v=0:a=1[ax{i}]")
-                accumulated += timings[i][1]
+            accumulated += timings[i][1]
             video, audio = f"vx{i}", f"ax{i}"
         filters += [f"[{video}]null[v]", f"[{audio}]anull[baseaudio]"]
         total = accumulated
@@ -704,7 +727,7 @@ def assemble(
         filters.append(f'[{len(clips)}:a]aresample={SAMPLE_RATE},asetpts=PTS-STARTPTS,atrim=duration={total}[a]')
     elif background:
         duck = ""
-        offsets = clip_offsets(timings, crossfades)
+        offsets = clip_offsets(timings)
         if options.get("duck"):
             spec = options["duck"]
             spans = []
@@ -739,7 +762,7 @@ def assemble(
     effects = options.get("soundEffects") or []
     if effects:
         index = {str(clip): i for i, (_, clip) in enumerate(clips)}
-        offsets = clip_offsets(timings, crossfades)
+        offsets = clip_offsets(timings)
         next_input = len(clips) + (1 if background else 0) + (1 if title_input is not None else 0)
         labels = []
         for e in effects:

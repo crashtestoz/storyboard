@@ -104,11 +104,10 @@ class DuckExpression(unittest.TestCase):
         self.assertEqual(expr.count("max(0"), 2)
         self.assertLess(self.value(expr, 2.15), 0.3)             # stays down in the gap
 
-    def test_offsets_follow_crossfades(self):
-        self.assertEqual(assembly.clip_offsets([(0, 4), (0, 4), (0, 4)], [0, 1.0, 1.0]), [0.0, 3.0, 6.0])
-        self.assertEqual(assembly.clip_offsets([(0, 4), (0, 4)], [0, 0.0]), [0.0, 4.0])
-        # each crossfade is its own length
-        self.assertEqual(assembly.clip_offsets([(0, 4), (0, 4), (0, 4)], [0, 0.5, 0.0]), [0.0, 3.5, 7.5])
+    def test_offsets_are_the_clips_end_to_end(self):
+        # No crossfade term: a crossfade plays over the start of its own clip.
+        self.assertEqual(assembly.clip_offsets([(0, 4), (0, 4), (0, 4)]), [0.0, 4.0, 8.0])
+        self.assertEqual(assembly.clip_offsets([(1, 3), (0, 4.5)]), [0.0, 3.0])
 
 
 class Settings(unittest.TestCase):
@@ -181,11 +180,11 @@ class Generation(unittest.TestCase):
         make_clip(self.project / "shots" / "02" / "clip.mp4", 2)
         st = self.status()
         self.assertEqual(st["state"], "ready")
-        self.assertAlmostEqual(st["seconds"], 3.5, delta=0.1)   # 2 + 2 − one 0.5 s crossfade
+        self.assertAlmostEqual(st["seconds"], 4.0, delta=0.1)   # 2 + 2: the 0.5 s crossfade takes nothing off
 
         self.assertEqual(music.prepare(self.ctx, self.slug)["state"], "generated")
         self.assertEqual(len(self.engine.calls), 1)
-        self.assertAlmostEqual(self.engine.calls[0]["seconds"], 3.5, delta=0.1)
+        self.assertAlmostEqual(self.engine.calls[0]["seconds"], 4.0, delta=0.1)
         self.assertEqual(self.status()["state"], "current")
 
         # Assembling again reuses the file…
@@ -212,7 +211,7 @@ class Generation(unittest.TestCase):
         self.store.save(self.slug, board)
         self.assertEqual(self.status()["state"], "stale")
         music.prepare(self.ctx, self.slug)
-        self.assertAlmostEqual(self.engine.calls[-1]["seconds"], 3.0, delta=0.1)
+        self.assertAlmostEqual(self.engine.calls[-1]["seconds"], 3.5, delta=0.1)
 
     def test_a_cut_longer_than_the_model_loops(self):
         make_clip(self.project / "shots" / "01" / "clip.mp4", 2)
@@ -239,7 +238,7 @@ class Generation(unittest.TestCase):
         music.prepare(self.ctx, self.slug)
         call = self.engine.calls[-1]
         self.assertAlmostEqual(call["init_noise_level"], 0.4)
-        self.assertAlmostEqual(assembly._duration(call["init_audio"]), 3.5, delta=0.1)
+        self.assertAlmostEqual(assembly._duration(call["init_audio"]), 4.0, delta=0.1)
 
     def test_music_ducks_under_a_recorded_line(self):
         shot_dir = self.project / "shots" / "01"

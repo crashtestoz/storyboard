@@ -550,7 +550,7 @@ Each shot also has its own fades, in seconds (0 means off):
 | --- | --- |
 | **Fade in from black** | The shot starts black and fades up. Its sound fades up with it. |
 | **Fade out to black** | The shot fades down to black at its end. Its sound fades with it. |
-| **Crossfade from the previous shot** | The shot blends into the one before it. This makes the final video shorter by that many seconds. The first shot doesn't have it. |
+| **Crossfade from the previous shot** | The shot blends in from the one before it over its own first seconds. The final video keeps its length and every shot keeps its place, so lip-sync to a song is not affected. The shot before runs on underneath: the end you trimmed off it plays if there is any, then its last frame is held. The first shot doesn't have it. |
 
 Put a fade in on your first shot and a fade out on your last for a classic open and close. The soundtrack dips with each shot's fades too. These settings only change the final video, so you can adjust them and click **Re-Assemble** without rendering again.
 

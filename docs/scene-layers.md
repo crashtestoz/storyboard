@@ -100,8 +100,10 @@ crossfade from the previous scene (the first scene has none). The soundtrack in
 Settings has a continuous looping background audio file with volume, and it dips
 with a scene's fades. The scene editor also exposes trims and a side-by-side
 boundary review. These settings affect assembly only. Continuity still uses the original final rendered frame,
-so review cuts when trimming scene endings. Crossfades overlap both picture and
-sound and shorten the final duration.
+so review cuts when trimming scene endings. A crossfade blends picture and sound
+over the start of the scene it is set on and leaves the cut's timing alone: the
+scene before runs on underneath, using the end trimmed off it and then holding
+its last frame.
 
 Replace mode pads short dialogue with silence to preserve the entire video.
 Re-assembling reapplies current recordings when mix/replace changed; it does not

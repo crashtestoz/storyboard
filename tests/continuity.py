@@ -329,7 +329,7 @@ class Continuity(unittest.TestCase):
         out=self.root/'final.mp4'
         result=assemble.assemble([('one',one),('two',two)],out,320,176,options=settings)
         self.assertTrue(result.ok,(result.error,result.log))
-        self.assertAlmostEqual(result.seconds,3.25,delta=.12)
+        self.assertAlmostEqual(result.seconds,3.5,delta=.12)   # 1.5 + 2: the crossfade takes nothing off
         self.assertTrue(assemble._has_audio(out))
         prior=out.read_bytes()
         settings['trims'][str(one)]=[3,0]

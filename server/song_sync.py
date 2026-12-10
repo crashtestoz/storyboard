@@ -67,14 +67,13 @@ def vocal_by(shot: dict[str, Any]) -> str:
 def cut_start(shot_id: str, board: dict[str, Any]) -> float | None:
     """Where the shot with *shot_id* begins in the assembled cut, in seconds.
 
-    The same arithmetic as the final cut: each clip keeps its frames less its
-    trims, and a shot that crossfades in from the one before overlaps it by
-    that long (the first clip has nothing to crossfade from).
+    The same arithmetic as the final cut: the clips end to end, each keeping
+    its frames less its trims. A crossfade plays over the start of its own
+    shot and moves nothing (``assemble.clip_offsets``), so setting one never
+    changes which stretch of the song a scene sings.
     """
     at = 0.0
-    for index, shot in enumerate(board.get("shots") or []):
-        if index:
-            at -= _seconds(shot.get("crossfadeSeconds"))
+    for shot in board.get("shots") or []:
         if shot.get("id") == shot_id:
             return at
         at += max(0.0, int(shot.get("frames") or 0) / FPS

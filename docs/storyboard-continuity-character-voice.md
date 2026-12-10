@@ -74,9 +74,11 @@ could remove the ending used by the next scene's chain. Longer speech still
 requires a longer scene or shorter line; dubbing reports truncation.
 
 Trimming affects assembly only; chaining uses the original final rendered frame.
-Review that relationship when trimming an ending. Crossfades overlap both picture
-and sound and shorten the final cut. Neither reference guidance nor crossfading
-ensures exact motion continuity or lip-sync.
+Review that relationship when trimming an ending. A crossfade blends picture and
+sound over the start of the scene it is set on, while the scene before runs on
+underneath (the end trimmed off it, then its last frame held), so it never
+changes the cut's length or where a scene falls in a song. Neither reference
+guidance nor crossfading ensures exact motion continuity.
 
 Implementation lives in `storyboard/server/{orchestrator,store,speech,assemble}.py`,
 `storyboard/server/backends/vpipe_backend.py`, and `storyboard/js/app.js`.
