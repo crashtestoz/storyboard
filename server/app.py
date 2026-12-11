@@ -500,12 +500,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def _macos_blocked(self, folder: Path | None) -> None:
         """macOS privacy settings stop this server reading the archive folder."""
-        app = archiving.python_app()
+        app = archiving.access_app()
         self._send_json({
-            "error": f"macOS isn't letting Storyboard open {folder}. Give Python "
+            "error": f"macOS isn't letting Storyboard open {folder}. Give {app['name']} "
                      "Full Disk Access, then restart Storyboard.",
             "macosBlocked": True,
-            "pythonApp": str(app or ""),
+            "app": app,
         }, 403)
 
     def _send_events(self, run) -> None:
@@ -1513,7 +1513,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.client_address[0] != self.connection.getsockname()[0]:
                 return self._err(403, "Open Storyboard in a browser on the Mac running it to do this.")
             app = archiving.open_access_settings()
-            return self._send_json({"ok": True, "pythonApp": str(app or "")})
+            return self._send_json({"ok": True, "app": app})
 
         if path == "/api/server-settings":
             payload = self._read_json() or {}

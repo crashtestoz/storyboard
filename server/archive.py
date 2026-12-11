@@ -85,15 +85,45 @@ def python_app() -> Path | None:
     return app.resolve() if app.is_dir() else None
 
 
-def open_access_settings() -> Path | None:
-    """Open System Settings at Full Disk Access and show Python.app in Finder,
-    ready to drag into the list. Returns the Python.app shown."""
+KNOWN_APPS = {"com.apple.Terminal": "/System/Applications/Utilities/Terminal.app",
+              "com.microsoft.VSCode": "/Applications/Visual Studio Code.app"}
+
+
+def access_app() -> dict[str, Any]:
+    """The app macOS checks when this server opens a protected folder.
+
+    Started from Terminal (start.sh), macOS holds Terminal responsible, so
+    Terminal needs the access and giving it to Python changes nothing. Only
+    a server started with no app behind it (a login item) answers for
+    itself, as Python. ``terminal`` says whether restarting means starting
+    Storyboard again from that app, which only picks up the access once it
+    has been quit and reopened.
+    """
+    bundle = os.environ.get("__CFBundleIdentifier", "")
+    if bundle and bundle != "org.python.python":
+        path = KNOWN_APPS.get(bundle)
+        if not path:
+            try:
+                found = subprocess.run(["mdfind", f"kMDItemCFBundleIdentifier == '{bundle}'"],
+                                       capture_output=True, text=True, timeout=10).stdout.split("\n")
+                path = next((f for f in found if f.endswith(".app")), "")
+            except (OSError, subprocess.SubprocessError):
+                path = ""
+        if path and Path(path).is_dir():
+            return {"name": Path(path).stem, "path": path, "terminal": True}
+    app = python_app()
+    return {"name": "Python", "path": str(app or ""), "terminal": False}
+
+
+def open_access_settings() -> dict[str, Any]:
+    """Open System Settings at Full Disk Access and show the app that needs
+    it (see :func:`access_app`) in Finder, ready to drag into the list."""
     subprocess.run(["open", "x-apple.systempreferences:"
                     "com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"],
                    check=False, timeout=10)
-    app = python_app()
-    if app is not None:
-        subprocess.run(["open", "-R", str(app)], check=False, timeout=10)
+    app = access_app()
+    if app["path"]:
+        subprocess.run(["open", "-R", app["path"]], check=False, timeout=10)
     return app
 
 

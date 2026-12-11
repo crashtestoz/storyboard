@@ -290,16 +290,25 @@ class OverHTTP(Project):
         self.assertEqual(status, 403)
         self.assertTrue(body["macosBlocked"])
         self.assertIn("Full Disk Access", body["error"])
+        self.assertIn(archive.access_app()["name"], body["error"])
         denied = PermissionError(errno.EACCES, "Permission denied", str(self.store))
         with mock.patch.object(archive, "list_archived", side_effect=denied):
             status, body = self.call("GET", "/api/archive")
         self.assertNotIn("macosBlocked", body)            # a plain permission problem
 
+    def test_the_app_that_needs_access_is_the_one_that_started_storyboard(self):
+        with mock.patch.dict(os.environ, {"__CFBundleIdentifier": "com.apple.Terminal"}):
+            self.assertEqual(archive.access_app(), {"name": "Terminal", "terminal": True,
+                                                    "path": "/System/Applications/Utilities/Terminal.app"})
+        with mock.patch.dict(os.environ, {}, clear=True):          # a login item: Python itself
+            app = archive.access_app()
+        self.assertEqual((app["name"], app["terminal"]), ("Python", False))
+
     def test_open_the_macos_setting_from_this_mac(self):
-        with mock.patch.object(archive, "open_access_settings",
-                               return_value=Path("/x/Python.app")) as opened:
+        app = {"name": "Terminal", "path": "/x/Terminal.app", "terminal": True}
+        with mock.patch.object(archive, "open_access_settings", return_value=app) as opened:
             status, body = self.call("POST", "/api/archive/allow-access", {})
-        self.assertEqual((status, body["pythonApp"]), (200, "/x/Python.app"))
+        self.assertEqual((status, body["app"]), (200, app))
         opened.assert_called_once()
 
     def test_choose_a_folder_plan_archive_and_restore(self):

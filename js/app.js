@@ -3231,21 +3231,29 @@ async function paintArchive() {
   try {
     await API.archived();
   } catch (err) {
-    note.appendChild(err.payload && err.payload.macosBlocked ? archiveAccessHelp(dir)
+    note.appendChild(err.payload && err.payload.macosBlocked ? archiveAccessHelp(dir, err.payload.app)
       : el("div", "field-warn", `Couldn't read the archive folder: ${err.message}`));
   }
 }
 
-/* macOS refused the archive folder: Python, which runs this server in the
-   background, has no window to ask from, so it needs Full Disk Access. */
-function archiveAccessHelp(dir) {
+/* macOS refused the archive folder. It checks the app Storyboard was started
+   from (Terminal, for start.sh), or Python itself when no app started it;
+   the server says which (archive.access_app). */
+function archiveAccessHelp(dir, app) {
+  const name = (app && app.name) || "Terminal";
+  const fromApp = !app || app.terminal;
   const box = el("div", "archive-access field-warn");
-  box.appendChild(el("div", "", `macOS is blocking Storyboard from ${dir}. To allow it:`));
+  box.appendChild(el("div", "", `macOS is blocking Storyboard from ${dir}. ` +
+    (fromApp ? `Storyboard was started from ${name}, so ${name} needs access. ` : "") + "To allow it:"));
   const steps = el("ol", "archive-access-steps");
   for (const text of [
-    "Click Open the macOS setting. System Settings opens at Full Disk Access, and a Finder window shows Python.",
-    "Drag Python from that Finder window into the Full Disk Access list, and make sure its switch is on. macOS asks for your password.",
-    "Click Restart Storyboard.",
+    `Click Open the macOS setting. System Settings opens at Full Disk Access, and a Finder window shows ${name}.`,
+    `Turn ${name} on in the Full Disk Access list. If it isn't listed, drag it in from that Finder window. ` +
+      "macOS asks for your password.",
+    fromApp
+      ? `Quit ${name} (⌘Q) and open it again; it only picks up the access when it starts. Then start ` +
+        "Storyboard from it again: cd ~/Projects/ai-diffusers/storyboard && ./start.sh --restart --lan"
+      : "Click Restart Storyboard.",
   ]) steps.appendChild(el("li", "", text));
   box.appendChild(steps);
   const row = el("div", "rename-row");
@@ -3270,7 +3278,8 @@ function archiveAccessHelp(dir) {
       restart.disabled = false;
     }
   });
-  row.append(open, restart);
+  row.append(open);
+  if (!fromApp) row.append(restart);
   box.appendChild(row);
   return box;
 }
