@@ -97,6 +97,27 @@ class Settings(Board):
         actions, notes = self.check({"tool": "update_settings", "settings": {"export1080": True}})
         self.assertEqual(actions, [])
 
+    def test_the_raw_render_mix_for_seedvr2(self):
+        (action,), notes = self.check({"tool": "update_settings", "settings": {"upscaleRawBlend": 30}})
+        self.assertEqual(action["set"], {"assembly.upscale.rawBlend": 30})
+        self.assertNotIn("outdates", action)  # a quick mix at assembly; nothing renders again
+        self.assertEqual(notes, [])
+        for bad in (101, -5, 33.5, True, "half"):
+            actions, notes = self.check({"tool": "update_settings", "settings": {"upscaleRawBlend": bad}})
+            self.assertEqual(actions, [], bad)
+            self.assertIn("upscaleRawBlend", notes[0])
+        self.board["assembly"] = {"upscale": {"target": "1080", "method": "ai"}}
+        (action,), notes = self.check({"tool": "update_settings", "settings": {"upscaleRawBlend": 40}})
+        self.assertEqual(action["set"], {"assembly.upscale.rawBlend": 40})
+        self.assertTrue(any("only takes effect with the SeedVR2" in n for n in notes))
+        (action,), notes = self.check({"tool": "update_settings", "settings": {
+            "upscaleMethod": "seedvr2", "upscaleRawBlend": 40}})
+        self.assertFalse(any("SeedVR2" in n for n in notes))
+        self.assertEqual(ad_settings.current({})["upscaleRawBlend"], 50)
+        self.assertEqual(ad_settings.current(
+            {"assembly": {"upscale": {"rawBlend": 0}}})["upscaleRawBlend"], 0)
+        self.assertIn("upscaleRawBlend", CHAT_SYSTEM_PROMPT)
+
     def test_the_proposal_says_which_rendered_scenes_go_out_of_date(self):
         (action,), notes = self.check({"tool": "update_settings", "settings": {"resolution": "1344x768"}})
         self.assertEqual(action["outdates"], [1, 2, 3])

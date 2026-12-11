@@ -17,6 +17,7 @@ from typing import Any
 
 from .backends.vpipe_backend import ALL_RESOLUTIONS
 from .store import stale_reason
+from .upscale import RAW_BLEND_DEFAULT
 
 #: The video engines the page offers (js/app.js effectiveShotModel).
 VIDEO_ENGINES = ("ref2va", "krea2-still", "wan-i2v", "ltx-2.5")
@@ -25,7 +26,8 @@ VIDEO_ENGINES = ("ref2va", "krea2-still", "wan-i2v", "ltx-2.5")
 DEFAULTS = {
     "duck": True, "duckDb": 12, "duckAttack": 0.15, "duckRelease": 0.5,
     "musicReferenceStrength": 0.5, "soundtrackVolume": 0.15, "titlePosition": "bottom",
-    "upscale": "off", "soundscapeInShots": True, "stillsSize": "small", "stillsStyle": "global",
+    "upscale": "off", "upscaleRawBlend": RAW_BLEND_DEFAULT,
+    "soundscapeInShots": True, "stillsSize": "small", "stillsStyle": "global",
 }
 
 # name: (path on the board, kind, check)
@@ -58,6 +60,9 @@ SETTINGS: dict[str, tuple[str, str, Any]] = {
     "export1080": ("assembly.upscale1080", "bool", None),
     "upscale": ("assembly.upscale.target", "enum", ("off", "1080", "1440", "2160")),
     "upscaleMethod": ("assembly.upscale.method", "enum", ("ai", "seedvr2", "resize")),
+    # Percent of each scene's own render mixed back into its SeedVR2 clip
+    # (server/upscale.py rawBlend): "Mix in the raw render".
+    "upscaleRawBlend": ("assembly.upscale.rawBlend", "int", (0, 100)),
 }
 #: Shown to the AD in the board's "format" entry already.
 IN_FORMAT = {"resolution", "videoEngine", "steps", "draft"}
@@ -151,6 +156,9 @@ def clean(raw: Any, board: dict[str, Any], notes: list[str] | None = None) -> di
     if method == "seedvr2" and kept.get("upscale") == "2160":
         kept["upscale"] = "1440"
         say("SeedVR2 upscales to 2K at most, so the upscale was set to 2K (1440p) instead of 4K.")
+    if "upscaleRawBlend" in kept and method not in (None, "seedvr2"):
+        say("Mixing in the raw render only takes effect with the SeedVR2 upscale method; "
+            f"this board uses {method}, so the amount is kept for when it uses SeedVR2.")
     if kept.get("export1080") and _short_edge(resolution) >= 768:
         kept.pop("export1080")
         say("Exporting at 1080p was left out: on a 768p board use the upscale setting instead.")

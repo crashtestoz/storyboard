@@ -620,8 +620,11 @@ the music under dialogue), duckDb (0-30), duckAttack (0-2 s), duckRelease \
 - title (true puts a title over the final cut), titleText and titleGold (up \
 to 80 characters; titleGold is the words shown in gold), titlePosition \
 ("bottom", "top"), export1080 (a board under 768p exported at 1080p), \
-upscale ("off", "1080", "1440", "2160"; 768p boards only) and upscaleMethod \
-("ai", "seedvr2" up to 1440, "resize").
+upscale ("off", "1080", "1440", "2160"; 768p boards only), upscaleMethod \
+("ai", "seedvr2" up to 1440, "resize") and upscaleRawBlend (0-100: percent \
+of each scene's own render mixed back into its SeedVR2 clip, which keeps \
+faces from looking painted; SeedVR2 only; changing it needs no new upscale \
+or render, only Re-Assemble).
 Change only what the user asked for. resolution, videoEngine, steps, draft, \
 soundscapeInShots and noMusicInShots change how scenes render, so rendered \
 scenes go out of date and render again: say so, and how many, before \
