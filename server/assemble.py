@@ -240,12 +240,41 @@ def assembly_fingerprint(board: dict) -> str:
                for s in board.get("shots", []) if s.get("soundEffects")]
     if effects:
         payload.append({"soundEffects": effects})
+    # Chained scenes colour-matched at the join (colour_match.py), appended
+    # only when a board has one, so other cuts keep their fingerprint.
+    chained = chained_to_previous(board)
+    if chained:
+        payload.append({"colourMatch": chained})
     # Only boards that have opened the Soundtrack settings carry the key, so
     # every cut assembled before it existed keeps its fingerprint.
     if "soundtrack" in board:
         payload.append([board.get("soundtrack"),
                         (board.get("soundtrackRender") or {}).get("key")])
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def chained_to_previous(board: dict) -> list[str]:
+    """Ids of the scenes whose start frame chains from the scene just before
+    them, the joins the cut colour-matches (see colour_match.py)."""
+    shots = board.get("shots") or []
+    out = []
+    for before, shot in zip(shots, shots[1:]):
+        ref = shot.get("startRef")
+        if isinstance(ref, dict) and ref.get("kind") == "chain" and ref.get("from") == before.get("id"):
+            out.append(shot.get("id"))
+    return out
+
+
+def colour_matched_clips(board: dict, project_dir: Path) -> list[str]:
+    """The clips of those scenes, when the scene before has a clip too."""
+    chained = set(chained_to_previous(board))
+    out = []
+    clips = [shot_clip(project_dir / "shots" / f"{i:02d}", shot)
+             for i, shot in enumerate(board.get("shots") or [], 1)]
+    for i, shot in enumerate(board.get("shots") or []):
+        if i and shot.get("id") in chained and clips[i] and clips[i - 1]:
+            out.append(str(clips[i]))
+    return out
 
 
 def board_parts(board: dict, project_dir: Path) -> list[tuple[str, Path | None]]:
@@ -348,6 +377,9 @@ def board_options(board: dict, project_dir: Path, data_dir: Path) -> dict:
     options["trims"] = clip_trims(board, project_dir)
     options["fades"] = clip_fades(board, project_dir)
     options["muted"] = muted_clips(board, project_dir)
+    matched = colour_matched_clips(board, project_dir)
+    if matched:
+        options["colourMatch"] = matched
     effects = sound_effects(board, project_dir, data_dir)
     if effects:
         options["soundEffects"] = effects
@@ -562,6 +594,31 @@ def duck_expression(intervals: list[tuple[float, float]], db: float,
     return f"1-{depth:.4f}*({ramps})"
 
 
+def _colour_fixes(clips, timings, fades, inputs, options, fps, res) -> dict[int, str]:
+    """Filter text per clip index for the chained scenes to colour-match
+    (colour_match.py), measured on the files the cut reads. A join with a
+    fade to or from black is left alone: there is no colour to match."""
+    from . import colour_match
+    wanted = set(options.get("colourMatch") or [])
+    out: dict[int, str] = {}
+    for i in range(1, len(clips)):
+        clip = clips[i][1]
+        if str(clip) not in wanted or fades[i][0] or fades[i - 1][1]:
+            continue
+        (before_start, before_kept), (start, kept) = timings[i - 1], timings[i]
+        before = Path(inputs.get(str(clips[i - 1][1]), str(clips[i - 1][1])))
+        here = Path(inputs.get(str(clip), str(clip)))
+        fix = colour_match.measure(before, round((before_start + before_kept) * fps) - 1,
+                                   here, round(start * fps))
+        if fix is None:
+            continue
+        ease = min(colour_match.EASE, kept / 2)
+        out[i] = colour_match.video_filter(i, fix, ease)
+        res.log.append(f"[INFO] {clips[i][0]}: colour matched to the scene before at the join "
+                       f"(brightness {fix['luma']:+.1f}), easing back over {ease:.1f}s")
+    return out
+
+
 def _seconds(value, label):
     value = float(value or 0)
     if not math.isfinite(value) or value < 0:
@@ -658,6 +715,7 @@ def assemble(
     runs_on = [crossfades[i + 1] if i + 1 < len(clips) else 0.0 for i in range(len(clips))]
     edges = [edge_fades(d, f[0], f[1]) for (_, d), f in zip(timings, fades)]
     muted = set(options.get("muted") or [])
+    colour = _colour_fixes(clips, timings, fades, inputs, options, fps, res)
     filters = []
     for i, ((_, clip), (start, duration)) in enumerate(zip(clips, timings)):
         fade_in, fade_out = edges[i]
@@ -681,7 +739,7 @@ def assemble(
             f"[{i}:v]trim=start={max(0.0, start - half):.6f}:end={start + length - half:.6f},setpts=PTS-STARTPTS,"
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-            f"fps={fps}{hold},format=yuv420p{video_fades},settb=AVTB[v{i}]"
+            f"fps={fps}{hold},format=yuv420p{colour.get(i, '')}{video_fades},settb=AVTB[v{i}]"
         )
         if str(clip) not in muted and _has_audio(clip):
             audio = f"[{i}:a]atrim=start={start}:duration={length},asetpts=PTS-STARTPTS"
