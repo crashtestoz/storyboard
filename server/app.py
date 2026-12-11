@@ -53,8 +53,17 @@ Routes
 ``POST /api/server-settings``   set the global projects folder ``{dataDir}``
                                  (takes effect on restart) and/or the Storyboard
                                  AD's optional web search URL ``{searchUrl}``
-                                 (takes effect immediately) — read back from
+                                 or the archive folder ``{archiveDir}``
+                                 (take effect immediately) — read back from
                                  /api/info
+``GET  /api/archive``           the archive folder and the projects in it
+``POST /api/archive/plan``      what archiving ``{slug}`` keeps and frees
+``POST /api/archive/project``   archive ``{slug, confirmName}``: keep what the
+                                video is made from, drop renders, move it out
+``POST /api/archive/restore``   bring ``{folder}`` back into the projects folder
+``POST /api/archive/allow-access``  open the macOS Full Disk Access setting and
+                                show Python.app, when macOS blocks the archive
+                                folder (only from a browser on this Mac)
 ``POST /api/server-settings/restart``  restart the process onto the new folder
 ``GET  /media/<path>``          generated clips / frames / uploads
 """
@@ -78,6 +87,7 @@ from typing import Any
 
 from . import assemble as assembly
 from . import upscale as upscaling
+from . import archive as archiving
 from . import project_files
 from .backends.base import Backend
 from .orchestrator import Orchestrator
@@ -324,6 +334,17 @@ class Context:
         services = self.llm_services()
         return services.get(sid or self.default_llm) or services.get("none")
 
+    def archive_dir(self) -> Path | None:
+        """The folder archived projects go to (Settings -> General), read
+        from server-config.json on every call so saving it needs no restart.
+        None until one is chosen."""
+        cfg = self.ui_root / SERVER_CONFIG_NAME
+        try:
+            raw = str(json.loads(cfg.read_text()).get("archiveDir") or "").strip()
+        except (OSError, ValueError, AttributeError):
+            return None
+        return Path(raw) if raw else None
+
     def search_url(self) -> str:
         """The search engine URL the Storyboard AD may use for web research.
 
@@ -476,6 +497,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def _err(self, status: int, message: str) -> None:
         self._send_json({"error": message}, status)
+
+    def _macos_blocked(self, folder: Path | None) -> None:
+        """macOS privacy settings stop this server reading the archive folder."""
+        app = archiving.python_app()
+        self._send_json({
+            "error": f"macOS isn't letting Storyboard open {folder}. Give Python "
+                     "Full Disk Access, then restart Storyboard.",
+            "macosBlocked": True,
+            "pythonApp": str(app or ""),
+        }, 403)
 
     def _send_events(self, run) -> None:
         """Answer with a stream of newline-delimited JSON events.
@@ -669,6 +700,7 @@ class Handler(BaseHTTPRequestHandler):
                     "workspace": str(ctx.workspace),
                     "dataDir": str(ctx.data_dir),
                     "dataDirSource": ctx.data_dir_source,
+                    "archiveDir": str(ctx.archive_dir() or ""),
                     "search": {
                         "url": ctx.search_url(),
                         "overridden": bool(os.environ.get("SBV_SEARCH_URL", "").strip()),
@@ -806,6 +838,16 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/status":
             return self._send_json(ctx.orch.status())
+
+        if path == "/api/archive":
+            folder = ctx.archive_dir()
+            try:
+                projects = archiving.list_archived(folder) if folder else []
+            except PermissionError as err:
+                if archiving.macos_blocked(err):
+                    return self._macos_blocked(folder)
+                raise
+            return self._send_json({"archiveDir": str(folder or ""), "projects": projects})
 
         if path == "/api/system-load":
             from .hardware import system_load
@@ -1456,9 +1498,26 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/assemble":
             return self._assemble()
 
+        if path in ("/api/archive/plan", "/api/archive/project", "/api/archive/restore"):
+            try:
+                return self._archive(path)
+            except PermissionError as err:
+                if archiving.macos_blocked(err):
+                    return self._macos_blocked(ctx.archive_dir())
+                raise
+
+        if path == "/api/archive/allow-access":
+            # Opens windows on this Mac, so only a browser on this Mac may ask.
+            # A local browser reaches the server from one of the Mac's own
+            # addresses, so its address equals the one it connected to.
+            if self.client_address[0] != self.connection.getsockname()[0]:
+                return self._err(403, "Open Storyboard in a browser on the Mac running it to do this.")
+            app = archiving.open_access_settings()
+            return self._send_json({"ok": True, "pythonApp": str(app or "")})
+
         if path == "/api/server-settings":
             payload = self._read_json() or {}
-            if not {"dataDir", "searchUrl", "mfluxModel", "llmKey", "backend"} & set(payload):
+            if not {"dataDir", "searchUrl", "mfluxModel", "llmKey", "backend", "archiveDir"} & set(payload):
                 raise ValueError("nothing to save")
             if "llmKey" in payload:
                 forget_llm_health()
@@ -1487,6 +1546,17 @@ class Handler(BaseHTTPRequestHandler):
                     "active": str(target) == str(ctx.data_dir),
                     "overridden": ctx.data_dir_source in ("cli", "env"),
                 })
+            if "archiveDir" in payload:
+                raw = (payload.get("archiveDir") or "").strip()
+                if raw:
+                    target = archiving.check_folder(Path(raw), ctx.data_dir)
+                    try:
+                        target.mkdir(parents=True, exist_ok=True)
+                    except OSError as exc:
+                        raise ValueError(f"cannot use that folder: {exc}") from exc
+                    raw = str(target)
+                doc["archiveDir"] = raw
+                result["archiveDir"] = raw
             if "backend" in payload:
                 # Read once at startup (see __main__), so it takes effect on
                 # the restart the client asks for next. comfyui is left out:
@@ -1831,6 +1901,53 @@ class Handler(BaseHTTPRequestHandler):
                 "stale": self._staleness(slug, board),
             }
         )
+
+    def _archive(self, path: str) -> None:
+        """Plan, archive or restore a project (server/archive.py).
+
+        ``/api/archive/plan {slug}``: what archiving would keep and free.
+        ``/api/archive/project {slug, confirmName}``: archive it; the name
+        must be typed, as for Delete. ``/api/archive/restore {folder}``:
+        bring an archived project back.
+        """
+        ctx = self.ctx
+        payload = self._read_json() or {}
+        folder = ctx.archive_dir()
+        if folder is None:
+            raise ValueError("Choose an archive folder in Settings first.")
+        folder = archiving.check_folder(folder, ctx.data_dir)
+        def streamed(work) -> None:
+            # Progress goes out as events; a browser that leaves mid-copy
+            # doesn't stop the work, which is left to finish (or fail
+            # cleanly) rather than abandoned half-way.
+            def run(emit):
+                def say(event: dict[str, Any]) -> None:
+                    try:
+                        emit({"type": "progress", **event})
+                    except ClientGone:
+                        pass
+                return {"ok": True, **work(say)}
+            self._send_events(run)
+
+        if path == "/api/archive/restore":
+            name = str(payload.get("folder") or "")
+            return streamed(lambda say: archiving.restore(folder, name, ctx.data_dir, progress=say))
+        slug = str(payload.get("slug") or "")
+        if not slug:
+            raise ValueError("slug is required")
+        board = ctx.store.load(slug)
+        project = ctx.store.project_dir(slug)
+        if path == "/api/archive/plan":
+            p = archiving.plan(project, board)
+            return self._send_json({"keptFiles": len(p["keep"]), "keptBytes": p["keptBytes"],
+                                    "droppedFiles": len(p["drop"]), "freedBytes": p["freedBytes"],
+                                    "droppedByFolder": p["droppedByFolder"],
+                                    "archiveDir": str(folder)})
+        if ctx.orch.busy or ctx.orch.stills_busy or ctx.orch.status()["projectBatch"]["active"]:
+            raise RuntimeError("Wait for rendering to finish before archiving a project.")
+        if not board.get("name") or payload.get("confirmName") != board["name"]:
+            raise ValueError("Type the exact project name to confirm archiving.")
+        return streamed(lambda say: archiving.archive(project, folder, progress=say))
 
     def _assemble(self) -> None:
         """Join this board's clips into one video, on demand.

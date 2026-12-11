@@ -3061,3 +3061,13 @@ textarea.ta-compact {
 .video-import-table td { vertical-align: top; }
 .video-import-table details { min-width: 230px; }
 .video-import-table textarea { width: 100%; margin: var(--sp-2) 0; }
+
+/* Settings -> General -> Archive: one row per archived project. */
+/* Open dialog: archived projects, below the projects themselves. */
+.open-section { margin: var(--sp-4) 0 var(--sp-2); font-weight: 600; color: var(--text-faint); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.04em; }
+.open-row.archived { cursor: default; }
+.open-row.archived .progress-track { margin-top: var(--sp-2); height: 6px; }
+.archive-progress { margin-top: var(--sp-2); }
+.archive-progress .progress-track { height: 6px; }
+.archive-access { display: flex; flex-direction: column; gap: var(--sp-2); font-size: 0.9em; }
+.archive-access-steps { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: var(--sp-1); }

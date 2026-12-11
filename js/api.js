@@ -152,6 +152,17 @@ const API = {
   restartServer: () => req("POST", "/api/server-settings/restart"),
   setBackend: (backend) => req("POST", "/api/server-settings", { backend }),
 
+  // Archived projects (server/archive.py). The folder is read fresh on each
+  // call, so saving it needs no restart.
+  setArchiveDir: (archiveDir) => req("POST", "/api/server-settings", { archiveDir }),
+  archived: () => req("GET", "/api/archive"),
+  archivePlan: (slug) => req("POST", "/api/archive/plan", { slug }),
+  // Both answer with progress events while files copy (see reqEvents).
+  archiveProject: (slug, confirmName, onEvent) =>
+    reqEvents("/api/archive/project", { slug, confirmName }, onEvent),
+  restoreArchived: (folder, onEvent) => reqEvents("/api/archive/restore", { folder }, onEvent),
+  allowArchiveAccess: () => req("POST", "/api/archive/allow-access", {}),
+
   // Also saved to server-config.json, but read fresh on every chat turn —
   // no restart needed. An empty string disables web search again.
   setSearchUrl: (searchUrl) => req("POST", "/api/server-settings", { searchUrl }),

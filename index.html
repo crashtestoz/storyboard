@@ -357,6 +357,32 @@
         </section>
 
         <section>
+        <div class="card-heading"><span class="card-heading-title">Archive</span><span class="card-heading-desc">move a finished project out, keeping what its video is made from</span></div>
+        <div class="field">
+          <label for="archiveDirInput">Archive folder</label>
+          <div class="rename-row">
+            <input type="text" id="archiveDirInput" autocomplete="off" spellcheck="false" placeholder="/Volumes/Media/storyboard-archive">
+            <button class="btn btn-sm" id="btnSaveArchiveDir" type="button">Save</button>
+          </div>
+          <div class="field-note">
+            Must be outside the projects folder. Archiving keeps the board (every prompt, seed and
+            setting), references, sound, spoken dialogue, notes and scripts, <code>final.mp4</code>,
+            and each rendered scene's clip and upscale. Other frames, upscale+raw mixes, takes and
+            other cut versions are deleted. Archived projects are listed under <b>Open</b>, where
+            they can be restored.
+          </div>
+        </div>
+        <div class="rename-row" style="margin-top:var(--sp-2)">
+          <button class="btn btn-sm" id="btnArchiveProject" type="button">Archive this project…</button>
+        </div>
+        <div class="field-note" id="archiveNote"></div>
+        <div class="archive-progress" id="archiveProgress" hidden>
+          <div class="field-note" id="archiveProgressText"></div>
+          <div class="progress-track"><div class="progress-fill" id="archiveProgressFill" style="width:0%"></div></div>
+        </div>
+        </section>
+
+        <section>
         <div class="card-heading"><span class="card-heading-title">Prompt rewriting</span><span class="card-heading-desc">the 🪄 button</span></div>
         <div class="field">
           <label for="llmService">LLM service <span class="hint-inline">used by this project · services are shared by every project on this Mac</span></label>

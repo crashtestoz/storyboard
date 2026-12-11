@@ -1773,6 +1773,8 @@ function wireChrome() {
   $("#btnRename").addEventListener("click", renameProject);
   $("#btnDeleteBoard").addEventListener("click", deleteProject);
   $("#btnSaveDataDir").addEventListener("click", saveDataDirAndRestart);
+  $("#btnSaveArchiveDir").addEventListener("click", saveArchiveDir);
+  $("#btnArchiveProject").addEventListener("click", archiveProject);
   $("#backendSelect").addEventListener("change", paintBackendButton);
   $("#btnSaveBackend").addEventListener("click", saveBackendAndRestart);
   // Saved as soon as you leave the field or press Enter — no Save button.
@@ -2158,6 +2160,7 @@ function paintOpenList() {
   host.innerHTML = "";
   if (!state.boards.length) {
     host.appendChild(el("div", "empty-state", "No storyboards yet — use New."));
+    paintOpenArchived(host);
     return;
   }
   // Two projects can carry the same name, so the row has to say what each one
@@ -2207,6 +2210,7 @@ function paintOpenList() {
     row.addEventListener("click", () => act.click());
     host.appendChild(row);
   });
+  paintOpenArchived(host);
 }
 
 /* ==========================================================================
@@ -2443,6 +2447,7 @@ function openSettings() {
   $("#btnRename").disabled = true;
   $("#btnDeleteBoard").disabled = !state.board || state.deletingBoard;
   paintDataDir();
+  paintArchive();
   paintBackend();
   paintSearchUrl();
   initializeSettingsTabs();
@@ -3203,6 +3208,245 @@ function paintDataDir() {
       "that flag/variable is removed from however this server is launched."
     : "";
   warn.classList.toggle("field-warn", overridden);
+}
+
+/* Settings -> General -> Archive (server/archive.py). */
+function sizeLabel(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)} GB`;
+  if (n >= 1e6) return `${Math.round(n / 1e6)} MB`;
+  return `${Math.max(1, Math.round(n / 1e3))} KB`;
+}
+
+async function paintArchive() {
+  const dir = (state.info && state.info.archiveDir) || "";
+  $("#archiveDirInput").value = dir;
+  $("#btnArchiveProject").disabled = !dir || !state.board || state.deletingBoard;
+  const note = $("#archiveNote");
+  note.replaceChildren();
+  if (!dir) {
+    note.textContent = "Choose an archive folder to turn on archiving.";
+    return;
+  }
+  try {
+    await API.archived();
+  } catch (err) {
+    note.appendChild(err.payload && err.payload.macosBlocked ? archiveAccessHelp(dir)
+      : el("div", "field-warn", `Couldn't read the archive folder: ${err.message}`));
+  }
+}
+
+/* macOS refused the archive folder: Python, which runs this server in the
+   background, has no window to ask from, so it needs Full Disk Access. */
+function archiveAccessHelp(dir) {
+  const box = el("div", "archive-access field-warn");
+  box.appendChild(el("div", "", `macOS is blocking Storyboard from ${dir}. To allow it:`));
+  const steps = el("ol", "archive-access-steps");
+  for (const text of [
+    "Click Open the macOS setting. System Settings opens at Full Disk Access, and a Finder window shows Python.",
+    "Drag Python from that Finder window into the Full Disk Access list, and make sure its switch is on. macOS asks for your password.",
+    "Click Restart Storyboard.",
+  ]) steps.appendChild(el("li", "", text));
+  box.appendChild(steps);
+  const row = el("div", "rename-row");
+  const open = el("button", "btn btn-sm", "Open the macOS setting");
+  open.type = "button";
+  open.addEventListener("click", async () => {
+    try {
+      await API.allowArchiveAccess();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+  const restart = el("button", "btn btn-sm", "Restart Storyboard");
+  restart.type = "button";
+  restart.addEventListener("click", async () => {
+    restart.disabled = true;
+    try {
+      await API.restartServer();
+      await reloadWhenServerIsBack();
+    } catch (err) {
+      toast(`Could not restart: ${err.message}`, "error");
+      restart.disabled = false;
+    }
+  });
+  row.append(open, restart);
+  box.appendChild(row);
+  return box;
+}
+
+/* The bar under the Archive button while files copy. `what` is "Archiving"
+   or "Restoring"; event is a progress event from server/archive.py, or null
+   to hide the bar. */
+function showArchiveProgress(what, name, event) {
+  const box = $("#archiveProgress");
+  box.hidden = !event;
+  if (!event) return;
+  const { text, pct } = archiveProgressLabel(what, name, event);
+  $("#archiveProgressText").textContent = text;
+  $("#archiveProgressFill").style.width = `${pct}%`;
+}
+
+function archiveProgressLabel(what, name, event) {
+  let text;
+  let pct = 100;
+  if (event.stage === "removing") {
+    text = `${what} “${name}”: copied and checked; removing the project folder…`;
+  } else if (!event.files) {
+    pct = 0;
+    text = `${what} “${name}”: starting…`;
+  } else {
+    pct = event.totalBytes ? Math.floor((100 * event.bytes) / event.totalBytes) : 0;
+    text = `${what} “${name}”: copying and checking file ${event.file} of ${event.files} ` +
+           `(${sizeLabel(event.totalBytes / 2)} in all) · ${pct}%`;
+  }
+  return { text, pct };
+}
+
+async function saveArchiveDir() {
+  const path = $("#archiveDirInput").value.trim();
+  const btn = $("#btnSaveArchiveDir");
+  btn.disabled = true;
+  try {
+    const r = await API.setArchiveDir(path);
+    state.info.archiveDir = r.archiveDir || "";
+    toast(r.archiveDir ? `Archive folder saved: ${r.archiveDir}` : "Archive folder cleared.");
+    paintArchive();
+  } catch (err) {
+    toast(`Archive folder not saved: ${err.message}`, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function archiveProject() {
+  if (!state.board || state.deletingBoard) return;
+  const { board, slug } = state;
+  if (boardBusyReason() || state.status?.projectBatch?.active) {
+    toast("Wait for rendering to finish before archiving a project.", "warn");
+    return;
+  }
+  const btn = $("#btnArchiveProject");
+  btn.disabled = true;
+  try {
+    await saveNow();
+    const plan = await API.archivePlan(slug);
+    const dropped = Object.entries(plan.droppedByFolder || {})
+      .slice(0, 4).map(([k, v]) => `${k} ${sizeLabel(v)}`).join(", ");
+    const typed = prompt(
+      `Archive “${board.name}” to ${plan.archiveDir}?\n\n` +
+      `Kept (${plan.keptFiles} files, ${sizeLabel(plan.keptBytes)}): the board, references, sound, ` +
+      `spoken dialogue, notes and scripts, final.mp4, and each rendered scene's clip and upscale.\n\n` +
+      `Deleted for good (${plan.droppedFiles} files, frees ${sizeLabel(plan.freedBytes)}): the scenes' ` +
+      `other frames, upscale+raw mixes, takes, other cut versions and media in work/` +
+      `${dropped ? ` (${dropped})` : ""}.\n\n` +
+      `The project leaves the projects list; it is listed under Open, where Restore brings it back.\n\n` +
+      `Type the exact project name to continue:`, "");
+    if (typed === null) return;
+    if (typed !== board.name) {
+      toast("Name did not match. Nothing was archived.", "warn");
+      return;
+    }
+    state.deletingBoard = true;
+    clearTimeout(state.saveTimer);
+    await Promise.allSettled([...state.pendingSaves]);
+    showArchiveProgress("Archiving", board.name, { stage: "copying", file: 0, files: plan.keptFiles,
+                                                   bytes: 0, totalBytes: 2 * plan.keptBytes });
+    const r = await API.archiveProject(slug, typed, (e) => showArchiveProgress("Archiving", board.name, e));
+    showArchiveProgress("Archiving", board.name, null);
+    stopPolling();
+    state.slug = null;
+    state.board = null;
+    state.dirty = false;
+    try { localStorage.removeItem(LAST_OPENED_KEY); } catch { /* optional storage */ }
+    clearPersistedChat(slug);
+    alert(`Archived “${board.name}” to ${r.archive}.\n\n${r.kept} files kept (${sizeLabel(r.keptBytes)}); ` +
+          `${sizeLabel(r.freedBytes)} freed.`);
+    window.location.reload();
+  } catch (err) {
+    state.deletingBoard = false;
+    showArchiveProgress("Archiving", board.name, null);
+    toast(`Archive failed: ${err.message}`, "error");
+  } finally {
+    btn.disabled = !state.board || state.deletingBoard;
+  }
+}
+
+/* Restore an archived project from the Open dialog, with its progress shown
+   in its own row; the restored project then appears in the list above. */
+async function restoreArchived(item, row, btn) {
+  if (!confirm(`Restore “${item.name}” to the projects folder?\n\nScenes that were rendered come ` +
+               `back rendered, with their upscales; final.mp4 is kept. Upscale+raw mixes are ` +
+               `remade at the next assembly.`)) return;
+  for (const b of $("#openList").querySelectorAll(".open-row.archived button")) b.disabled = true;
+  const label = el("div", "open-meta");
+  const track = el("div", "progress-track");
+  const fill = el("div", "progress-fill");
+  fill.style.width = "0%";
+  track.appendChild(fill);
+  row.querySelector(".open-main").append(label, track);
+  const show = (event) => {
+    const { text, pct } = archiveProgressLabel("Restoring", item.name, event);
+    label.textContent = text;
+    fill.style.width = `${pct}%`;
+  };
+  show({ stage: "copying", file: 0, files: 0 });
+  try {
+    const r = await API.restoreArchived(item.folder, show);
+    const unlocked = r.unlocked && r.unlocked.length
+      ? ` Unlocked scene${r.unlocked.length === 1 ? "" : "s"} ${r.unlocked.join(", ")} so they can render.` : "";
+    const redo = r.reset.length ? ` ${r.reset.length} scene(s) need rendering.` : "";
+    toast(`Restored “${r.name}”.${redo}${unlocked}`);
+    await openDialog();
+    renderBoardPicker();
+  } catch (err) {
+    label.remove();
+    track.remove();
+    for (const b of $("#openList").querySelectorAll(".open-row.archived button")) b.disabled = false;
+    toast(`Restore failed: ${err.message}`, "error");
+  }
+}
+
+/* The Open dialog's "Archived" section, under the projects. Says nothing
+   when no archive folder is set. */
+async function paintOpenArchived(host) {
+  const dir = (state.info && state.info.archiveDir) || "";
+  if (!dir) return;
+  // The list can be repainted while this waits; only the latest paint adds.
+  const ticket = String((Number(host.dataset.archivePaint) || 0) + 1);
+  host.dataset.archivePaint = ticket;
+  let list;
+  try {
+    list = await API.archived();
+  } catch (err) {
+    if (host.dataset.archivePaint !== ticket) return;
+    host.appendChild(el("div", "open-section", "Archived"));
+    host.appendChild(el("div", "open-meta", err.payload && err.payload.macosBlocked
+      ? "macOS is blocking the archive folder; see Settings → General → Archive."
+      : `Couldn't read the archive folder: ${err.message}`));
+    return;
+  }
+  if (host.dataset.archivePaint !== ticket || !list.projects.length) return;
+  host.appendChild(el("div", "open-section", `Archived · ${list.archiveDir}`));
+  for (const item of list.projects) {
+    const row = el("div", "open-row archived");
+    const main = el("div", "open-main");
+    const title = el("div", "open-name");
+    title.appendChild(el("span", null, item.name));
+    title.appendChild(el("span", "open-tag", "archived"));
+    main.appendChild(title);
+    const when = (item.archivedAt || "").slice(0, 10);
+    main.appendChild(el("div", "open-meta",
+      `archived ${when || "?"} · ${sizeLabel(item.keptBytes)}` +
+      `${item.freedBytes ? ` · ${sizeLabel(item.freedBytes)} of renders deleted` : ""}`));
+    main.appendChild(el("div", "open-path", `${list.archiveDir}/${item.folder}`));
+    row.appendChild(main);
+    const btn = el("button", "btn btn-sm", "Restore");
+    btn.type = "button";
+    btn.addEventListener("click", () => restoreArchived(item, row, btn));
+    row.appendChild(btn);
+    host.appendChild(row);
+  }
 }
 
 function paintBackend() {
