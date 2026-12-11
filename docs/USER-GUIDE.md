@@ -642,6 +642,7 @@ Open **⚙ Settings**. These settings affect the whole project, except where not
 | **Aspect ratio** | Shape of the picture: widescreen, square, vertical and more. |
 | **Frame size** | Resolution. Smaller renders much faster. Use small sizes while you work. |
 | **Upscale the final video** | Appears when the frame size is 768p. Makes the finished video bigger and sharper: 1080p, 2K or 4K. **AI upscale** (Real-ESRGAN) adds detail but works one frame at a time, so fine detail can shimmer (a 3-minute video takes about 3½ hours more). **AI video upscale (SeedVR2)** looks at whole runs of frames together, so detail holds still; it goes up to 2K, runs when you assemble, takes about 6 seconds a frame (roughly 7½ hours the first time for a 3-minute video) and needs a Mac with 128 GB of memory. Install it with `setup/add.sh seedvr2`; once installed it is the method a new board starts with. **Simple resize** is quick but only makes it bigger. |
+| **Mix in the raw render** | Appears with **AI video upscale (SeedVR2)**. SeedVR2 can leave faces looking painted, as if under heavy matte make-up, so this mixes some of each scene's own render back into its upscaled clip: 50% unless you choose otherwise (25–75%, or **None** for SeedVR2 alone). It takes seconds a scene when you assemble, and changing the amount needs no new upscale or render. |
 | **Default steps** | Starting quality for new shots. |
 | **Render drafts** | Fast and rough, keeping the same movement as the final. Switch off for your final pass. |
 
