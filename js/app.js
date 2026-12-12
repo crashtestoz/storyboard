@@ -4331,6 +4331,7 @@ function paintLive() {
   $("#btnBatchRender").disabled = busy || stillsBusy || !state.info.backend.healthy;
   $("#btnAssemble").disabled = busy || stillsBusy;
   $("#btnStop").disabled = !busy && !stillsBusy;
+  paintRenderTitle();
   document.querySelectorAll(".seed-progress").forEach((line) => {
     const sweep = seedSweepFor(line.dataset.shot);
     if (!sweep) return;
@@ -4530,7 +4531,7 @@ function paintRenderHint() {
     : autoCount
     ? ` ${autoCount} missing or stale dialogue take${autoCount === 1 ? "" : "s"} will be generated automatically before rendering.`
     : "";
-  $("#btnRender").title = pending.length
+  $("#btnRender").dataset.hint = pending.length
     ? `Renders ${pending.length} of ${shots().length} shot(s)` +
       (changed
         ? `, ${changed} of them because the board changed since they were rendered`
@@ -4539,6 +4540,57 @@ function paintRenderHint() {
       "from what the board says now is left alone." + blockerHint
     : "Every shot is already a render of what the board says now — this just " +
       "joins the clips into the final video." + blockerHint;
+  paintRenderTitle();
+}
+
+/* The Render all tooltip leads with what the server is working on right now,
+   as Project – Scene – Step, so hovering the (disabled) button answers
+   "what's rendering?" even when the job belongs to another project. */
+function paintRenderTitle() {
+  const btn = $("#btnRender");
+  const now = nowWorkingOn();
+  const hint = btn.dataset.hint || "";
+  btn.title = now ? `Working on now: ${now}\n\n${hint}` : hint;
+}
+
+function nowWorkingOn() {
+  const s = state.status;
+  if (!s) return "";
+  const lines = [];
+  const sceneOf = (slug, shotId, order) => {
+    if (!shotId) return "";
+    if (slug === state.slug) {
+      const i = shots().findIndex((raw) => raw.id === shotId);
+      if (i >= 0) return `Scene ${i + 1}`;
+    }
+    const k = (order || []).indexOf(shotId);
+    return k >= 0 ? `scene ${k + 1} of ${order.length} in this render` : "";
+  };
+  if (s.busy) {
+    const project = boardName(s.slug);
+    const batch = s.projectBatch && s.projectBatch.active && s.projectBatch.total
+      ? ` (project ${(s.projectBatch.done || []).length + 1} of ${s.projectBatch.total.length})`
+      : "";
+    const a = s.assembly;
+    if (a && a.state === "running" && a.message) {
+      // The assembly message already names the scene ("AI upscaling scene 2
+      // (2 of 3): frame 88 of 124") or the whole board ("Joining the clips").
+      lines.push(`${project}${batch} – ${a.message}`);
+    } else {
+      const run = (s.runs || {})[s.currentShotId] || {};
+      const step = run.phase || run.status || s.operation || "working";
+      const pct = run.status === "running" && run.progress ? ` ${Math.round(run.progress)}%` : "";
+      lines.push([`${project}${batch}`, sceneOf(s.slug, s.currentShotId, s.order), `${step}${pct}`]
+        .filter(Boolean).join(" – "));
+    }
+  }
+  const st = s.stills;
+  if (st && st.busy) {
+    const what = st.kind === "reference" ? "reference image" : "image";
+    lines.push([boardName(st.slug), sceneOf(st.slug, st.shotId),
+      `${what}${st.phase ? ` (${st.phase})` : ""}`].filter(Boolean).join(" – "));
+  }
+  return lines.join("\n");
 }
 
 function paintMeta() {
