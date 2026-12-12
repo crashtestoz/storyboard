@@ -1115,6 +1115,22 @@
     </defs>
   </svg>
 
+  <!-- In place of the browser's confirm/prompt/alert: see ask() in app.js. -->
+  <div id="askDialog" class="modal ask-modal" hidden>
+    <div class="modal-card ask-card" role="dialog" aria-modal="true" aria-labelledby="askTitle">
+      <div class="modal-head">
+        <span id="askTitle"></span>
+        <div class="header-spacer"></div>
+        <button class="btn btn-ghost btn-sm" id="askClose" type="button">Close</button>
+      </div>
+      <div class="modal-body ask-body" id="askBody"></div>
+      <div class="modal-foot ask-foot">
+        <button class="btn btn-sm btn-ghost" id="askCancel" type="button">Cancel</button>
+        <button class="btn btn-sm btn-primary" id="askOk" type="button">OK</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast" hidden></div>
 
   <script src="js/api.js"></script>

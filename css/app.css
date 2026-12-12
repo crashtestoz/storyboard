@@ -1839,6 +1839,15 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
    so the modal has to opt out explicitly or it is permanently visible. */
 .modal[hidden] { display: none !important; }
 
+/* ask(): a question in the same card as the Open dialog, above any other dialog. */
+.ask-modal { z-index: 120; }
+.modal-card.ask-card { width: min(560px, 100%); }
+.modal-body.ask-body { display: block; font-size: var(--fs-sm, 0.95em); line-height: 1.5; }
+.ask-body p { margin: 0 0 var(--sp-3); white-space: pre-line; overflow-wrap: anywhere; }
+.ask-body p:last-child { margin-bottom: 0; }
+.ask-body input { width: 100%; margin-top: var(--sp-1); }
+.modal-foot.ask-foot { display: flex; justify-content: flex-end; gap: var(--sp-2); }
+
 /* --- cast ---------------------------------------------------------------- */
 .cast-list { display: flex; flex-direction: column; gap: var(--sp-2); }
 

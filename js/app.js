@@ -542,6 +542,103 @@ function toast(msg, kind = "info") {
   }, kind === "error" ? 8000 : 3500);
 }
 
+/* --- dialogs: close on the backdrop only when the click starts there ------ */
+
+/* Every dialog (.modal) closes when its dark backdrop is clicked. A text
+   selection dragged out of a box, or a press that starts inside the card and
+   is let go outside it, also ends in a click on the backdrop, which closed
+   Settings mid-edit. Captured ahead of each dialog's own handler, such a
+   click is dropped unless the press also began on that same backdrop. */
+let pressedOn = null;
+document.addEventListener("mousedown", (e) => { pressedOn = e.target; }, true);
+document.addEventListener("click", (e) => {
+  const t = e.target;
+  if (t instanceof Element && t.classList.contains("modal") && pressedOn !== t) {
+    e.stopImmediatePropagation();
+  }
+}, true);
+
+/* --- ask: the app's own confirm / prompt / alert ------------------------- */
+
+/* Shows a question in a dialog styled like Open, and resolves with the answer:
+     ask({ title, message, okLabel, danger })            -> true / false
+     ask({ title, message, input: "default" })           -> the text, or null
+     ask({ title, message, alert: true })                -> undefined (OK only)
+   `message` may hold blank lines between paragraphs. Enter answers OK, and
+   Escape, Close or a click outside answers Cancel. A second question waits
+   for the first to be answered. */
+let askQueue = Promise.resolve();
+
+function ask(opts) {
+  const run = askQueue.then(() => askNow(opts));
+  askQueue = run.catch(() => {});
+  return run;
+}
+
+function askNow({ title = "Storyboard", message = "", okLabel, cancelLabel = "Cancel",
+                  danger = false, input = undefined, placeholder = "", alert = false } = {}) {
+  return new Promise((resolve) => {
+    const modal = $("#askDialog");
+    const body = $("#askBody");
+    const ok = $("#askOk");
+    const cancel = $("#askCancel");
+    $("#askTitle").textContent = title;
+    body.replaceChildren();
+    for (const para of String(message).split(/\n\s*\n/)) {
+      if (para.trim()) body.appendChild(el("p", null, para.trim()));
+    }
+    let field = null;
+    if (input !== undefined) {
+      field = el("input", "input");
+      field.type = "text";
+      field.value = input ?? "";
+      field.placeholder = placeholder;
+      field.autocomplete = "off";
+      field.spellcheck = false;
+      body.appendChild(field);
+    }
+    ok.textContent = okLabel || "OK";
+    ok.className = `btn btn-sm ${danger ? "btn-danger" : "btn-primary"}`;
+    cancel.textContent = cancelLabel;
+    cancel.hidden = alert;
+    const before = document.activeElement;
+    modal.hidden = false;
+    (field || ok).focus();
+    if (field) field.select();
+
+    let pressedBackdrop = false;
+    const finish = (yes) => {
+      modal.hidden = true;
+      window.removeEventListener("keydown", onKey, true);
+      modal.removeEventListener("mousedown", onDown);
+      modal.removeEventListener("click", onBackdrop);
+      ok.onclick = cancel.onclick = $("#askClose").onclick = null;
+      if (before && typeof before.focus === "function") before.focus();
+      if (alert) resolve(undefined);
+      else if (field) resolve(yes ? field.value : null);
+      else resolve(yes);
+    };
+    // Captured on window, ahead of the other dialogs' Escape handlers, so
+    // Escape here doesn't also close the Settings dialog underneath.
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); finish(false); }
+      else if (e.key === "Enter" && !e.isComposing) {
+        // Enter on a focused Cancel or Close button presses that button instead.
+        if (e.target === cancel || e.target === $("#askClose")) return;
+        e.preventDefault(); e.stopImmediatePropagation(); finish(true);
+      }
+    };
+    const onDown = (e) => { pressedBackdrop = e.target === modal; };
+    const onBackdrop = (e) => { if (e.target === modal && pressedBackdrop) finish(false); };
+    window.addEventListener("keydown", onKey, true);
+    modal.addEventListener("mousedown", onDown);
+    modal.addEventListener("click", onBackdrop);
+    ok.onclick = () => finish(true);
+    cancel.onclick = () => finish(false);
+    $("#askClose").onclick = () => finish(false);
+  });
+}
+
 /* --- persistence --------------------------------------------------------- */
 
 function markDirty() {
@@ -1278,7 +1375,8 @@ async function runBoardAction(action) {
   }
   if (action.tool === "delete_board") {
     const name = boardName(action.slug);
-    if (!confirm(`Storyboard AD wants to delete storyboard “${name}”.\n\nThis cannot be undone in the app. Videos and reference files will remain on disk.`)) {
+    if (!(await ask({ title: "Delete storyboard", danger: true, okLabel: "Delete",
+                      message: `Storyboard AD wants to delete storyboard “${name}”.\n\nThis cannot be undone in the app. Videos and reference files will remain on disk.` }))) {
       throw new Error("deletion cancelled");
     }
     if (action.slug === state.slug) {
@@ -1750,7 +1848,8 @@ function wireChrome() {
   });
 
   $("#btnNewBoard").addEventListener("click", async () => {
-    const name = prompt("Name for the new storyboard:", "Untitled storyboard");
+    const name = await ask({ title: "New storyboard", message: "Name for the new storyboard:",
+                             input: "Untitled storyboard", okLabel: "Create" });
     if (!name) return;
     const { slug, board } = await API.createBoard(name);
     state.boards.unshift({ slug, name: board.name, shots: 0 });
@@ -2094,18 +2193,18 @@ function wireChrome() {
   let stepsPromptTimer = null;
   $("#defSteps").addEventListener("change", (e) => {
     clearTimeout(stepsPromptTimer);
-    stepsPromptTimer = setTimeout(() => {
+    stepsPromptTimer = setTimeout(async () => {
       const steps = Number(e.target.value);
       // Locked scenes keep the steps they were rendered at.
       const all = shots().filter((s) => !s.locked);
       if (!steps || !all.some((s) => s.steps !== steps)) return;
       const n = all.length;
-      if (!confirm(
-        `Also set ${steps} steps on all ${n} unlocked scene${n === 1 ? "" : "s"}?\n\n` +
-        "OK updates every unlocked scene (locked ones keep theirs). Cancel " +
-        "keeps each scene's own steps; " +
-        "the new default applies to scenes you add."
-      )) return;
+      if (!(await ask({
+        title: "Steps for every scene", okLabel: "Update scenes", cancelLabel: "Keep their own",
+        message: `Also set ${steps} steps on all ${n} unlocked scene${n === 1 ? "" : "s"}?\n\n` +
+          "Update scenes changes every unlocked scene (locked ones keep theirs). Keep their own " +
+          "leaves each scene's steps as they are; the new default applies to scenes you add.",
+      }))) return;
       for (const s of all) s.steps = steps;
       markDirty();
       render();
@@ -2919,7 +3018,8 @@ async function saveTtsServiceFromForm() {
 async function deleteTtsService() {
   const id = $("#ttsEditor").dataset.editing;
   const service = ttsConfigs().find((s) => s.id === id);
-  if (!service || !confirm(`Delete the speech engine “${service.label}”?`)) return;
+  if (!service || !(await ask({ title: "Delete speech engine", danger: true, okLabel: "Delete",
+                                message: `Delete the speech engine “${service.label}”?` }))) return;
   try {
     await applyTtsServices(ttsConfigs().filter((s) => s.id !== id).map((s) => ({ ...s })));
     if (state.board && (state.board.defaults.tts || "none") === id) {
@@ -3119,7 +3219,8 @@ async function saveStillsEngineFromForm() {
 async function deleteStillsEngine() {
   const id = $("#stillsEditor").dataset.editing;
   const engine = mfluxConfigs().find((e) => e.id === id);
-  if (!engine || !confirm(`Delete the still engine “${engine.label}”?`)) return;
+  if (!engine || !(await ask({ title: "Delete still engine", danger: true, okLabel: "Delete",
+                               message: `Delete the still engine “${engine.label}”?` }))) return;
   try {
     await applyMfluxEngines(mfluxConfigs().filter((e) => e.id !== id).map((e) => ({ ...e })));
     if (state.board && state.board.defaults.stillsEngine === id) {
@@ -3186,7 +3287,8 @@ async function saveLlmServiceFromForm() {
 async function deleteLlmService() {
   const id = $("#llmEditor").dataset.editing;
   const service = llmConfigs().find((s) => s.id === id);
-  if (!service || !confirm(`Delete the LLM service “${service.label}”?`)) return;
+  if (!service || !(await ask({ title: "Delete LLM service", danger: true, okLabel: "Delete",
+                                message: `Delete the LLM service “${service.label}”?` }))) return;
   try {
     await applyLlmServices(llmConfigs().filter((s) => s.id !== id).map((s) => ({ ...s })));
     if (state.board && (state.board.defaults.llm || state.info.llm.default) === id) {
@@ -3342,7 +3444,8 @@ async function archiveProject() {
     const plan = await API.archivePlan(slug);
     const dropped = Object.entries(plan.droppedByFolder || {})
       .slice(0, 4).map(([k, v]) => `${k} ${sizeLabel(v)}`).join(", ");
-    const typed = prompt(
+    const typed = await ask({ title: "Archive project", okLabel: "Archive", danger: true, input: "",
+      placeholder: board.name, message:
       `Archive “${board.name}” to ${plan.archiveDir}?\n\n` +
       `Kept (${plan.keptFiles} files, ${sizeLabel(plan.keptBytes)}): the board, references, sound, ` +
       `spoken dialogue, notes and scripts, final.mp4, and each rendered scene's clip and upscale.\n\n` +
@@ -3350,7 +3453,7 @@ async function archiveProject() {
       `other frames, upscale+raw mixes, takes, other cut versions and media in work/` +
       `${dropped ? ` (${dropped})` : ""}.\n\n` +
       `The project leaves the projects list; it is listed under Open, where Restore brings it back.\n\n` +
-      `Type the exact project name to continue:`, "");
+      `Type the exact project name to continue:` });
     if (typed === null) return;
     if (typed !== board.name) {
       toast("Name did not match. Nothing was archived.", "warn");
@@ -3369,8 +3472,9 @@ async function archiveProject() {
     state.dirty = false;
     try { localStorage.removeItem(LAST_OPENED_KEY); } catch { /* optional storage */ }
     clearPersistedChat(slug);
-    alert(`Archived “${board.name}” to ${r.archive}.\n\n${r.kept} files kept (${sizeLabel(r.keptBytes)}); ` +
-          `${sizeLabel(r.freedBytes)} freed.`);
+    await ask({ title: "Archived", alert: true,
+                message: `Archived “${board.name}” to ${r.archive}.\n\n${r.kept} files kept ` +
+                         `(${sizeLabel(r.keptBytes)}); ${sizeLabel(r.freedBytes)} freed.` });
     window.location.reload();
   } catch (err) {
     state.deletingBoard = false;
@@ -3384,9 +3488,10 @@ async function archiveProject() {
 /* Restore an archived project from the Open dialog, with its progress shown
    in its own row; the restored project then appears in the list above. */
 async function restoreArchived(item, row, btn) {
-  if (!confirm(`Restore “${item.name}” to the projects folder?\n\nScenes that were rendered come ` +
-               `back rendered, with their upscales; final.mp4 is kept. Upscale+raw mixes are ` +
-               `remade at the next assembly.`)) return;
+  if (!(await ask({ title: "Restore project", okLabel: "Restore",
+                    message: `Restore “${item.name}” to the projects folder?\n\nScenes that were rendered ` +
+                             `come back rendered, with their upscales; final.mp4 is kept. Upscale+raw ` +
+                             `mixes are remade at the next assembly.` }))) return;
   for (const b of $("#openList").querySelectorAll(".open-row.archived button")) b.disabled = true;
   const label = el("div", "open-meta");
   const track = el("div", "progress-track");
@@ -3495,8 +3600,9 @@ async function reloadWhenServerIsBack() {
 
 async function saveBackendAndRestart() {
   const choice = $("#backendSelect").value;
-  if (!confirm(`Switch the render engine to ${choice} and restart the server ` +
-               `now?\n\nThis briefly drops every connection to this app.`)) {
+  if (!(await ask({ title: "Switch render engine", okLabel: "Switch and restart",
+                    message: `Switch the render engine to ${choice} and restart the server ` +
+                             `now?\n\nThis briefly drops every connection to this app.` }))) {
     return;
   }
   const btn = $("#btnSaveBackend");
@@ -3562,16 +3668,16 @@ async function deleteProject() {
     toast(boardBusyReason(), "warn");
     return;
   }
-  const typed = prompt(
-    `Delete storyboard “${board.name}”?\n\nThis removes its scene descriptions and settings. Rendered videos and reference files are kept.\n\nType the exact storyboard name to continue:`,
-    ""
-  );
+  const typed = await ask({ title: "Delete storyboard", okLabel: "Continue", danger: true, input: "",
+    placeholder: board.name,
+    message: `Delete storyboard “${board.name}”?\n\nThis removes its scene descriptions and settings. Rendered videos and reference files are kept.\n\nType the exact storyboard name to continue:` });
   if (typed === null) return;
   if (typed !== board.name) {
     toast("Name did not match. Nothing was deleted.", "warn");
     return;
   }
-  if (!confirm(`Permanently delete storyboard “${board.name}”?\n\nThis cannot be undone in the app. Videos and reference files will remain on disk.`)) return;
+  if (!(await ask({ title: "Delete storyboard", okLabel: "Delete for good", danger: true,
+                    message: `Permanently delete storyboard “${board.name}”?\n\nThis cannot be undone in the app. Videos and reference files will remain on disk.` }))) return;
   try {
     await deleteCurrentBoard(typed);
   } catch (err) {
@@ -3662,12 +3768,11 @@ async function saveDataDirAndRestart() {
   const path = $("#dataDirInput").value.trim();
   if (!path) return;
   if (
-    !confirm(
+    !(await ask({ title: "Change the projects folder", okLabel: "Save and restart", message:
       `Save "${path}" as the Storyboard data folder and restart the server ` +
         `now?\n\nThis briefly drops every connection to this app (any open ` +
         `tab). Projects are read directly from "${path}/". Existing project ` +
-        `files are not moved automatically.`
-    )
+        `files are not moved automatically.` }))
   ) {
     return;
   }
@@ -4971,13 +5076,10 @@ function setupFieldEditor() {
     if (fieldEditorKey) setBoardField(fieldEditorKey, e.target.value);
   });
   $("#fieldEditorClose").addEventListener("click", closeFieldEditor);
-  // Close on a backdrop click only when the press also started there — a
-  // text selection dragged out of the box would otherwise end on the backdrop
-  // and close the window mid-edit.
+  // Close on a backdrop click; a press that started inside the card never
+  // gets here (see "dialogs: close on the backdrop only…" near the top).
   const modal = $("#fieldEditor");
-  let pressedBackdrop = false;
-  modal.addEventListener("mousedown", (e) => { pressedBackdrop = e.target === modal; });
-  modal.addEventListener("click", (e) => { if (e.target === modal && pressedBackdrop) closeFieldEditor(); });
+  modal.addEventListener("click", (e) => { if (e.target === modal) closeFieldEditor(); });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !modal.hidden) closeFieldEditor();
   });
@@ -5384,11 +5486,10 @@ function renderCutSettings(host, busy) {
   const chain = el("button", "btn btn-sm", "Chain all scenes from their previous shot");
   chain.title = "Chains that already skip back to an earlier shot are kept";
   chain.disabled = busy || shots().length < 2;
-  chain.onclick = () => {
+  chain.onclick = async () => {
     const manual = shots().filter((s, i) => i > 0 && s.startRef && s.startRef.kind !== "chain");
-    if (manual.length && !confirm(
-      `${manual.length} shot(s) already have a manually chosen Start frame. Replace them with a chain from the previous shot?`
-    )) return;
+    if (manual.length && !(await ask({ title: "Chain all scenes", okLabel: "Replace them",
+      message: `${manual.length} shot(s) already have a manually chosen Start frame. Replace them with a chain from the previous shot?` }))) return;
     shots().forEach((s, i, all) => {
       // A chain that deliberately skips back past a cutaway is kept.
       const src = s.startRef && s.startRef.kind === "chain" ? shotIndex(s.startRef.from) : -1;
@@ -6265,10 +6366,9 @@ async function setAllShotsLocked(locked) {
     toast(locked ? "Every scene is already locked." : "No scenes are locked.");
     return;
   }
-  if (!locked && !confirm(
+  if (!locked && !(await ask({ title: "Unlock scenes", okLabel: "Unlock", message:
     `Unlock ${affected === 1 ? "the locked scene" : `all ${affected} locked scenes`}? ` +
-    "Render all will then re-render any that have changed since they were rendered."
-  )) return;
+    "Render all will then re-render any that have changed since they were rendered." }))) return;
   await saveNow();
   const r = await API.lockAll(state.slug, locked);
   state.board = r.board;
@@ -6288,7 +6388,7 @@ async function setShotLocked(id, locked) {
   render();
 }
 
-function moveShot(dragId, targetId = null, after = false) {
+async function moveShot(dragId, targetId = null, after = false) {
   if (!dragId || !state.board || !Array.isArray(state.board.shots)) return false;
   const from = shotIndex(dragId);
   if (from < 0) return false;
@@ -6305,12 +6405,15 @@ function moveShot(dragId, targetId = null, after = false) {
   if (refuseLockedShift(next)) return false;
   const was = state.board.shots;
   const broken = next.filter((s, i) => !chainProblem(s, was.indexOf(s), was) && chainProblem(s, i, next));
-  if (broken.length && !confirm(
-    `This move puts ${broken.length === 1 ? "a shot" : `${broken.length} shots`} before the shot ` +
-    `${broken.length === 1 ? "its" : "their"} Start frame is chained from ` +
-    `(${broken.map((s) => `“${s.title || "Untitled"}”`).join(", ")}). ` +
-    "Those chains will not render until fixed. Move anyway?"
-  )) return false;
+  if (broken.length) {
+    const yes = await ask({ title: "Move shot", okLabel: "Move anyway", message:
+      `This move puts ${broken.length === 1 ? "a shot" : `${broken.length} shots`} before the shot ` +
+      `${broken.length === 1 ? "its" : "their"} Start frame is chained from ` +
+      `(${broken.map((s) => `“${s.title || "Untitled"}”`).join(", ")}). ` +
+      "Those chains will not render until fixed. Move anyway?" });
+    // The board may have been reloaded or changed while the question was up.
+    if (!yes || !state.board || state.board.shots !== was) return false;
+  }
   state.board.shots = next;
   markDirty();
   render();
@@ -9635,11 +9738,12 @@ function versionBar({ owner, key, fields, apply, noun = "prompt" }) {
     refresh();
     toast(`${noun[0].toUpperCase()}${noun.slice(1)} saved as a version.`);
   });
-  del.addEventListener("click", () => {
+  del.addEventListener("click", async () => {
     const o = owner();
     const v = currentVersion(o, key, fields);
     if (!v) return;
-    if (v.rating && !confirm(`Delete this ${stars(v.rating)} version?`)) return;
+    if (v.rating && !(await ask({ title: "Delete version", danger: true, okLabel: "Delete",
+                                  message: `Delete this ${stars(v.rating)} version?` }))) return;
     o[key] = (o[key] || []).filter((x) => x !== v);
     markDirty();
     refresh();
@@ -10491,7 +10595,8 @@ async function chooseMedia(title, kind, saveAs = "", opts = {}) {
             e.stopPropagation();
             const count = img.unusedDuplicatePaths.length;
             const name = count > 1 ? `${count} unused copies of ${img.label}` : img.label;
-            if (!confirm(`Delete ${name}?`)) return;
+            if (!(await ask({ title: "Delete reference", danger: true, okLabel: "Delete",
+                              message: `Delete ${name}?` }))) return;
             del.disabled = true;
             try {
               await Promise.all(
@@ -10598,10 +10703,9 @@ async function chooseMedia(title, kind, saveAs = "", opts = {}) {
         toast("Everything selected is used by a storyboard, so nothing can be deleted.", "warn");
         return;
       }
-      if (!confirm(
+      if (!(await ask({ title: "Delete references", danger: true, okLabel: "Delete", message:
         `Delete ${paths.length} unused reference file${paths.length === 1 ? "" : "s"}? This cannot be undone.` +
-        (inUse ? ` ${inUse} selected reference${inUse === 1 ? " is" : "s are"} used by a storyboard and will be kept.` : "")
-      )) return;
+        (inUse ? ` ${inUse} selected reference${inUse === 1 ? " is" : "s are"} used by a storyboard and will be kept.` : "") }))) return;
       selbar.querySelectorAll("button").forEach((b) => { b.disabled = true; });
       const results = await Promise.allSettled(paths.map((p) => API.deleteLibraryItem(kind, p)));
       const failed = results.filter((r) => r.status === "rejected").length;
