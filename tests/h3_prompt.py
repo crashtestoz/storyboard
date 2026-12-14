@@ -79,6 +79,30 @@ class Layout(unittest.TestCase):
         self.assertFalse(h3_prompt.applies({}, False, "ref2va", "h3-ir"))
 
 
+class SoundAccents(unittest.TestCase):
+    def test_timed_accents_follow_the_shot_timeline(self):
+        for cast in ([], ["c1"]):
+            with self.subTest(cast=cast):
+                b, s = board(
+                    characterIds=cast, trimIn=1,
+                    soundNote="Low electrical hum.\n[00:03] a distant siren fades.\n"
+                              "[00:00.0] a pipe rattles.\n[00:02.4] a motor starts.\n"
+                              "[00:05.167] Air escapes.",
+                )
+                b["soundscape"] = "Light rain outside."
+                description, soundscape = ir(b, s).split("overall_soundscape:", 1)
+                events = [
+                    "At about 00:00.000, a pipe rattles.",
+                    "At about 00:02.400, a motor starts.",
+                    "At about 00:03.000, a distant siren fades.",
+                ]
+                self.assertEqual([description.index(e) for e in events],
+                                 sorted(description.index(e) for e in events))
+                self.assertIn("Light rain outside. Low electrical hum. Air escapes.", soundscape)
+                self.assertNotIn("At about", soundscape)
+                self.assertNotIn("05.167", description + soundscape)
+
+
 class Speech(unittest.TestCase):
     def test_voice_clip_is_bound_to_the_speaker(self):
         text = ir(*board(dialogue="Who the\nhell are you?", dialogueStyle="A frightened whisper."))

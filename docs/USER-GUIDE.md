@@ -281,6 +281,8 @@ There are three layers of sound. Think of them as a mix.
 
 For sound accents, say *what* makes the sound and *when*. For example, "a sharp metallic click as the door locks, then a short echo". Don't put speech here.
 
+For approximate timing in H3's structured Ref2VA prompt, put each timed accent on its own line, for example `[00:02.400] A distant siren passes outside.` Measure from the start of the untrimmed clip. Storyboard puts these cues in the shot description and leaves untimed notes in the soundscape. If a time falls outside the clip, Storyboard keeps the sound description as an untimed note.
+
 ### Sound effects over the soundtrack
 
 Sound accents are words H3 turns into sound while it renders, so their timing is H3's guess, and in a music video the shot's own audio is usually muted anyway. For a sound that must land on an exact moment, use the shot's **Sound effects** tab:

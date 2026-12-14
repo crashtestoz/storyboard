@@ -1366,13 +1366,14 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
 .blade-composer textarea { min-height: 72px; resize: vertical; }
 .blade-compose-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
   margin-top: var(--sp-2);
 }
 #bladeStop[hidden] { display: none; } /* .btn's display: inline-flex beats [hidden] */
 .blade-compose-hint { flex: 1; min-width: 0; color: var(--text-faint); font-size: var(--fs-xs); }
-#bladeThinking { max-width: 11em; font-size: var(--fs-xs); }
+#bladeThinking { flex-shrink: 0; width: auto; max-width: 100%; font-size: var(--fs-xs); }
 
 @media (max-width: 720px) {
   .assistant-blade { width: 88vw; min-width: 0; max-width: none; }

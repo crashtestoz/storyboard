@@ -4,6 +4,14 @@
 
 "use strict";
 
+function finalVideoUrl(finalVideo) {
+  const url = finalVideo?.url;
+  if (!url || !finalVideo.builtAt) return url;
+  // Assembly replaces the same file. Each build needs its own cache key.
+  const separator = url.includes("?") ? "&" : "?";
+  return `${url}${separator}builtAt=${finalVideo.builtAt}`;
+}
+
 async function req(method, url, body, headers) {
   const opts = { method, headers: headers || {} };
   if (body !== undefined && !(body instanceof Blob)) {

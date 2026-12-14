@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -17,6 +21,7 @@ from server.storyboard_chat import (  # noqa: E402
     validate_actions,
 )
 from server.backends.vpipe_backend import estimate_render_seconds  # noqa: E402
+from server.app import Context, Handler  # noqa: E402
 from server import ad_memory  # noqa: E402
 from server.llm import _STREAM  # noqa: E402
 from server.render_timings import RenderTimings  # noqa: E402
@@ -52,6 +57,56 @@ class FakeLLM:
         if isinstance(reply, Exception):
             raise reply
         return reply
+
+
+class ChatRestartTests(unittest.TestCase):
+    def test_restart_preserves_pending_chat_reply(self):
+        release = threading.Event()
+
+        def pending_reply(*args, on_event, **kwargs):
+            on_event({"type": "progress", "phase": "Thinking"})
+            if not release.wait(5):
+                raise RuntimeError("test reply was never released")
+            return {"message": "Finished.", "actions": []}
+
+        with tempfile.TemporaryDirectory() as folder, patch(
+            "server.app.storyboard_chat", pending_reply
+        ):
+            root = Path(folder)
+            store = Mock()
+            store.load.return_value = default_board("Crossing")
+            store.list_boards.return_value = []
+            store.project_dir.return_value = root
+            ctx = Context(root, root, store, None, SimpleNamespace(busy=False, timings=None))
+            ctx.llm = Mock(return_value=SimpleNamespace(label="Test model", thinking="none"))
+            ctx.search_url = Mock(return_value="")
+            handler = type("TestHandler", (Handler,), {"ctx": ctx, "log_message": lambda *args: None})
+            with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                chat_conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                restart_conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                try:
+                    chat_conn.request("POST", "/api/chat", json.dumps({
+                        "slug": "crossing", "message": "Review this scene.", "stream": True,
+                    }))
+                    chat_response = chat_conn.getresponse()
+                    self.assertEqual(json.loads(chat_response.readline())["type"], "progress")
+                    restart_conn.request("POST", "/api/server-settings/restart", "{}")
+                    restart = restart_conn.getresponse()
+                    self.assertEqual(restart.status, 409)
+                    self.assertIn("AD reply", json.loads(restart.read())["error"])
+                    self.assertFalse(ctx.restart_requested)
+                    release.set()
+                    self.assertEqual(json.loads(chat_response.readline())["type"], "result")
+                    self.assertEqual(chat_response.read(), b"")
+                    restart_conn.request("POST", "/api/server-settings/restart", "{}")
+                    self.assertTrue(json.loads(restart_conn.getresponse().read())["ok"])
+                    self.assertTrue(ctx.restart_requested)
+                finally:
+                    release.set()
+                    chat_conn.close()
+                    restart_conn.close()
+                    server.shutdown()
 
 
 class StoryboardChatTests(unittest.TestCase):
@@ -684,6 +739,29 @@ class ConversationMemoryTests(unittest.TestCase):
     def test_chat_knows_the_h3_rules(self):
         self.assertIn("No negative prompt exists", CHAT_SYSTEM_PROMPT)
         self.assertIn("Settings → Soundtrack", CHAT_SYSTEM_PROMPT)
+
+    def test_chat_can_propose_a_timed_accent_and_a_precise_effect(self):
+        board = default_board("Crossing")
+        first = default_shot(board["defaults"])
+        second = default_shot(board["defaults"])
+        path = "crossing/refs/latch.wav"
+        first["soundEffects"] = [{"path": path, "label": "Latch", "at": 0, "volume": 1}]
+        second.update(locked=True, trimIn=0.4)
+        board["shots"] = [first, second]
+        accent = "Low room tone.\n[00:02.400] a distant siren passes."
+        model = FakeLLM(json.dumps({"message": "Two timed cues.", "actions": [
+            {"tool": "update_shot", "shotId": first["id"], "fields": {"soundNote": accent}},
+            {"tool": "update_shot", "shotId": second["id"], "fields": {
+                "soundEffects": [{"path": path, "at": 2.4, "volume": 1}]}},
+        ]}))
+        result = chat(model, board, "A siren at 2.4 in scene 1 and the latch 2 seconds into the kept scene 2.")
+        system, user, _ = model.seen
+        self.assertIn("[MM:SS.mmm] description", system)
+        self.assertIn("subtract", system)
+        self.assertIn(path, user)
+        self.assertEqual(result["actions"][0]["fields"]["soundNote"], accent)
+        self.assertEqual(result["actions"][1]["fields"]["soundEffects"],
+                         [{"path": path, "label": "Latch", "at": 2.4, "volume": 1}])
 
 
 class VideoSkillsTests(unittest.TestCase):

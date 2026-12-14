@@ -4302,7 +4302,7 @@ function structuralSig() {
     // nothing else does — without it the final panel would sit on "Joining
     // the clips" until something unrelated forced a rebuild.
     a ? [a.state, (a.message || "").replace(/: frame .*$/, ""), a.url] : null,
-    (state.board.finalVideo || {}).url || "",
+    finalVideoUrl(state.board.finalVideo) || "",
     finalWhy(),
     shots().map((raw) => {
       const v = view(raw);
@@ -5616,6 +5616,7 @@ function renderFinal(host = $("#preview .final-video-content")) {
   if (prev) prev.remove();     // detached, so innerHTML does not destroy it
   host.innerHTML = "";
   const f = state.board.finalVideo;
+  const url = finalVideoUrl(f);
   const live = state.status && state.status.assembly;
   const busy = !!(state.status && state.status.busy);
   const why = finalWhy();
@@ -5628,12 +5629,12 @@ function renderFinal(host = $("#preview .final-video-content")) {
     host.appendChild(el("div", "final-err", `Not assembled — ${live.message}`));
   }
 
-  if (f && f.url) {
+  if (url) {
     // Carried across rather than rebuilt when the source has not moved: this
     // panel is repainted on every save that changes a badge, and a fresh
     // <video> reloads the file and drops the playhead each time.
-    const v = prev && prev.getAttribute("src") === f.url ? prev : el("video");
-    v.src = f.url;
+    const v = prev && prev.getAttribute("src") === url ? prev : el("video");
+    if (v !== prev) v.src = url;
     v.controls = true;
     v.preload = "metadata";
     v.muted = outputMuted();
@@ -5680,7 +5681,7 @@ function renderFinal(host = $("#preview .final-video-content")) {
     );
   }
 
-  if (!(f && f.url)) {
+  if (!url) {
     host.appendChild(
       el("div", "final-empty",
          "Not built yet. “Render all” assembles it after the last shot, or " +
@@ -5697,14 +5698,14 @@ function renderFinal(host = $("#preview .final-video-content")) {
 
   renderCutSettings(host, busy);
   const acts = el("div", "final-actions");
-  const btn = el("button", "btn btn-sm", f && f.url ? "Re-Assemble" : "Assemble now");
+  const btn = el("button", "btn btn-sm", url ? "Re-Assemble" : "Assemble now");
   btn.disabled = busy;
   if (busy) btn.title = "A render is running — the clips are still being written.";
   btn.addEventListener("click", () => $("#btnAssemble").click());
   acts.appendChild(btn);
-  if (f && f.url) {
+  if (url) {
     const download = el("a", "btn btn-sm btn-primary", "Download");
-    download.href = f.url;
+    download.href = url;
     download.download = downloadFileName(
       state.board.name || state.slug || "Project",
       extensionFromUrl(f.url)
@@ -5713,7 +5714,7 @@ function renderFinal(host = $("#preview .final-video-content")) {
     acts.appendChild(download);
 
     const open = el("a", "btn btn-sm btn-ghost", "Open");
-    open.href = f.url;
+    open.href = url;
     open.target = "_blank";
     acts.appendChild(open);
   }
@@ -7341,8 +7342,8 @@ function renderEditorBody() {
     const sa = el("textarea", "ta-tall");
     sa.value = raw.soundNote || "";
     sa.placeholder =
-      "Additional scene-background sounds for THIS clip — not the general Background sound effects.\n" +
-      "Use local environmental details such as a nearby bird, distant siren, or passing vehicle.";
+      "Low electrical hum throughout the shot.\n" +
+      "[00:02.400] a distant siren passes outside.";
     sa.addEventListener("input", () => {
       live().soundNote = sa.value;
       markDirty();
@@ -7352,7 +7353,8 @@ function renderEditorBody() {
     sa.dataset.fkey = "sound-accents";
 
     const sp2 = el("div");
-    const saHead = paneHint("Additional local background sound only", "do not repeat the general Background sound effects");
+    const saHead = paneHint("Local background sounds",
+      "For approximate H3 timing, start a line with [MM:SS.mmm] measured from the start of the untrimmed clip.");
     saHead.appendChild(el("div", "header-spacer"));
     saHead.appendChild(
       wandButton({

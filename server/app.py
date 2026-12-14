@@ -309,6 +309,8 @@ class Context:
         # Set by the /restart endpoint; main() checks this after the server
         # loop exits to decide whether to exec a fresh process or just stop.
         self.restart_requested = False
+        self.chat_lock = threading.Lock()
+        self.active_chats = 0
 
     # tts-services.json and llm-services.json are the "linked, not
     # installed" configs this app explicitly documents as editable without
@@ -1329,9 +1331,19 @@ class Handler(BaseHTTPRequestHandler):
                     on_event=on_event,
                     project_dir=ctx.store.project_dir(slug),
                 )
-            if payload.get("stream"):
-                return self._send_events(run)
-            return self._send_json(run())
+            # Keep chat registered through its final response write. A restart
+            # can otherwise cut off a streamed reply while the model is thinking.
+            with ctx.chat_lock:
+                if ctx.restart_requested:
+                    return self._err(503, "Storyboard is restarting. Try the chat again in a moment.")
+                ctx.active_chats += 1
+            try:
+                if payload.get("stream"):
+                    return self._send_events(run)
+                return self._send_json(run())
+            finally:
+                with ctx.chat_lock:
+                    ctx.active_chats -= 1
 
         if path == "/api/describe-character":
             payload = self._read_json() or {}
@@ -1787,7 +1799,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(
                     409, "a render is running — stop it before restarting the server"
                 )
-            ctx.restart_requested = True
+            with ctx.chat_lock:
+                if ctx.active_chats:
+                    return self._err(409, "Wait for the Storyboard AD reply to finish before restarting.")
+                if ctx.restart_requested:
+                    return self._send_json({"ok": True})
+                ctx.restart_requested = True
             self._send_json({"ok": True})
             server = self.server
 
