@@ -566,11 +566,11 @@ Put a fade in on your first shot and a fade out on your last for a classic open 
 
 ### Assembly filters
 
-Open **Settings → Video → Assembly filter** to choose a picture effect for the whole cut. **Old TV Grain & Scratches** adds grain, intermittent vertical scratches, and brief dust specks of varying sizes up to 5 pixels across while retaining the clip's colour grade. Adjust **Grain & wear** to set the strength, or set it to zero to turn off the texture. Choose a rendered scene and click **Generate test clip** to preview the same filter as a short video. The preview is saved as `work/filter-preview.mp4` in the project. **Re-Assemble** applies the selected filter to the exported picture, including any title.
+Open **Settings → Video → Assembly filter** to choose a picture effect for the whole cut. **Old TV Grain & Scratches** adds grain, intermittent vertical scratches, and brief dust specks of varying sizes up to 5 pixels across while retaining the clip's colour grade. Adjust **Grain & wear** to set the strength, or set it to zero to turn off the texture. Choose a rendered scene and click **Generate test clip** to preview the same filter as a short video. The preview is saved as `work/filter-preview.mp4` in the project. **Re-Assemble** applies the selected filter after any AI upscaling, final resize, and title overlay. The grain and speck sizes are measured in final output pixels.
 
 To make a filter plugin, copy [the Old TV Grain & Scratches recipe](../server/video_filter_plugins/old-tv.json) into `_video_filters` in your Storyboard projects folder, give the JSON file a lowercase name with hyphens such as `soft-monochrome.json`, and edit its label and stages. Reopen Project Settings to see it in the picker. The filename without `.json` is the filter ID. Use a unique ID, since built-in filters take precedence.
 
-Recipes use `"schema": 1`, a `label`, and up to eight FFmpeg stages in order. The optional `amount` object gives the slider a label and a default integer from 0 to 100. A stage has a `filter` and an `options` object. These picture operations preserve the cut's length and audio.
+Recipes use `"schema": 1`, a `label`, and up to eight FFmpeg stages in order. The optional `amount` object gives the slider a label and a default integer from 0 to 100. A stage has a `filter` and an `options` object. A stage can set `amountScale` from 0 to 1 to scale `$amount` before rounding to a whole number. These picture operations preserve the cut's length and audio.
 
 | Stage | Supported options |
 | --- | --- |

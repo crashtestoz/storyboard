@@ -30,7 +30,9 @@ class VideoFiltersTests(unittest.TestCase):
     def test_catalog_and_amount(self):
         filters = video_filters.catalog(self.data)
         self.assertEqual(filters[0]["label"], "Old TV Grain & Scratches")
-        self.assertIn("noise=c0s=8", video_filters.resolve({"id": "old-tv"}, self.data))
+        self.assertIn("noise=c0s=2", video_filters.resolve({"id": "old-tv"}, self.data))
+        preview = video_filters.resolve({"id": "old-tv", "amount": 12}, self.data)
+        self.assertEqual(preview, ",".join(["noise=c0s=3:c0f=t+u", *video_filters._film_wear(12)]))
         clean = video_filters.resolve({"id": "old-tv", "amount": 0}, self.data)
         self.assertIn("noise=c0s=0", clean)
         self.assertNotIn("drawbox", clean)
@@ -88,6 +90,30 @@ class VideoFiltersTests(unittest.TestCase):
             video_filters.resolve({"id": "../bad"}, self.data)
 
     @unittest.skipUnless(FFMPEG and shutil.which("ffprobe"), "ffmpeg and ffprobe are needed")
+    def test_picture_filter_marks_keep_their_pixel_size_after_upscale(self):
+        source = self.data / "source.mp4"
+        upscaled = self.data / "upscaled.mp4"
+        for path, size in ((source, "96x64"), (upscaled, "192x128")):
+            subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i",
+                            f"color=black:s={size}:r=24:d=0.25", str(path)], check=True)
+
+        width, height = 384, 256
+        for inputs, join_size in (({}, (96, 64)), ({str(source): str(upscaled)}, (192, 128))):
+            with self.subTest(join_size=join_size):
+                out = self.data / f"cut-{join_size[0]}.mp4"
+                result = assemble.assemble([("scene", source)], out, *join_size, options={
+                    "inputs": inputs, "exportShort": height,
+                    "pictureFilterChain": "drawbox=x=20:y=20:w=5:h=3:color=white:t=fill",
+                })
+                self.assertTrue(result.ok, result.log or result.error)
+                frame = subprocess.check_output([FFMPEG, "-v", "error", "-i", str(out),
+                                                 "-frames:v", "1", "-pix_fmt", "gray",
+                                                 "-f", "rawvideo", "-"])
+                self.assertEqual(len(frame), width * height)
+                mark = {divmod(index, width) for index, value in enumerate(frame) if value > 128}
+                self.assertEqual(mark, {(y, x) for y in range(20, 23) for x in range(20, 25)})
+
+    @unittest.skipUnless(FFMPEG and shutil.which("ffprobe"), "ffmpeg and ffprobe are needed")
     def test_real_clip_preserves_sepia_with_adjustable_grain_and_unchanged_audio(self):
         source = self.data / "source.mp4"
         subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=c=0x91673e:s=96x64:r=24:d=1",
@@ -116,7 +142,7 @@ class VideoFiltersTests(unittest.TestCase):
             reference = statistics.median(colour[plane])
             self.assertGreater(abs(reference - 128), 15)
             self.assertAlmostEqual(statistics.median(grain[plane]), reference, delta=2)
-        self.assertGreater(statistics.pstdev(grain[:96 * 64]), statistics.pstdev(clean[:96 * 64]) + 5)
+        self.assertGreater(statistics.pstdev(grain[:96 * 64]), statistics.pstdev(clean[:96 * 64]) + 2)
         audio = [decode(out, "-vn", "-f", "s16le") for out in outputs]
         self.assertTrue(audio[0])
         self.assertEqual(audio[0], audio[2])

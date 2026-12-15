@@ -871,6 +871,7 @@ def assemble(
     if title_input is not None or export != (width, height):
         filters.append(title_overlay.video_filter("v", "vout", (width, height), export, title_input))
         video_out = "[vout]"
+    # Apply texture on export pixels, after the per-scene upscales and final resize.
     if picture_filter := options.get("pictureFilterChain"):
         filters.append(f"{video_out}{picture_filter},format=yuv420p[vfiltered]")
         video_out = "[vfiltered]"
