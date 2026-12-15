@@ -966,6 +966,25 @@ class ProjectFileTests(unittest.TestCase):
         self.assertIsNone(wrong)
         self.assertEqual(len(notes), 2, notes)
 
+    def test_captions_keep_measured_ends_and_stop_at_the_complete_export(self):
+        self.board["finalVideo"] = {"seconds": 146, "partial": False}
+        self.assertEqual(compact_board_context(self.board)["finalVideoSeconds"], 146)
+        actions = validate_actions([{
+            "tool": "write_captions", "path": "youtube/captions.srt", "songEnd": 150,
+            "cues": [
+                {"start": 6.46, "end": 10.22, "text": "First line"},
+                {"start": 10.22, "end": 10.4, "text": "Short measured line"},
+                {"start": 10.4, "end": 11, "text": "Next line"},
+                {"start": 145.9, "text": "[Instrumental ending]"},
+            ],
+        }], self.board)
+        content = actions[0]["content"]
+        self.assertIn("00:00:06,460 --> 00:00:10,220\nFirst line", content)
+        self.assertIn("00:00:10,220 --> 00:00:10,400\nShort measured line", content)
+        self.assertIn("00:02:25,900 --> 00:02:26,000\n[Instrumental ending]", content)
+        self.board["finalVideo"]["partial"] = True
+        self.assertNotIn("finalVideoSeconds", compact_board_context(self.board))
+
     def test_the_ad_can_read_project_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

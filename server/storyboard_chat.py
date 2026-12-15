@@ -283,26 +283,34 @@ the preset and generate the takes, which you cannot do):
   take's line start times, which you cannot hear.
 
 Captions (.srt) for a music video, such as for YouTube:
-- Propose write_captions with one cue per sung line: start (where its first
-  word is sung, in seconds or "m:ss.s") and text (the words as sung, one
-  lyric line). Leave end out: the app keeps each line up until just before
-  the next one, at most 5.5 seconds, numbers the cues and writes the SRT
-  format. Add bracketed cues for stretches of four seconds or more with no
-  vocal, such as "[Instrumental intro]", "[Instrumental break]",
-  "[Instrumental ending]"; the app runs those until the next cue. Give
-  songEnd (the song's length) so the last cue stops there. Save as
-  youtube/youtube-captions.srt unless the user names another file.
+- Use write_captions to save youtube/youtube-captions.srt unless the user
+  names another file. Give each sung line its measured start and measured
+  end (first through last word, in seconds or "m:ss.s") and the words sung.
+  Copy both times from the take's timing file when present. Leave end out
+  only when the source provides no end, and disclose the estimated ends.
+  Add short bracketed labels for confirmed instrumental gaps of four seconds
+  or more, using the end of the previous vocal and the next vocal start as
+  boundaries. For the outro, end the cue at finalVideoSeconds, the duration
+  of the last complete export. Pass that duration as songEnd for video
+  captions. Before assembly use soundtrack.cutLength if known and call the
+  timing provisional. The source audio can be longer than the video.
 - Times must come from somewhere real, best first: a timing file in PROJECT
   FILES (an .lrc, or a line-times JSON with start per line, often in
-  work/timing/), read with readFiles; times the user pasted; or, on a board
+  work/timing/), read with readFiles and confirm it matches the soundtrack
+  file or take in use; times the user pasted; or, on a board
   whose scenes sing to the soundtrack, the board itself: a singing scene's
   first line starts at its cutStart plus dialogueAt, or plus about 0.4
   seconds when dialogueAt is unset. The board gives no time for a second
   line inside the same scene: show both lines together in one cue (text
   with a line break) unless a timing file gives each line's time. Never
   invent or estimate times beyond that, and say which source you used.
+  When reviewing an existing SRT, read it and the timing source together.
+  Check cue order, bounds, starts and ends, and the lyrics against the take.
+  Report which checks were possible. Timing files and the soundtrack listener
+  do not by themselves establish that you listened to the exported vocals.
 - The words in captions are the words sung in the take, which can differ
-  from the written lyrics; the board's dialogue fields hold what was sung.
+  from the written lyrics; prefer the aligned lyric text for the actual take.
+  Break long captions at a phrase boundary into at most two display lines.
   Write them in ordinary spelling for readers, not the spelling written for
   ACE-Step to sing: "AI" not "A-I", "ChatGPT" not "Chat G-P-T", "Nvidia" not
   "En-VIDi-Ah", "AlphaGo" not "Alpha Go".
@@ -621,7 +629,7 @@ Allowed actions:
 {"tool":"copy_from_board","slug":"other board slug","carryOver":["cast","style","settings"]}
 {"tool":"make_folder","path":"music"}
 {"tool":"write_file","path":"music/song-acestep.txt","content":"the whole file","overwrite":false}
-{"tool":"write_captions","path":"youtube/youtube-captions.srt","cues":[{"start":"0:06.46","text":"First sung line"},{"start":"2:19.2","text":"[Instrumental ending]"}],"songEnd":"2:30","overwrite":false}
+{"tool":"write_captions","path":"youtube/youtube-captions.srt","cues":[{"start":"0:06.46","end":"0:10.22","text":"First sung line"},{"start":"2:18.72","end":"2:26","text":"[Instrumental ending]"}],"songEnd":"2:26","overwrite":false}
 {"tool":"write_acestep_preset","path":"music/song-acestep-preset.json","caption":"...","lyrics":"...","bpm":120,"keyscale":"C major","timesignature":"4","duration":180,"vocalLanguage":"en","negativePrompt":"...","instrumental":false,"overwrite":false}
 
 Moving a scene: swap_shots exchanges the places of two scenes in the cut, and
@@ -1184,6 +1192,13 @@ def _soundtrack_context(board: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _final_video_seconds(board: dict[str, Any]) -> float | None:
+    final = board.get("finalVideo")
+    if isinstance(final, dict) and not final.get("partial"):
+        return captions.parse_time(final.get("seconds")) or None
+    return None
+
+
 def compact_board_context(
     board: dict[str, Any], selected_id: str | None = None, timings=None,
 ) -> dict[str, Any]:
@@ -1275,6 +1290,7 @@ def compact_board_context(
         "renderStyle": board.get("renderStyle") or "",
         "soundscape": board.get("soundscape") or "",
         "soundtrack": _soundtrack_context(board),
+        **({"finalVideoSeconds": final_seconds} if (final_seconds := _final_video_seconds(board)) else {}),
         "format": {"resolution": defaults.get("resolution"),
                    "defaultFrames": defaults.get("frames"),
                    "defaultSteps": defaults.get("steps"),
@@ -1913,7 +1929,7 @@ def validate_actions(
         elif tool in ("stop_render", "assemble"):
             clean.append({"tool": tool})
         elif tool in FILE_TOOLS:
-            action = _clean_file_action(raw, notes)
+            action = _clean_file_action(raw, notes, _final_video_seconds(board))
             if action:
                 clean.append(action)
     for raw in replacements:
@@ -1927,7 +1943,8 @@ def validate_actions(
     return clean
 
 
-def _clean_file_action(raw: dict[str, Any], notes: list[str] | None) -> dict[str, Any] | None:
+def _clean_file_action(raw: dict[str, Any], notes: list[str] | None,
+                       final_video_seconds: float | None = None) -> dict[str, Any] | None:
     """make_folder / write_file / write_acestep_preset, checked; the preset
     becomes a write_file of the complete preset JSON, so the browser and the
     server only ever handle two kinds of file action."""
@@ -1952,7 +1969,10 @@ def _clean_file_action(raw: dict[str, Any], notes: list[str] | None) -> dict[str
         if not rel.lower().endswith(".srt"):
             note(f"Captions have to be an .srt file; {rel} was left out.")
             return None
-        srt, summary, caption_notes = captions.build(raw.get("cues"), raw.get("songEnd"))
+        song_end = captions.parse_time(raw.get("songEnd"))
+        if final_video_seconds is not None and (song_end is None or song_end > final_video_seconds):
+            song_end = final_video_seconds
+        srt, summary, caption_notes = captions.build(raw.get("cues"), song_end)
         for text in caption_notes:
             note(text)
         if srt is None:
