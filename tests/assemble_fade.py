@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from server.assemble import assemble, assembly_fingerprint  # noqa: E402
+from server.assemble import assemble, assembly_fingerprint, board_options, board_parts  # noqa: E402
 from server.store import Store  # noqa: E402
 
 FFMPEG = shutil.which("ffmpeg")
@@ -243,6 +243,33 @@ class ShotFadeTests(unittest.TestCase):
         self.assertLess(audio_peak_db(self.out, 3.45, 0.1), under - 3)         # halfway down the fade
         self.assertLess(audio_peak_db(self.out, r.seconds - 0.06, 0.05), under - 20)  # gone at its end
 
+    def test_picture_only_fades_keep_clip_audio_and_soundtrack_level(self):
+        for number, source in enumerate((self.a, self.b), 1):
+            folder = self.dir / "shots" / f"{number:02d}"
+            folder.mkdir(parents=True)
+            shutil.copyfile(source, folder / "clip.mp4")
+        board = {"shots": [{"id": "a"}, {"id": "b", "fadeInSeconds": 0.75,
+                                        "fadeOutSeconds": 0.75, "pictureOnlyFade": True}]}
+        bed = tone(self.dir / "bed.wav", 6.0)
+        for soundtrack in (False, True):
+            with self.subTest(soundtrack=soundtrack):
+                if soundtrack:
+                    board["soundtrack"] = {"enabled": True, "source": "upload", "duck": False}
+                    board["assembly"] = {"backgroundAudio": {"path": bed.name}, "backgroundVolume": 1.0}
+                    for shot in board["shots"]:
+                        shot["muteAudio"] = True
+                result = assemble(board_parts(board, self.dir), self.out, 320, 180,
+                                  options=board_options(board, self.dir, self.dir))
+                self.assertTrue(result.ok, result.error or result.log)
+                self.assertAlmostEqual(result.seconds, 4.0, delta=0.05)
+                self.assertLess(luma(self.out, 2.08), 40)
+                self.assertLess(luma(self.out, 3.92), 40)
+                self.assertGreater(luma(self.out, 3.0), 90)
+                full = audio_peak_db(self.out, 2.85, 0.2)
+                self.assertGreater(full, -30)
+                self.assertAlmostEqual(audio_peak_db(self.out, 2.1, 0.15), full, delta=1)
+                self.assertAlmostEqual(audio_peak_db(self.out, 3.7, 0.15), full, delta=1)
+
     def test_off_by_default(self):
         r = assemble(self.parts, self.out, 320, 180, options={})
         self.assertTrue(r.ok, r.error)
@@ -270,6 +297,20 @@ class ShotFadeTests(unittest.TestCase):
         for key in ("fadeInSeconds", "fadeOutSeconds", "crossfadeSeconds"):
             changed = {"shots": [{"id": "a"}, {"id": "b", key: 1}]}
             self.assertNotEqual(assembly_fingerprint(changed), before, key)
+
+    def test_picture_only_changes_the_fingerprint_when_a_picture_fade_is_used(self):
+        shot = {"id": "a"}
+        board = {"shots": [shot]}
+        no_fade = assembly_fingerprint(board)
+        shot["pictureOnlyFade"] = True
+        self.assertEqual(assembly_fingerprint(board), no_fade)
+        shot["fadeInSeconds"] = 1
+        picture_fade = assembly_fingerprint(board)
+        shot["pictureOnlyFade"] = False
+        self.assertNotEqual(assembly_fingerprint(board), picture_fade)
+        audio_fade = assembly_fingerprint(board)
+        del shot["pictureOnlyFade"]
+        self.assertEqual(assembly_fingerprint(board), audio_fade)
 
 
 class MigrationTests(unittest.TestCase):

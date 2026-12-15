@@ -553,6 +553,8 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
   padding: var(--sp-3) var(--sp-4) var(--sp-4);
 }
 .cut-settings-group { display: flex; flex-direction: column; gap: var(--sp-2); }
+.filter-preview:not(:empty) { margin-top: var(--sp-2); }
+.filter-preview video { display: block; width: 100%; max-height: 42vh; }
 .cut-settings-actions {
   display: flex;
   flex-wrap: wrap;

@@ -2556,6 +2556,7 @@ function openSettings() {
   renderSoundtrackSettings();
   refreshSoundtrackStatus();
   renderTitleOverlaySettings();
+  renderVideoFilterSettings();
   $("#settings").hidden = false;
   // Downloads finish while the app is open, so re-read what mflux has cached.
   API.info().then((i) => {
@@ -5451,6 +5452,100 @@ function paintSoundtrackStatus() {
   box.appendChild(acts);
 }
 
+async function renderVideoFilterSettings() {
+  const host = $("#videoFilterSettings");
+  const slug = state.slug;
+  const loading = el("div", "field-note", "Loading filters…");
+  host.replaceChildren(loading);
+  let filters;
+  try {
+    ({ filters } = await API.videoFilters());
+  } catch (err) {
+    loading.textContent = err.message;
+    return;
+  }
+  if (state.slug !== slug || !host.contains(loading)) return;
+
+  const paint = () => {
+    const cut = () => (state.board.assembly ||= {});
+    const current = state.board.assembly?.pictureFilter;
+    const plugin = filters.find(f => f.id === current?.id);
+    const choices = [["", "None"], ...filters.map(f => [f.id, f.label])];
+    if (current && !plugin) choices.push([current.id, `${current.id} (unavailable)`]);
+    const picker = select(choices, current?.id || "", (id) => {
+      if (state.slug !== slug) return;
+      if (!id) delete cut().pictureFilter;
+      else {
+        const next = filters.find(f => f.id === id);
+        if (!next) return;
+        cut().pictureFilter = next.amount ? {id, amount: next.amount.default} : {id};
+      }
+      markDirty();
+      paint();
+    });
+    picker.setAttribute("aria-label", "Assembly filter");
+    host.replaceChildren(field("Filter", picker, "applied to the whole picture at assembly"));
+    if (!plugin) return;
+
+    const result = el("div", "filter-preview");
+    result.setAttribute("aria-live", "polite");
+    let amount = null;
+    if (plugin.amount) {
+      amount = el("input");
+      amount.type = "range";
+      amount.min = "0";
+      amount.max = "100";
+      amount.step = "1";
+      amount.value = String(current.amount ?? plugin.amount.default);
+      amount.setAttribute("aria-label", plugin.amount.label);
+      const readout = el("output", "field-note", amount.value);
+      amount.addEventListener("input", () => {
+        if (state.slug !== slug) return;
+        cut().pictureFilter.amount = Number(amount.value);
+        readout.textContent = amount.value;
+        result.replaceChildren();
+        markDirty();
+      });
+      const group = el("div");
+      group.append(amount, readout);
+      host.appendChild(field(plugin.amount.label, group));
+    }
+
+    const clips = shots().map((shot, i) => ({ shot, i }))
+      .filter(({ shot }) => (shot.outputs || []).some(url => hasExt(url, "mp4")));
+    if (!clips.length) {
+      host.appendChild(el("div", "field-note", "Render a scene to preview the filter."));
+      return;
+    }
+    const selected = clips.find(entry => entry.shot.id === state.selectedId) || clips[0];
+    const scenes = select(clips.map(({ shot, i }) => [shot.id, `${i + 1} · ${shot.title || "Scene"}`]),
+      selected.shot.id, () => result.replaceChildren());
+    scenes.setAttribute("aria-label", "Preview scene");
+    const test = el("button", "btn btn-sm", "Generate test clip");
+    test.type = "button";
+    test.onclick = async () => {
+      if (state.slug !== slug) return;
+      const controls = [picker, amount, scenes, test].filter(Boolean);
+      for (const control of controls) control.disabled = true;
+      result.replaceChildren(el("div", "field-note", "Generating test clip…"));
+      try {
+        const preview = await API.previewVideoFilter(slug, scenes.value, cut().pictureFilter);
+        const video = el("video");
+        video.controls = true;
+        video.preload = "metadata";
+        video.src = preview.url;
+        result.replaceChildren(video);
+      } catch (err) {
+        result.replaceChildren(el("div", "field-warn", err.message));
+      } finally {
+        for (const control of controls) control.disabled = false;
+      }
+    };
+    host.append(field("Preview scene", scenes), test, result);
+  };
+  paint();
+}
+
 /* --- Settings → Video → Title overlay ------------------------------------ */
 
 /* A channel tag such as "Hey it's Gwen" burned into final.mp4 when it is
@@ -7626,8 +7721,8 @@ function renderEditorBody() {
       });
       label.appendChild(input); trimFields.appendChild(label);
     }
-    // Fades belong to the shot they happen in. A fade goes to or from black over
-    // the shot itself, sound included; a crossfade plays over the start of this
+    // Fades to or from black belong to the shot they happen in.
+    // A crossfade plays over the start of this
     // shot while the one before runs on underneath, so nothing moves in the cut
     // (and the first shot has none).
     const fadeFields = [
@@ -7647,8 +7742,20 @@ function renderEditorBody() {
       });
       label.appendChild(input); trimFields.appendChild(label);
     }
+    const pictureOnlyToggle = el("label", "toggle");
+    const pictureOnlyBox = el("input");
+    pictureOnlyBox.type = "checkbox";
+    pictureOnlyBox.checked = raw.pictureOnlyFade === true;
+    pictureOnlyBox.addEventListener("change", () => {
+      if (pictureOnlyBox.checked) live().pictureOnlyFade = true;
+      else delete live().pictureOnlyFade;
+      markDirty();
+    });
+    pictureOnlyToggle.append(pictureOnlyBox, el("span", "toggle-track"),
+                             el("span", null, "Fade picture only"));
+    trim.appendChild(pictureOnlyToggle);
     trim.appendChild(el("div", "field-note",
-      "0 = off. A fade goes to or from black over this shot (the soundtrack dips with it) and never adds time. " +
+      "0 = off. Fade picture only keeps the shot audio and soundtrack playing through fades to and from black. " +
       "A crossfade blends in from the previous shot over the start of this one and never changes the cut's timing or lip-sync: " +
       "the previous shot runs on underneath, using the end you trimmed off it, then holding its last frame."));
     trim.appendChild(el("div", "field-note", "Trims and fades affect assembly only. Continuity references use the original final rendered frame."));

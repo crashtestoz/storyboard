@@ -88,7 +88,7 @@ from typing import Any
 from . import assemble as assembly
 from . import upscale as upscaling
 from . import archive as archiving
-from . import project_files
+from . import project_files, video_filters
 from .backends.base import Backend
 from .orchestrator import Orchestrator
 from .render_record import ensure_render_record
@@ -311,6 +311,7 @@ class Context:
         self.restart_requested = False
         self.chat_lock = threading.Lock()
         self.active_chats = 0
+        self.filter_preview_lock = threading.Lock()
 
     # tts-services.json and llm-services.json are the "linked, not
     # installed" configs this app explicitly documents as editable without
@@ -735,6 +736,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/boards":
             return self._send_json({"boards": ctx.store.list_boards()})
 
+        if path == "/api/video-filters":
+            return self._send_json({"filters": video_filters.catalog(ctx.data_dir)})
+
         m = re.fullmatch(r"/api/boards/([^/]+)/refs", path)
         if m:
             if not ctx.store.board_path(m.group(1)).exists():
@@ -1016,6 +1020,10 @@ class Handler(BaseHTTPRequestHandler):
                 "model": model, "dialogueSource": source,
                 "references": [{k: v for k, v in r.items() if k != "ref"} for r in refs],
                 "warnings": warnings})
+
+        m = re.fullmatch(r"/api/boards/([^/]+)/filter-preview", path)
+        if m:
+            return self._filter_preview(m.group(1))
 
         if path == "/api/length-estimate":
             from .backends.vpipe_backend import _effective_video_model
@@ -1836,7 +1844,7 @@ class Handler(BaseHTTPRequestHandler):
                 if (reason := stale_reason(shot, board))
             },
             "final": assembly.final_stale_reason(
-                board, self.ctx.store.project_dir(slug)
+                board, self.ctx.store.project_dir(slug), self.ctx.data_dir
             ),
             "dialogue": assembly.unmixed_dialogue(
                 board, self.ctx.store.project_dir(slug)
@@ -2031,6 +2039,56 @@ class Handler(BaseHTTPRequestHandler):
                 "stale": self._staleness(slug, board),
             }
         )
+
+    def _filter_preview(self, slug: str) -> None:
+        """Apply the export filter to one previously rendered scene."""
+        ctx = self.ctx
+        payload = self._read_json() or {}
+        picture_filter = video_filters.resolve(payload.get("filter"), ctx.data_dir)
+        if not picture_filter:
+            raise ValueError("Choose a filter to preview")
+        board = ctx.store.load(slug)
+        project = ctx.store.project_dir(slug)
+        number, shot = next(((i, s) for i, s in enumerate(board.get("shots") or [], 1)
+                             if s["id"] == payload.get("shotId")), (0, {}))
+        if not number:
+            raise ValueError("Choose a scene to preview")
+        if shot.get("status") == "running":
+            raise RuntimeError("Wait for this scene to finish rendering")
+        clip = assembly.shot_clip(project / "shots" / f"{number:02d}", shot)
+        if clip is None:
+            raise ValueError("Render this scene before previewing the filter")
+        label = f"{number:02d} {shot.get('title') or 'Scene'}"
+        parts = [(label, clip)]
+        width, height = assembly.frame_size((board.get("defaults") or {}).get("resolution"))
+        cut = board.get("assembly") or {}
+        options = {key: cut[key] for key in ("upscale1080", "textOverlay") if key in cut}
+        options.update(pictureFilterChain=picture_filter,
+                       trims={str(clip): [shot.get("trimIn", 0), shot.get("trimOut", 0)]})
+        if shot.get("muteAudio"):
+            options["muted"] = [str(clip)]
+        export = upscaling.settings(board)
+        if export:
+            options["exportShort"] = export["short"]
+            inputs, joined_width, joined_height, problem = upscaling.assembly_inputs(board, parts, width, height)
+            if not problem:
+                options["inputs"] = inputs
+                width, height = joined_width, joined_height
+
+        out = project / "work" / "filter-preview.mp4"
+        if not ctx.filter_preview_lock.acquire(blocking=False):
+            raise RuntimeError("A filter preview is already rendering")
+        try:
+            result = assembly.assemble(parts, out, width, height, options=options)
+            if not result.ok:
+                return self._send_json({"error": result.error, "log": result.log}, 409)
+            rel = out.relative_to(ctx.data_dir).as_posix()
+            return self._send_json({"url": f"/media/{rel}?t={out.stat().st_mtime_ns}", "seconds": result.seconds})
+        finally:
+            try:
+                out.with_name("filter-preview.assembling.mp4").unlink(missing_ok=True)
+            finally:
+                ctx.filter_preview_lock.release()
 
     def _soundtrack_status(self, slug: str) -> dict[str, Any]:
         ctx = self.ctx

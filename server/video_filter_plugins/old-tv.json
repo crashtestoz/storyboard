@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "label": "Old TV Grain & Scratches",
+  "amount": { "label": "Grain & wear", "default": 8 },
+  "stages": [
+    { "filter": "noise", "options": { "c0s": "$amount", "c0f": "t+u" } },
+    { "filter": "film_wear", "options": { "strength": "$amount" } }
+  ]
+}

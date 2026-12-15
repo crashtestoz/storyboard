@@ -268,6 +268,9 @@ const API = {
   // the end; this is the same pass on demand, for when nothing needs
   // re-rendering and only the cut is out of date.
   assemble: (slug) => req("POST", "/api/assemble", { slug }),
+  videoFilters: () => req("GET", "/api/video-filters"),
+  previewVideoFilter: (slug, shotId, filter) =>
+    req("POST", `/api/boards/${encodeURIComponent(slug)}/filter-preview`, { shotId, filter }),
 
   // Where the board's soundtrack stands (waiting for scenes, ready, current,
   // stale…), and generating it now instead of waiting for assembly.

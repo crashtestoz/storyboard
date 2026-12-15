@@ -421,6 +421,12 @@ Timed sound cues and effects:
 Writing sceneDescription, renderStyle or soundscape: all are applied to every shot, \
 interiors and exteriors alike, so they must hold for all of them; anything \
 true of only some shots belongs in those shots.
+
+Use pictureOnlyFade=true on a scene to keep its own audio and the soundtrack
+at their normal mix levels during fadeInSeconds and fadeOutSeconds. Set it
+when the user asks for a fade to or from black that preserves the song or
+scene audio. Set it to false to fade the sound with the picture again. It
+takes effect at assembly and applies to fades to and from black.
 """ + "\n" + H3_VISUAL_RULES + "\n" + H3_SOUND_RULES
 
 CHAT_SYSTEM_PROMPT = """\
@@ -961,7 +967,7 @@ SHOT_FIELDS = {
     "characterIds", "frames", "steps", "seed", "followReferenceSinging", "trimIn", "trimOut", "castIdentityScope", "castIdentityParts", "recreationAdapter", "recreationStrength",
     "recreationMasked", "recreationIndividual", "recreationCaption",
     "dialogueSource", "muteAudio", "dialogueAt",
-    "fadeInSeconds", "fadeOutSeconds", "crossfadeSeconds",
+    "fadeInSeconds", "fadeOutSeconds", "crossfadeSeconds", "pictureOnlyFade",
     "speakerId", "dubMode",
 }
 #: Sound effects are laid over the cut, not rendered into the clip, so they
@@ -1235,6 +1241,7 @@ def compact_board_context(
             **({"dialogueAt": shot["dialogueAt"]} if shot.get("dialogueAt") else {}),
             # Only when set: the scene's own transitions in the final cut.
             **{key: shot[key] for key in FADE_FIELDS if shot.get(key)},
+            **({"pictureOnlyFade": True} if shot.get("pictureOnlyFade") is True else {}),
             # Only on a board whose scenes sing to an uploaded song: where the
             # scene starts in that song, and whether it performs to it.
             **({"cutStart": round(song_sync.cut_start(shot.get("id") or "", board) or 0, 3),
@@ -1513,7 +1520,7 @@ def _clean_fields(value: Any, allowed: set[str]) -> dict[str, Any]:
     if isinstance(out.get("prompt"), str):
         out["prompt"] = space_prompt_sections(out["prompt"])
     for key in tuple(out):
-        if key not in {"characterIds", "frames", "steps", "seed", "trimIn", "trimOut", "followReferenceSinging", "castIdentityParts", "videoRecreation", "recreationStrength", "recreationMasked", "recreationIndividual", "muteAudio", "dialogueAt", *FADE_FIELDS} and not isinstance(out[key], str):
+        if key not in {"characterIds", "frames", "steps", "seed", "trimIn", "trimOut", "followReferenceSinging", "castIdentityParts", "videoRecreation", "recreationStrength", "recreationMasked", "recreationIndividual", "muteAudio", "dialogueAt", "pictureOnlyFade", *FADE_FIELDS} and not isinstance(out[key], str):
             out.pop(key)
     if "characterIds" in out:
         if isinstance(out["characterIds"], list):
@@ -1540,6 +1547,8 @@ def _clean_fields(value: Any, allowed: set[str]) -> dict[str, Any]:
         out.pop("followReferenceSinging")
     if "muteAudio" in out and type(out["muteAudio"]) is not bool:
         out.pop("muteAudio")
+    if "pictureOnlyFade" in out and type(out["pictureOnlyFade"]) is not bool:
+        out.pop("pictureOnlyFade")
     if "dialogueSource" in out and out["dialogueSource"] not in ("native", "recording"):
         out.pop("dialogueSource")
     if "dubMode" in out and out["dubMode"] not in ("mix", "replace"):

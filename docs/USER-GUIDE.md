@@ -562,7 +562,23 @@ Each shot also has its own fades, in seconds (0 means off):
 | **Fade out to black** | The shot fades down to black at its end. Its sound fades with it. |
 | **Crossfade from the previous shot** | The shot blends in from the one before it over its own first seconds. The final video keeps its length and every shot keeps its place, so lip-sync to a song is not affected. The shot before runs on underneath: the end you trimmed off it plays if there is any, then its last frame is held. The first shot doesn't have it. |
 
-Put a fade in on your first shot and a fade out on your last for a classic open and close. The soundtrack dips with each shot's fades too. These settings only change the final video, so you can adjust them and click **Re-Assemble** without rendering again.
+Put a fade in on your first shot and a fade out on your last for a classic open and close. Enable **Fade picture only** on a shot to keep its audio and the soundtrack playing through its fades to and from black. These settings only change the final video, so you can adjust them and click **Re-Assemble** without rendering again.
+
+### Assembly filters
+
+Open **Settings → Video → Assembly filter** to choose a picture effect for the whole cut. **Old TV Grain & Scratches** adds grain, intermittent vertical scratches, and brief dust specks of varying sizes up to 5 pixels across while retaining the clip's colour grade. Adjust **Grain & wear** to set the strength, or set it to zero to turn off the texture. Choose a rendered scene and click **Generate test clip** to preview the same filter as a short video. The preview is saved as `work/filter-preview.mp4` in the project. **Re-Assemble** applies the selected filter to the exported picture, including any title.
+
+To make a filter plugin, copy [the Old TV Grain & Scratches recipe](../server/video_filter_plugins/old-tv.json) into `_video_filters` in your Storyboard projects folder, give the JSON file a lowercase name with hyphens such as `soft-monochrome.json`, and edit its label and stages. Reopen Project Settings to see it in the picker. The filename without `.json` is the filter ID. Use a unique ID, since built-in filters take precedence.
+
+Recipes use `"schema": 1`, a `label`, and up to eight FFmpeg stages in order. The optional `amount` object gives the slider a label and a default integer from 0 to 100. A stage has a `filter` and an `options` object. These picture operations preserve the cut's length and audio.
+
+| Stage | Supported options |
+| --- | --- |
+| `eq` | `brightness` from −1 to 1, `contrast` and `saturation` from 0 to 3, `gamma` from 0.1 to 3 |
+| `gblur` | `sigma` from 0 to 4 |
+| `unsharp` | `luma_amount` from −2 to 2 |
+| `noise` | `c0s` from 0 to 100 (integer luminance grain or `"$amount"`), `c0f` chosen from `t`, `u`, `t+u`, `a+t`, `p+t` |
+| `film_wear` | `strength` from 0 to 100 (integer scratch and dust intensity or `"$amount"`) |
 
 ### Lock a shot
 

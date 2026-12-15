@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import title_overlay
+from . import title_overlay, video_filters
 
 FINAL_NAME = "final.mp4"
 
@@ -115,7 +115,7 @@ def final_path(project_dir: Path) -> Path:
     return project_dir / FINAL_NAME
 
 
-def final_stale_reason(board: dict[str, Any], project_dir: Path) -> str:
+def final_stale_reason(board: dict[str, Any], project_dir: Path, data_dir: Path | None = None) -> str:
     """Why the assembled cut no longer matches the shots on disk.
 
     Empty when it is current, or when there is nothing to compare against
@@ -128,7 +128,12 @@ def final_stale_reason(board: dict[str, Any], project_dir: Path) -> str:
     if not record or not out.exists():
         return "not built yet" if _any_clip(board, project_dir) else ""
 
-    if record.get("settingsFingerprint", assembly_fingerprint({})) != assembly_fingerprint(board):
+    try:
+        picture_filter = video_filters.resolve((board.get("assembly") or {}).get("pictureFilter"),
+                                               data_dir or project_dir.parent)
+    except ValueError as exc:
+        return str(exc)
+    if record.get("settingsFingerprint", assembly_fingerprint({})) != assembly_fingerprint(board, picture_filter):
         return "cut settings, trims or soundtrack changed"
     from .upscale import missing as upscale_missing, per_scene as upscale_per_scene
     if upscale_per_scene(board):
@@ -209,11 +214,13 @@ def _any_clip(board: dict[str, Any], project_dir: Path) -> bool:
     )
 
 
-def assembly_fingerprint(board: dict) -> str:
+def assembly_fingerprint(board: dict, picture_filter: str = "") -> str:
     settings = board.get("assembly") or {}
     trims = [[s.get("id"), s.get("trimIn", 0), s.get("trimOut", 0)]
              for s in board.get("shots", []) if s.get("trimIn") or s.get("trimOut")]
     payload: list[Any] = [settings, trims]
+    if picture_filter:
+        payload.append({"pictureFilter": picture_filter})
     if settings.get('lockSourceTiming') or settings.get('sourceAudioExact'):
         from .video_recreation import enabled
         payload.append({'videoRecreation':enabled(board)})
@@ -229,6 +236,11 @@ def assembly_fingerprint(board: dict) -> str:
              if s.get("fadeInSeconds") or s.get("fadeOutSeconds") or s.get("crossfadeSeconds")]
     if fades:
         payload.append({"fades": fades})
+    picture_only = [s.get("id") for s in board.get("shots", [])
+                    if s.get("pictureOnlyFade") is True
+                    and (s.get("fadeInSeconds") or s.get("fadeOutSeconds"))]
+    if picture_only:
+        payload.append({"pictureOnlyFades": picture_only})
     # A crossfade used to pull its shot earlier and shorten the cut; a cut
     # joined that way is out of date now that it leaves the timing alone.
     if any(f[3] for f in fades):
@@ -366,7 +378,8 @@ def board_options(board: dict, project_dir: Path, data_dir: Path) -> dict:
     if not enabled(board):
         options.pop('lockSourceTiming',None)
         options.pop('sourceAudioExact',None)
-    options["fingerprint"] = assembly_fingerprint(board)
+    options["pictureFilterChain"] = video_filters.resolve(options.get("pictureFilter"), data_dir)
+    options["fingerprint"] = assembly_fingerprint(board, options["pictureFilterChain"])
     from .upscale import settings as upscale_settings
     options.pop("upscale", None)
     up = upscale_settings(board)
@@ -376,6 +389,11 @@ def board_options(board: dict, project_dir: Path, data_dir: Path) -> dict:
         options["upscaleVersion"] = up
     options["trims"] = clip_trims(board, project_dir)
     options["fades"] = clip_fades(board, project_dir)
+    options["pictureOnlyFades"] = [
+        str(clip) for i, shot in enumerate(board.get("shots") or [], 1)
+        if shot.get("pictureOnlyFade") is True
+        and (clip := shot_clip(project_dir / "shots" / f"{i:02d}", shot)) is not None
+    ]
     options["muted"] = muted_clips(board, project_dir)
     matched = colour_matched_clips(board, project_dir)
     if matched:
@@ -714,6 +732,9 @@ def assemble(
     crossfading = any(crossfades)
     runs_on = [crossfades[i + 1] if i + 1 < len(clips) else 0.0 for i in range(len(clips))]
     edges = [edge_fades(d, f[0], f[1]) for (_, d), f in zip(timings, fades)]
+    picture_only = set(options.get("pictureOnlyFades") or [])
+    audio_edges = [(0.0, 0.0) if str(clip) in picture_only else edge
+                   for (_, clip), edge in zip(clips, edges)]
     muted = set(options.get("muted") or [])
     colour = _colour_fixes(clips, timings, fades, inputs, options, fps, res)
     filters = []
@@ -747,10 +768,11 @@ def assemble(
             audio = f"anullsrc=r={SAMPLE_RATE}:cl=stereo,atrim=duration={length}"
         audio += f",aresample={SAMPLE_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo"
         audio += f",apad,atrim=duration={length},asetpts=PTS-STARTPTS"
-        if fade_in:
-            audio += f",afade=t=in:d={fade_in}"
-        if fade_out:
-            audio += f",afade=t=out:st={duration - fade_out}:d={fade_out}"
+        audio_fade_in, audio_fade_out = audio_edges[i]
+        if audio_fade_in:
+            audio += f",afade=t=in:d={audio_fade_in}"
+        if audio_fade_out:
+            audio += f",afade=t=out:st={duration - audio_fade_out}:d={audio_fade_out}"
         filters.append(audio + f"[a{i}]")
     total = sum(d for _, d in timings)
     if crossfading:
@@ -803,8 +825,7 @@ def assemble(
                 duck = f",volume='{expression}':eval=frame"
                 res.log.append(f"[INFO] soundtrack ducked {spec.get('db')} dB under "
                                f"{len(spans)} dialogue span(s)")
-        # The soundtrack follows each shot's fades, so it dips with the picture.
-        follow = fade_gain_expression(offsets, timings, edges)
+        follow = fade_gain_expression(offsets, timings, audio_edges)
         if follow != "1":
             duck += f",volume='{follow}':eval=frame"
         filters.append(f"[{len(clips)}:a]aresample={SAMPLE_RATE},asetpts=PTS-STARTPTS,"
@@ -850,6 +871,9 @@ def assemble(
     if title_input is not None or export != (width, height):
         filters.append(title_overlay.video_filter("v", "vout", (width, height), export, title_input))
         video_out = "[vout]"
+    if picture_filter := options.get("pictureFilterChain"):
+        filters.append(f"{video_out}{picture_filter},format=yuv420p[vfiltered]")
+        video_out = "[vfiltered]"
     out.parent.mkdir(parents=True, exist_ok=True)
     temporary = out.with_name(out.stem + ".assembling.mp4")
     argv += ["-filter_complex", ";".join(filters), "-map", video_out, "-map", audio_out,
