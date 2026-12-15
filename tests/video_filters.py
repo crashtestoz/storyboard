@@ -33,6 +33,8 @@ class VideoFiltersTests(unittest.TestCase):
         self.assertIn("noise=c0s=2", video_filters.resolve({"id": "old-tv"}, self.data))
         preview = video_filters.resolve({"id": "old-tv", "amount": 12}, self.data)
         self.assertEqual(preview, ",".join(["noise=c0s=3:c0f=t+u", *video_filters._film_wear(12)]))
+        noticeable = video_filters.resolve({"id": "old-tv", "amount": 50}, self.data)
+        self.assertEqual(noticeable, ",".join(["noise=c0s=29:c0f=t+u", *video_filters._film_wear(50)]))
         clean = video_filters.resolve({"id": "old-tv", "amount": 0}, self.data)
         self.assertIn("noise=c0s=0", clean)
         self.assertNotIn("drawbox", clean)
@@ -121,7 +123,7 @@ class VideoFiltersTests(unittest.TestCase):
                         "-pix_fmt", "yuv420p", str(source)], check=True)
         board = {}
         outputs = []
-        for amount in (None, 0, 55):
+        for amount in (None, 0, 50):
             board["assembly"] = {} if amount is None else {"pictureFilter": {"id": "old-tv", "amount": amount}}
             out = self.data / f"cut-{amount}.mp4"
             result = assemble.assemble([("scene", source)], out, 96, 64,
@@ -142,7 +144,7 @@ class VideoFiltersTests(unittest.TestCase):
             reference = statistics.median(colour[plane])
             self.assertGreater(abs(reference - 128), 15)
             self.assertAlmostEqual(statistics.median(grain[plane]), reference, delta=2)
-        self.assertGreater(statistics.pstdev(grain[:96 * 64]), statistics.pstdev(clean[:96 * 64]) + 2)
+        self.assertGreater(statistics.pstdev(grain[:96 * 64]), statistics.pstdev(clean[:96 * 64]) + 5)
         audio = [decode(out, "-vn", "-f", "s16le") for out in outputs]
         self.assertTrue(audio[0])
         self.assertEqual(audio[0], audio[2])

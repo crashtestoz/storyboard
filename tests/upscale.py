@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from server import upscale  # noqa: E402
-from server.assemble import assemble  # noqa: E402
+from server.assemble import assemble, board_options  # noqa: E402
 from server.title_overlay import output_size  # noqa: E402
 
 FFMPEG = shutil.which("ffmpeg")
@@ -186,6 +186,37 @@ class Files(unittest.TestCase):
         self.assertEqual(probe(out)["size"], (64, 36))
         self.assertEqual(probe(kept)["size"], (1920, 1080))
         self.assertEqual([v["file"] for v in upscale.versions(self.tmp)], ["final-1080p-ai.mp4"])
+
+    def test_youtube_copy_preserves_the_complete_upscaled_cut(self):
+        source = clip(self.tmp / "scene.mp4", "64x36", color="test")
+        master = self.tmp / "final.mp4"
+        project = board("1344x768", method="resize")
+        result = assemble([("01 Scene", source)], master, 64, 36,
+                          options=board_options(project, self.tmp, self.tmp))
+        self.assertTrue(result.ok, result.error)
+        upload = self.tmp / "final-youtube.mp4"
+        self.assertFalse(upload.exists())
+
+        project["assembly"]["youtubeCopy"] = True
+        options = board_options(project, self.tmp, self.tmp)
+        result = assemble([("01 Scene", source)], master, 64, 36, options=options)
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.youtube_path, upload, result.log)
+        self.assertEqual(probe(upload), probe(master))
+        self.assertEqual(probe(upload), {"size": (1920, 1080), "audio": True})
+        self.assertTrue(result.to_json("/media/project/final.mp4?t=1")["youtubeUrl"].startswith(
+            "/media/project/final-youtube.mp4?t="))
+        with upload.open("rb") as stream:
+            header = stream.read(8192)
+        self.assertLess(header.index(b"moov"), header.index(b"mdat"))
+        self.assertNotIn(b"elst", header[:header.index(b"mdat")])
+
+        old_copy = upload.stat().st_mtime_ns
+        result = assemble([("01 Scene", source), ("02 Missing", None)], master, 64, 36, options=options)
+        self.assertTrue(result.ok, result.error)
+        self.assertTrue(result.partial)
+        self.assertIn("skipped", result.youtube_error)
+        self.assertEqual(upload.stat().st_mtime_ns, old_copy)
 
     def test_a_seedvr2_clip_is_its_own_file_and_sets_the_join_size(self):
         a = clip(self.tmp / "a.mp4", "64x36")

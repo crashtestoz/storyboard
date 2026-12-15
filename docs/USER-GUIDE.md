@@ -560,7 +560,7 @@ Each shot also has its own fades, in seconds (0 means off):
 | --- | --- |
 | **Fade in from black** | The shot starts black and fades up. Its sound fades up with it. |
 | **Fade out to black** | The shot fades down to black at its end. Its sound fades with it. |
-| **Crossfade from the previous shot** | The shot blends in from the one before it over its own first seconds. The final video keeps its length and every shot keeps its place, so lip-sync to a song is not affected. The shot before runs on underneath: the end you trimmed off it plays if there is any, then its last frame is held. The first shot doesn't have it. |
+| **Crossfade from the previous shot** | The shot blends in from the one before it over its first seconds, using the footage trimmed from the end of the previous shot. The dissolve shortens to fit that footage. With fewer than two spare frames, Storyboard uses a straight cut. Every scene keeps its place in the song. |
 
 Put a fade in on your first shot and a fade out on your last for a classic open and close. Enable **Fade picture only** on a shot to keep its audio and the soundtrack playing through its fades to and from black. These settings only change the final video, so you can adjust them and click **Re-Assemble** without rendering again.
 
@@ -570,7 +570,7 @@ Open **Settings → Video → Assembly filter** to choose a picture effect for t
 
 To make a filter plugin, copy [the Old TV Grain & Scratches recipe](../server/video_filter_plugins/old-tv.json) into `_video_filters` in your Storyboard projects folder, give the JSON file a lowercase name with hyphens such as `soft-monochrome.json`, and edit its label and stages. Reopen Project Settings to see it in the picker. The filename without `.json` is the filter ID. Use a unique ID, since built-in filters take precedence.
 
-Recipes use `"schema": 1`, a `label`, and up to eight FFmpeg stages in order. The optional `amount` object gives the slider a label and a default integer from 0 to 100. A stage has a `filter` and an `options` object. A stage can set `amountScale` from 0 to 1 to scale `$amount` before rounding to a whole number. These picture operations preserve the cut's length and audio.
+Recipes use `"schema": 1`, a `label`, and up to eight FFmpeg stages in order. The optional `amount` object gives the slider a label and a default integer from 0 to 100. A stage has a `filter` and an `options` object. A stage can set `amountScale` from 0 to 1 to scale `$amount` before rounding to a whole number. Set `amountExponent` from 1 to 4 to make low slider settings gentler relative to high settings. The default of 1 gives a linear response. These picture operations preserve the cut's length and audio.
 
 | Stage | Supported options |
 | --- | --- |
@@ -579,6 +579,10 @@ Recipes use `"schema": 1`, a `label`, and up to eight FFmpeg stages in order. Th
 | `unsharp` | `luma_amount` from −2 to 2 |
 | `noise` | `c0s` from 0 to 100 (integer luminance grain or `"$amount"`), `c0f` chosen from `t`, `u`, `t+u`, `a+t`, `p+t` |
 | `film_wear` | `strength` from 0 to 100 (integer scratch and dust intensity or `"$amount"`) |
+
+### YouTube export
+
+Turn on **Settings → Video → YouTube export → Create YouTube copy** to save `final-youtube.mp4` alongside `final.mp4` after a complete assembly. **Download YouTube copy** appears below the assembled video. The copy uses the same resolution, frame rate, effects and soundtrack, with a capped H.264 bitrate and an MP4 formatted for upload.
 
 ### Lock a shot
 

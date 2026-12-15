@@ -59,13 +59,16 @@ def _chain(spec: dict, amount: int | None) -> str:
         amount_scale = stage.get("amountScale", 1)
         if type(amount_scale) not in (int, float) or not 0 <= amount_scale <= 1:
             raise ValueError("Filter amountScale must be between 0 and 1")
+        amount_exponent = stage.get("amountExponent", 1)
+        if type(amount_exponent) not in (int, float) or not 1 <= amount_exponent <= 4:
+            raise ValueError("Filter amountExponent must be between 1 and 4")
         args = {}
         for key, value in options.items():
             rule = _OPTIONS[name][key]
             if value == "$amount":
                 if amount is None or (name, key) not in _AMOUNT_OPTIONS:
                     raise ValueError("$amount can control luminance grain or film wear")
-                value = round(amount * amount_scale)
+                value = round(amount * (amount / 100) ** (amount_exponent - 1) * amount_scale)
             if isinstance(rule, set):
                 valid = isinstance(value, str) and value in rule
             else:

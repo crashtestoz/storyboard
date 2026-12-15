@@ -1276,6 +1276,7 @@ async function runAssistantOperation(action) {
   }
   if (action.tool === "assemble") {
     const res = await runAssembleNow();
+    if (res.started) return "Assembly started. Follow progress under Final video.";
     const f = res.finalVideo;
     return f.partial
       ? `Assembled ${f.parts.length} clip(s), but ${f.missing.length} shot(s) are not rendered.`
@@ -1820,7 +1821,7 @@ function wireChrome() {
       const res = await runAssembleNow();
       if (res.started) {
         toast(upscaleAI() || upscaleSeedVR2() ? "Upscaling any scenes not done yet, then assembling — progress is under Final video."
-                          : "Assembling and resizing in the background — progress is under Final video.");
+                          : "Assembling in the background. Follow progress under Final video.");
         return;
       }
       const f = res.finalVideo;
@@ -2557,6 +2558,7 @@ function openSettings() {
   refreshSoundtrackStatus();
   renderTitleOverlaySettings();
   renderVideoFilterSettings();
+  renderYouTubeExportSettings();
   $("#settings").hidden = false;
   // Downloads finish while the app is open, so re-read what mflux has cached.
   API.info().then((i) => {
@@ -5610,6 +5612,19 @@ function renderTitleOverlaySettings() {
       "Scenes still render at the frame size above; only the assembled file is scaled."));
 }
 
+function renderYouTubeExportSettings() {
+  const host = $("#youtubeExportSettings");
+  host.replaceChildren(
+    toggle("Create YouTube copy", state.board.assembly?.youtubeCopy === true, (enabled) => {
+      const cut = (state.board.assembly ||= {});
+      if (enabled) cut.youtubeCopy = true;
+      else delete cut.youtubeCopy;
+      changed();
+    }),
+    el("div", "field-note", "Save a bitrate-capped final-youtube.mp4 alongside the master after a complete assembly.")
+  );
+}
+
 /* --- the assembled cut --------------------------------------------------- */
 
 /* The board-level artefact, so it sits with the other board-level things
@@ -5702,7 +5717,7 @@ function estimatedFinalStats() {
 
 function finalLiveText(live) {
   const m = live.message || "";
-  return /^AI upscaling/.test(m) ? m : `Joining the clips — ${m}`;
+  return /^(AI upscaling|Encoding the YouTube copy)/.test(m) ? m : `Joining the clips — ${m}`;
 }
 
 function renderFinal(host = $("#preview .final-video-content")) {
@@ -5747,6 +5762,7 @@ function renderFinal(host = $("#preview .final-video-content")) {
       );
     }
     if (why) host.appendChild(el("div", "final-warn", `Out of date — ${why}.`));
+    if (f.youtubeError) host.appendChild(el("div", "final-warn", f.youtubeError));
     if (f.exportSize) host.appendChild(el("div", "final-meta", `Exported at ${f.exportSize}.`));
     if (f.versions && f.versions.length) {
       const kept = el("div", "final-meta", "Kept to compare: ");
@@ -5807,6 +5823,13 @@ function renderFinal(host = $("#preview .final-video-content")) {
     );
     download.title = "Download the assembled video";
     acts.appendChild(download);
+
+    if (f.youtubeUrl) {
+      const youtube = el("a", "btn btn-sm", "Download YouTube copy");
+      youtube.href = f.youtubeUrl;
+      youtube.download = downloadFileName(`${state.board.name || state.slug || "Project"} - YouTube`, "mp4");
+      acts.appendChild(youtube);
+    }
 
     const open = el("a", "btn btn-sm btn-ghost", "Open");
     open.href = url;
@@ -7756,8 +7779,8 @@ function renderEditorBody() {
     trim.appendChild(pictureOnlyToggle);
     trim.appendChild(el("div", "field-note",
       "0 = off. Fade picture only keeps the shot audio and soundtrack playing through fades to and from black. " +
-      "A crossfade blends in from the previous shot over the start of this one and never changes the cut's timing or lip-sync: " +
-      "the previous shot runs on underneath, using the end you trimmed off it, then holding its last frame."));
+      "A crossfade blends in from the previous shot over the start of this one and never changes the cut's timing or lip-sync. " +
+      "The dissolve shortens to fit the previous shot’s remaining footage. With fewer than two spare frames it becomes a straight cut."));
     trim.appendChild(el("div", "field-note", "Trims and fades affect assembly only. Continuity references use the original final rendered frame."));
     // H3 always generates sound, even for a title card with nothing to hear.
     // Muting drops the clip's own audio (and any dub on it) from the cut; the

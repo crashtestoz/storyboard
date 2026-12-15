@@ -31,7 +31,9 @@ import json
 import math
 import shutil
 import subprocess
+import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -57,6 +59,8 @@ class AssemblyResult:
     settings_fingerprint: str = ""
     error: str = ""
     log: list[str] = field(default_factory=list)
+    youtube_path: Path | None = None
+    youtube_error: str = ""
 
     @property
     def partial(self) -> bool:
@@ -71,6 +75,9 @@ class AssemblyResult:
             "seconds": round(self.seconds, 2),
             "partial": self.partial,
             "settingsFingerprint": self.settings_fingerprint,
+            **({"youtubeUrl": f"{url.rsplit('/', 1)[0]}/{self.youtube_path.name}"
+                              f"?t={self.youtube_path.stat().st_mtime_ns}"} if url and self.youtube_path else {}),
+            **({"youtubeError": self.youtube_error} if self.youtube_error else {}),
         }
 
 
@@ -244,7 +251,7 @@ def assembly_fingerprint(board: dict, picture_filter: str = "") -> str:
     # A crossfade used to pull its shot earlier and shorten the cut; a cut
     # joined that way is out of date now that it leaves the timing alone.
     if any(f[3] for f in fades):
-        payload.append({"crossfade": "over-the-incoming-shot"})
+        payload.append({"crossfade": "over-the-incoming-shot-with-available-tail"})
     # Sound effects laid over the cut, appended only when a shot has one, so
     # cuts without any keep their fingerprint.
     effects = [[s.get("id"), [[e.get("path"), e.get("at", 0), e.get("volume", 1)]
@@ -651,6 +658,7 @@ def assemble(
     height: int,
     fps: int = FPS,
     options: dict | None = None,
+    *, on_youtube: Callable[[], None] | None = None,
 ) -> AssemblyResult:
     """Join *parts* — (label, clip or None) in cut order — into *out*."""
     options = options or {}
@@ -723,12 +731,24 @@ def assemble(
     #
     # A crossfade plays over the first seconds of the shot it belongs to, and
     # every shot starts exactly where it would after a hard cut. The shot
-    # before runs on underneath for that long: the footage its trim-out left
-    # off, as far as there is any, then its last frame held. Overlapping the
-    # two shots instead (pulling the incoming one earlier) shortened the cut
-    # and moved every later scene against the song: three 1 s crossfades put a
-    # music video's lip-sync 3 s out.
-    crossfades = [f[2] for f in fades]
+    # before runs on underneath using only the actual footage left after
+    # its cut point. Limit the dissolve to that tail to avoid freezing the
+    # outgoing picture while keeping every scene on its original beat.
+    crossfades = [0.0]
+    for i in range(1, len(clips)):
+        requested = fades[i][2]
+        frames = 0
+        if requested:
+            previous_clip = clips[i - 1][1]
+            source = Path(inputs.get(str(previous_clip), previous_clip))
+            start, duration = timings[i - 1]
+            tail = round(_video_seconds(source) * fps) - round((start + duration) * fps)
+            frames = min(round(requested * fps), tail)
+        cross = frames / fps if frames >= 2 else 0.0
+        if requested and cross < requested - 0.5 / fps:
+            change = f"shortened to {cross:.2f}s" if cross else "replaced by a straight cut"
+            res.log.append(f"[INFO] {clips[i][0]}: crossfade {change} to fit the previous shot's moving footage")
+        crossfades.append(cross)
     crossfading = any(crossfades)
     runs_on = [crossfades[i + 1] if i + 1 < len(clips) else 0.0 for i in range(len(clips))]
     edges = [edge_fades(d, f[0], f[1]) for (_, d), f in zip(timings, fades)]
@@ -754,13 +774,11 @@ def assemble(
         # count is exact, so the clip after it starts on its own frame.
         extra = runs_on[i]
         length = duration + extra
-        hold = (f",tpad=stop_mode=clone:stop_duration={extra:.6f},"
-                f"trim=end_frame={round(length * fps)},setpts=PTS-STARTPTS") if extra else ""
         filters.append(
             f"[{i}:v]trim=start={max(0.0, start - half):.6f}:end={start + length - half:.6f},setpts=PTS-STARTPTS,"
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-            f"fps={fps}{hold},format=yuv420p{colour.get(i, '')}{video_fades},settb=AVTB[v{i}]"
+            f"fps={fps},format=yuv420p{colour.get(i, '')}{video_fades},settb=AVTB[v{i}]"
         )
         if str(clip) not in muted and _has_audio(clip):
             audio = f"[{i}:a]atrim=start={start}:duration={length},asetpts=PTS-STARTPTS"
@@ -922,7 +940,52 @@ def assemble(
         res.log.append(
             "[WARN] left out, not rendered: " + ", ".join(res.missing)
         )
+    if options.get("youtubeCopy") is True:
+        if res.partial:
+            res.youtube_error = "YouTube copy skipped because some scenes are missing."
+        else:
+            if on_youtube:
+                on_youtube()
+            try:
+                res.youtube_path = _write_youtube_copy(ffmpeg, out, export, total, fps)
+                res.log.append(f"[INFO] created {res.youtube_path.name}")
+            except subprocess.TimeoutExpired:
+                res.youtube_error = "Creating the YouTube copy timed out."
+            except (OSError, RuntimeError) as exc:
+                res.youtube_error = f"Could not create the YouTube copy: {exc}"
+        if res.youtube_error:
+            res.log.append(f"[WARN] {res.youtube_error}")
     return res
+
+
+def _write_youtube_copy(ffmpeg: str, master: Path, size: tuple[int, int],
+                        seconds: float, fps: int) -> Path:
+    """Encode the assembled picture and copy its AAC into an upload MP4."""
+    longest_side = max(size)
+    # The 1080p cap is the one verified with the grain-heavy GWEN AI Jazz upload.
+    maxrate = "60M"
+    for limit, bitrate in ((1920, "24M"), (2560, "36M")):
+        if longest_side <= limit:
+            maxrate = bitrate
+            break
+    destination = master.with_name(f"{master.stem}-youtube.mp4")
+    with tempfile.TemporaryDirectory(prefix=".youtube-", dir=master.parent) as directory:
+        pending = Path(directory) / destination.name
+        proc = subprocess.run([
+            ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-i", str(master),
+            "-map", "0:v:0", "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1",
+            "-c:v", "libx264", "-preset", "fast", "-tune", "grain", "-crf", "18",
+            "-maxrate", maxrate, "-bufsize", maxrate, "-profile:v", "high", "-pix_fmt", "yuv420p",
+            "-bf", "2", "-g", str(fps * 2), "-c:a", "copy",
+            "-movflags", "+faststart+negative_cts_offsets", "-use_editlist", "0", str(pending),
+        ], capture_output=True, text=True, timeout=180 + 5 * seconds)
+        if proc.returncode:
+            lines = proc.stderr.strip().splitlines()
+            raise RuntimeError(lines[-1] if lines else f"FFmpeg exited with code {proc.returncode}")
+        if not pending.is_file() or abs(_video_seconds(pending) - seconds) > 0.5 / fps:
+            raise RuntimeError("The upload copy did not contain the full cut.")
+        pending.replace(destination)
+    return destination
 
 
 # ---------------------------------------------------------------------------

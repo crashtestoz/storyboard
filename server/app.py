@@ -1995,9 +1995,9 @@ class Handler(BaseHTTPRequestHandler):
         for i, shot in enumerate(board.get("shots", []), 1):
             if (ctx.store.project_dir(slug) / "shots" / f"{i:02d}" / "clip.mp4").exists():
                 prepare_recording(ctx, slug, shot["id"], generate_missing=False)
-        if upscaling.settings(ctx.store.load(slug)):
-            # Upscaling (and a 1080p-4K export) can take far longer than a
-            # request should wait; the render queue runs it, with progress.
+        board = ctx.store.load(slug)
+        if upscaling.settings(board) or (board.get("assembly") or {}).get("youtubeCopy") is True:
+            # Upscaling and encoding a second copy can outlast the request.
             try:
                 return self._send_json({"started": True, "status": ctx.orch.start_assembly(slug)}, 202)
             except RuntimeError as exc:

@@ -2014,7 +2014,8 @@ class Orchestrator:
         options = assembly.board_options(board, project_dir, self.data_dir)
         options["inputs"] = inputs
         result = assembly.assemble(
-            parts, assembly.final_path(project_dir), width, height, options=options
+            parts, assembly.final_path(project_dir), width, height, options=options,
+            on_youtube=lambda: self._set_assembly("running", "Encoding the YouTube copy"),
         )
         if not result.ok:
             self._set_assembly("failed", result.error, log=result.log)
