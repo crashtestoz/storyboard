@@ -254,6 +254,21 @@ class References(unittest.TestCase):
                                        "-of", "csv=p=0", str(segment)], capture_output=True, text=True).stdout)
         self.assertAlmostEqual(length, 8.0, places=2)
 
+    def test_short_scene_pads_the_reference_without_borrowing_the_next_lyric(self):
+        b = board()
+        shot = b["shots"][2]
+        shot["frames"] = 39
+        window = song_sync.window(shot, b)
+        self.assertEqual(window["seconds"], 1.625)
+        segment = song_sync.extract(window, self.tmp, self.tmp / "short.wav")
+        self.assertIsNotNone(segment)
+        pcm = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-i", str(segment), "-ar", "32000", "-ac", "2", "-f", "f32le", "-",
+        ])
+        self.assertEqual(len(pcm), 2 * 32000 * 2 * 4)
+        self.assertTrue(any(pcm[:32000 * 2 * 4]))
+        self.assertFalse(any(pcm[int(1.65 * 32000) * 2 * 4:]))
+
 
 class Fingerprint(unittest.TestCase):
     def test_follows_the_setting_the_song_and_the_scene_position(self):

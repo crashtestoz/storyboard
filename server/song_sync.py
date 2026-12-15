@@ -32,6 +32,7 @@ from typing import Any
 
 FPS = 24
 SEGMENT_NAME = "song-segment.wav"
+MIN_SECONDS = 2.0
 # H3 refuses reference audio longer than this, and its longest clip (362
 # frames) runs 15.083 s: such a scene gets the first 15 s of its stretch.
 MAX_SECONDS = 15.0
@@ -134,9 +135,11 @@ def extract(song: dict[str, Any], data_dir: Path, out: Path) -> Path | None:
     if start < 0:
         # The clip opens before the song does: lead in with silence.
         filters.append(f"adelay={round(-start * 1000)}:all=1")
-    # Pad past the end of the song so the track always covers the whole clip.
-    filters.append(f"apad=whole_dur={seconds:.4f}")
-    argv += ["-af", ",".join(filters), "-t", f"{seconds:.4f}", "-ar", "48000", "-ac", "2", str(out)]
+    # H3 checks the reference length even for clips shorter than two seconds.
+    # Trim at the scene boundary first so padding never borrows the next lyric.
+    reference_seconds = max(seconds, MIN_SECONDS)
+    filters.extend((f"atrim=duration={seconds:.4f}", f"apad=whole_dur={reference_seconds:.4f}"))
+    argv += ["-af", ",".join(filters), "-t", f"{reference_seconds:.4f}", "-ar", "48000", "-ac", "2", str(out)]
     try:
         done = subprocess.run(argv, capture_output=True, timeout=120)
     except (OSError, subprocess.SubprocessError):
