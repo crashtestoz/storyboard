@@ -975,7 +975,15 @@ function proposalSummary(action) {
     const c = (state.board.characters || []).find((x) => x.id === action.characterId);
     return `Update cast member “${c ? c.name : action.characterId}”`;
   }
-  if (action.tool === "add_shot") return `Add shot “${action.shot.title || "Untitled shot"}”`;
+  if (action.tool === "add_shot") {
+    const title = `“${action.shot.title || "Untitled shot"}”`;
+    if (!action.beforeShotId) return `Add shot ${title} at the end`;
+    const at = shotIndex(action.beforeShotId);
+    if (at < 0) return `Insert shot ${title}`;
+    return at === 0 ? `Insert shot ${title} at the start`
+      : `Insert shot ${title} between scene ${at} “${shots()[at - 1].title || "Untitled"}” ` +
+        `and scene ${at + 1} “${shots()[at].title || "Untitled"}”`;
+  }
   if (action.tool === "update_shot") {
     const s = shotById(action.shotId);
     return `Update shot “${s ? s.title : action.shotId}”`;
@@ -1401,7 +1409,24 @@ async function applyAssistantActions(actions) {
     const { message, movedTo } = await runBoardAction(boardAction);
     return { messages: message ? [message] : [], movedTo };
   }
-  const editActions = actions.filter((a) => !OPERATION_TOOLS.has(a.tool));
+  // A scene going in mid-board moves the clips of every scene after it, so
+  // the server does it. First, and all at once: if it is refused (a render is
+  // running), nothing else in the proposal has been applied yet.
+  const isInsert = (a) => a.tool === "add_shot" && a.beforeShotId;
+  const inserts = actions.filter(isInsert);
+  const messages = [];
+  if (inserts.length) {
+    await saveNow();
+    if (state.dirty) throw new Error("the board could not be saved first, so no scene was inserted");
+    const selected = state.selectedId;
+    const r = await API.insertShots(state.slug, inserts.map((a) => ({
+      shot: assistantShot(a.shot), beforeShotId: a.beforeShotId,
+    })));
+    setBoard(r.slug, r.board, r.stale);
+    if (selected && shotById(selected)) { state.selectedId = selected; render(); }
+    messages.push(r.summary);
+  }
+  const editActions = actions.filter((a) => !OPERATION_TOOLS.has(a.tool) && !isInsert(a));
   const opActions = actions.filter((a) => OPERATION_TOOLS.has(a.tool));
   applyBoardEditActions(editActions);
   if (editActions.length) await saveNow();
@@ -1409,7 +1434,6 @@ async function applyAssistantActions(actions) {
       Object.keys(a.set || {}).some((p) => p.startsWith("soundtrack.") || p === "assembly.backgroundVolume"))) {
     refreshSoundtrackStatus();
   }
-  const messages = [];
   for (const action of opActions) {
     messages.push(await runAssistantOperation(action));
   }

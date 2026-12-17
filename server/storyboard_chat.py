@@ -613,7 +613,7 @@ Allowed actions:
 {"tool":"add_character","character":{"name":"...","description":"..."}}
 {"tool":"update_character","characterId":"existing id","fields":{"name":"...","description":"...","voiceText":"..."}}
 {"tool":"update_settings","settings":{"draft":true,"lipSync":true,"titleText":"..."}}
-{"tool":"add_shot","shot":{"title":"...","prompt":"...","soundNote":"...","dialogue":"...","dialogueStyle":"...","characterIds":["existing id"],"frames":124,"steps":8,"seed":0,"followReferenceSinging":false}}
+{"tool":"add_shot","shot":{"title":"...","prompt":"...","soundNote":"...","dialogue":"...","dialogueStyle":"...","characterIds":["existing id"],"frames":124,"steps":8,"seed":0,"followReferenceSinging":false},"afterShotId":"existing id (optional)"}
 {"tool":"update_shot","shotId":"existing id","fields":{"title":"...","prompt":"...","soundNote":"...","dialogue":"...","dialogueStyle":"...","characterIds":["existing id"],"frames":124,"steps":8,"seed":0,"followReferenceSinging":false}}
 {"tool":"replace_text","find":"exact existing words","replace":"new words","scope":["shots","board","cast"],"shotIds":["existing id"]}
 {"tool":"swap_shots","shotId":"existing id","withShotId":"existing id"}
@@ -632,9 +632,26 @@ Allowed actions:
 {"tool":"write_captions","path":"youtube/youtube-captions.srt","cues":[{"start":"0:06.46","end":"0:10.22","text":"First sung line"},{"start":"2:18.72","end":"2:26","text":"[Instrumental ending]"}],"songEnd":"2:26","overwrite":false}
 {"tool":"write_acestep_preset","path":"music/song-acestep-preset.json","caption":"...","lyrics":"...","bpm":120,"keyscale":"C major","timesignature":"4","duration":180,"vocalLanguage":"en","negativePrompt":"...","instrumental":false,"overwrite":false}
 
+Where a new scene goes: add_shot puts it at the end of the board unless you
+say otherwise. To insert it anywhere else, give "afterShotId" (the id of the
+existing scene it follows) or "beforeShotId" (the one it comes before) beside
+"shot", not inside it. The scenes after it move up with their rendered clips.
+- When the user names a place ("between scenes 4 and 5", "after the chorus",
+  "in the middle", "at the start"), always give one of these, and say in the
+  message which two scenes it goes between. Leave both out only when the
+  scene belongs at the end. Never add it at the end and swap it into place.
+- For several new scenes in one place, give every one the same afterShotId
+  and list them in story order. New scenes have no id yet, so never point at
+  one.
+- On a board with a soundtrack an inserted scene makes every later scene
+  start later in the song. When the user wants the rest to stay in time,
+  make room: before the add_shot, propose an update_shot that raises the
+  trimOut of the scene before it by the new scene's length (a trim keeps its
+  render; changing frames or cutSeconds does not). Never cut off sung words.
+
 Moving a scene: swap_shots exchanges the places of two scenes in the cut, and
-their rendered clips move with them. It is the only way to move a scene (you
-cannot reorder the list any other way), so to carry one scene past several,
+their rendered clips move with them. It is the only way to move an existing
+scene (you cannot reorder the list any other way), so to carry one scene past several,
 propose the swaps that get it there, in order.
 - On a board with a soundtrack each of the two takes over the length of the
   place it moves into, so no other scene shifts against the song: the clip
@@ -1775,12 +1792,13 @@ def validate_actions(
     locked_ids = {s.get("id") for s in board.get("shots") or [] if s.get("locked")}
     character_ids = {c.get("id") for c in board.get("characters") or []}
     clean: list[dict[str, Any]] = []
-    # New scenes are appended, so each starts where the cut so far ends. A
-    # scene given as "cutEnd" (a time in the song) gets the length that takes
+    # The scenes as this proposal leaves them. A new scene starts where the
+    # one before it ends: the end of the cut, or its place mid-board. A scene given as "cutEnd" (a time in the song) gets the length that takes
     # it there, measured from the frames the scenes before it really have, so
     # neither the model's subtraction nor frame rounding can add up to a drift.
     default_frames = int((board.get("defaults") or {}).get("frames") or 124)
-    cut_at = sum(_kept_seconds(s, default_frames) for s in board.get("shots") or [])
+    layout = [dict(s) for s in board.get("shots") or []]
+    inserted = False
     sings = song_sync.enabled(board)
     replacements: list[dict[str, Any]] = []
     swapping: dict[str, Any] | None = None
@@ -1831,7 +1849,16 @@ def validate_actions(
             fields = _clean_shot_fields(raw.get("shot"), board)
             if "characterIds" in fields:
                 fields["characterIds"] = [v for v in fields["characterIds"] if v in character_ids]
-            new_at = len(board.get("shots") or [])
+            try:
+                before = _insert_before(raw, board)
+            except ValueError as exc:
+                if notes is not None:
+                    notes.append(str(exc))
+                continue
+            new_at = next((i for i, s in enumerate(board.get("shots") or []) if s.get("id") == before),
+                          len(board.get("shots") or []))
+            place = next((i for i, s in enumerate(layout) if before and s.get("id") == before), len(layout))
+            cut_at = sum(_kept_seconds(s, default_frames) for s in layout[:place])
             fields.update(_scene_extras(raw.get("shot"), board, new_at, notes))
             _check_speaker(fields, {}, new_at, notes)
             end = _song_time(raw["shot"].get("cutEnd")) if isinstance(raw.get("shot"), dict) else None
@@ -1839,8 +1866,8 @@ def validate_actions(
                 if end - cut_at >= 1 / CUT_FPS:
                     fields.update(frames_for_cut(end - cut_at))
                 elif notes is not None:
-                    notes.append(f"A proposed scene was meant to end at {end:g}s, but the cut already "
-                                 f"runs to {cut_at:.1f}s; its length was left as proposed.")
+                    notes.append(f"A proposed scene was meant to end at {end:g}s, but the cut before it "
+                                 f"already runs to {cut_at:.1f}s; its length was left as proposed.")
             if fields and sings:
                 # On a board whose scenes sing to the soundtrack, a new scene
                 # is one of them unless the proposal says otherwise: muted,
@@ -1849,8 +1876,9 @@ def validate_actions(
                 if (fields.get("dialogue") or "").strip():
                     fields.setdefault("dialogueSource", "native")
             if fields:
-                clean.append({"tool": tool, "shot": fields})
-                cut_at += _kept_seconds(fields, default_frames)
+                clean.append({"tool": tool, "shot": fields, **({"beforeShotId": before} if before else {})})
+                layout.insert(place, dict(fields))
+                inserted = inserted or bool(before)
         elif (tool == "update_shot" and raw.get("shotId") in locked_ids and isinstance(raw.get("fields"), dict)
               and set(raw["fields"]) == {"soundEffects"}):
             at = next(i for i, s in enumerate(board.get("shots") or []) if s.get("id") == raw["shotId"])
@@ -1880,6 +1908,8 @@ def validate_actions(
                         notes.append(f"A crossfade on scene {at + 1} was left out: {problem}.")
             if fields:
                 clean.append({"tool": tool, "shotId": raw["shotId"], "fields": fields})
+                next(s for s in layout if s.get("id") == raw["shotId"]).update(
+                    {k: fields[k] for k in ("frames", "trimIn", "trimOut") if k in fields})
         elif tool == "import_video_scenes":
             media = _known_reference_media(board)
             path = raw.get("referencePath")
@@ -1940,7 +1970,53 @@ def validate_actions(
                 f'"{raw["find"][:80]}" is in {where}, not in the scenes named, so nothing was replaced.'
                 if where else
                 f'No text matched "{raw["find"][:80]}", so nothing was replaced.')
+    if inserted and notes is not None and (warning := _slides_against_song(board, layout, default_frames)):
+        notes.append(warning)
     return clean
+
+
+def _insert_before(raw: dict[str, Any], board: dict[str, Any]) -> str | None:
+    """The id of the scene a new one goes in front of, or None for the end.
+
+    Always the scene after it, however the model put it: several new scenes
+    for one place then keep the order they were proposed in.
+    """
+    ids = [s.get("id") for s in board.get("shots") or []]
+    inner = raw.get("shot") if isinstance(raw.get("shot"), dict) else {}
+    for key, step in (("afterShotId", 1), ("beforeShotId", 0)):
+        target = raw.get(key) or inner.get(key)
+        if not target:
+            continue
+        if target not in ids:
+            raise ValueError(f"The new scene “{str(inner.get('title') or 'Untitled')[:50]}” was left out: the scene "
+                             "it was to be placed next to is not on this board.")
+        at = ids.index(target) + step
+        return ids[at] if at < len(ids) else None
+    return None
+
+
+def _slides_against_song(board: dict[str, Any], layout: list[dict[str, Any]], default_frames: int) -> str:
+    """What an insert does to the timing of a board that plays to music."""
+    if not scene_swap.keeps_time(board):
+        return ""
+    def starts(shots: list[dict[str, Any]]) -> dict[Any, float]:
+        at, out = 0.0, {}
+        for shot in shots:
+            if shot.get("id"):
+                out[shot["id"]] = at
+            at += _kept_seconds(shot, default_frames)
+        return out
+    old, new = starts(board.get("shots") or []), starts(layout)
+    moved = [(n, s, new[s["id"]] - old[s["id"]]) for n, s in enumerate(board.get("shots") or [], 1)
+             if abs(new[s["id"]] - old[s["id"]]) > 0.5 / CUT_FPS]
+    if not moved:
+        return ""
+    by = {round(d, 2) for _, _, d in moved}
+    shift = f"{abs(moved[0][2]):.2f}s {'later' if moved[0][2] > 0 else 'earlier'}" if len(by) == 1 else "at new times"
+    sung = [str(n) for n, s, _ in moved if s.get("outputs") and song_sync.window(s, board)]
+    return (f"This board plays to a soundtrack: from scene {moved[0][0]} on, the scenes will start {shift} in the song."
+            + (f" {len(sung)} rendered scene{'' if len(sung) == 1 else 's'} performing to the song "
+               f"({', '.join(sung)}, by current number) will need rendering again." if sung else ""))
 
 
 def _clean_file_action(raw: dict[str, Any], notes: list[str] | None,

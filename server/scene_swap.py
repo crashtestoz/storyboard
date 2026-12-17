@@ -128,6 +128,16 @@ def _rewrite(node: Any, fix) -> Any:
     return node
 
 
+def renumber_files(folder: Path, name: str, old: int, new: int) -> None:
+    """Rename the files in *folder* that are named for scene *old* to *new*."""
+    if not folder.is_dir():
+        return
+    was, now = artifact_filename(name, old, "", ""), artifact_filename(name, new, "", "")
+    for path in list(folder.rglob("*")):
+        if path.is_file() and path.name.startswith(was):
+            path.rename(path.with_name(now + path.name[len(was):]))
+
+
 def _move_folders(shots_dir: Path, i: int, j: int, name: str) -> None:
     """Exchange ``shots/II`` and ``shots/JJ`` (either may not exist yet), and
     renumber the scene-named copies of stills and clips inside them."""
@@ -150,13 +160,7 @@ def _move_folders(shots_dir: Path, i: int, j: int, name: str) -> None:
                 dst.rename(src)
         raise
     for folder, old, new in ((first, j, i), (second, i, j)):
-        if not folder.is_dir():
-            continue
-        was = artifact_filename(name, old + 1, "", "")
-        now = artifact_filename(name, new + 1, "", "")
-        for path in list(folder.rglob("*")):
-            if path.is_file() and path.name.startswith(was):
-                path.rename(path.with_name(now + path.name[len(was):]))
+        renumber_files(folder, name, old + 1, new + 1)
 
 
 def swap(store: Store, slug: str, a_id: str, b_id: str) -> dict[str, Any]:

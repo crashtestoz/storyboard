@@ -145,6 +145,10 @@ const API = {
   // Storyboard AD's swap_shots: two scenes change places, clips included.
   swapShots: (slug, a, b) =>
     req("POST", `/api/boards/${encodeURIComponent(slug)}/swap-shots`, { a, b }),
+  // Storyboard AD's add_shot with a place: [{shot, beforeShotId}], clips of
+  // the scenes after it included.
+  insertShots: (slug, shots) =>
+    req("POST", `/api/boards/${encodeURIComponent(slug)}/insert-shots`, { shots }),
   makeProjectFolder: (slug, path) =>
     req("POST", `/api/boards/${encodeURIComponent(slug)}/folders`, { path }),
   exportUrl: (slug) => `/api/boards/${encodeURIComponent(slug)}/export`,
