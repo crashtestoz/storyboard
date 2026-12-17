@@ -5614,12 +5614,20 @@ function renderTitleOverlaySettings() {
 
 function renderYouTubeExportSettings() {
   const host = $("#youtubeExportSettings");
+  if (!host || !state.board) return;
+  const toggle = (text, checked, change) => {
+    const label = el("label", "toggle");
+    const input = el("input"); input.type = "checkbox"; input.checked = !!checked;
+    input.addEventListener("change", () => change(input.checked));
+    label.append(input, el("span", "toggle-track"), el("span", null, text));
+    return label;
+  };
   host.replaceChildren(
     toggle("Create YouTube copy", state.board.assembly?.youtubeCopy === true, (enabled) => {
       const cut = (state.board.assembly ||= {});
       if (enabled) cut.youtubeCopy = true;
       else delete cut.youtubeCopy;
-      changed();
+      markDirty();
     }),
     el("div", "field-note", "Save a bitrate-capped final-youtube.mp4 alongside the master after a complete assembly.")
   );
