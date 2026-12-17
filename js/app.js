@@ -2079,6 +2079,7 @@ function wireChrome() {
   });
 
   $("#btnBatchRender").addEventListener("click", openBatchDialog);
+  wireBatchDragDialog();
   $("#batchClose").addEventListener("click", () => ($("#batchDialog").hidden = true));
   $("#batchDialog").addEventListener("click", (e) => {
     if (e.target === $("#batchDialog")) $("#batchDialog").hidden = true;
@@ -2395,7 +2396,6 @@ function paintBatchList() {
     host.appendChild(el("div", "empty-state", "No storyboards yet — use New."));
     return;
   }
-  wireBatchDragList(host);
   const bySlug = new Map(state.boards.map((b) => [b.slug, b]));
   state.batchOrder.forEach((slug, i) => {
     const b = bySlug.get(slug);
@@ -2429,108 +2429,62 @@ function paintBatchList() {
     );
     row.appendChild(main);
     row.addEventListener("click", (e) => {
-      if (e.target === cb) return;
+      // The label ticks the box by itself; doing it here too undid it.
+      if (e.target.closest("label")) return;
       cb.checked = !cb.checked;
       cb.dispatchEvent(new Event("change"));
     });
-    wireBatchDrag(row, b.slug);
+    wireBatchDrag(row);
     host.appendChild(row);
   });
 }
 
-const BATCH_DRAG_TYPE = "application/x-storyboard-batch-project";
-let activeBatchDragSlug = null;
+/* Dragging a project moves its row as you go, so the list always shows the
+   order a drop would give. Handled for the whole dialog rather than per row:
+   the gaps between rows, and the space above and below them, count too. */
+let batchDragRow = null;
 
-function moveBatchRow(dragSlug, targetSlug = null, after = false) {
-  if (!dragSlug || !Array.isArray(state.batchOrder)) return false;
-  const from = state.batchOrder.indexOf(dragSlug);
-  if (from < 0) return false;
-
-  let to = targetSlug ? state.batchOrder.indexOf(targetSlug) : state.batchOrder.length;
-  if (to < 0) return false;
-  if (targetSlug && after) to += 1;
-  if (from < to) to -= 1;
-  if (from === to) return false;
-
-  const [moved] = state.batchOrder.splice(from, 1);
-  state.batchOrder.splice(to, 0, moved);
-  paintBatchList();
-  return true;
+function numberBatchRows() {
+  $("#batchList").querySelectorAll(".batch-num").forEach((n, i) => (n.textContent = String(i + 1)));
 }
 
-function draggedBatchSlug(e) {
-  return (
-    e.dataTransfer.getData(BATCH_DRAG_TYPE) ||
-    e.dataTransfer.getData("text/plain") ||
-    activeBatchDragSlug
-  );
-}
-
-function hasBatchDrag(e) {
-  return (
-    !!activeBatchDragSlug ||
-    Array.from(e.dataTransfer.types || []).includes(BATCH_DRAG_TYPE)
-  );
-}
-
-function wireBatchDrag(node, slug) {
-  node.addEventListener("dragstart", (e) => {
-    activeBatchDragSlug = slug;
-    node.classList.add("dragging");
+function wireBatchDrag(row) {
+  row.addEventListener("dragstart", (e) => {
+    batchDragRow = row;
     e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData(BATCH_DRAG_TYPE, slug);
-    e.dataTransfer.setData("text/plain", slug);
+    e.dataTransfer.setData("text/plain", row.dataset.slug);
+    // After the browser has taken its picture of the row to drag.
+    setTimeout(() => { if (batchDragRow === row) row.classList.add("dragging"); }, 0);
   });
-  node.addEventListener("dragend", () => {
-    activeBatchDragSlug = null;
-    clearDropClasses($("#batchList"));
-  });
-  node.addEventListener("dragover", (e) => {
-    if (!hasBatchDrag(e)) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    const after = dropAfter(node, "y", e);
-    node.classList.add("drop-target");
-    node.classList.toggle("drop-before", !after);
-    node.classList.toggle("drop-after", after);
-  });
-  node.addEventListener("dragleave", () => {
-    node.classList.remove("drop-target", "drop-before", "drop-after");
-  });
-  node.addEventListener("drop", (e) => {
-    if (!hasBatchDrag(e)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const dragSlug = draggedBatchSlug(e);
-    const after = dropAfter(node, "y", e);
-    activeBatchDragSlug = null;
-    clearDropClasses($("#batchList"));
-    if (!dragSlug || dragSlug === slug) return;
-    moveBatchRow(dragSlug, slug, after);
+  row.addEventListener("dragend", () => {
+    row.classList.remove("dragging");
+    // Still set: it was not dropped here (Escape, or let go outside).
+    if (batchDragRow) paintBatchList();
+    batchDragRow = null;
   });
 }
 
-function wireBatchDragList(list) {
-  if (list.dataset.dragListWired === "1") return;
-  list.dataset.dragListWired = "1";
-  list.addEventListener("dragover", (e) => {
-    if (!hasBatchDrag(e)) return;
-    if (e.target.closest(".batch-row")) return;
+function wireBatchDragDialog() {
+  const dialog = $("#batchDialog");
+  const list = $("#batchList");
+  dialog.addEventListener("dragover", (e) => {
+    if (!batchDragRow) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
-    list.classList.add("dropping");
+    const box = list.getBoundingClientRect();
+    if (e.clientY < box.top + 32) list.scrollTop -= 12;
+    else if (e.clientY > box.bottom - 32) list.scrollTop += 12;
+    const next = [...list.querySelectorAll(".batch-row")]
+      .find((row) => row !== batchDragRow && !dropAfter(row, "y", e)) || null;
+    if (batchDragRow.nextElementSibling === next) return;
+    list.insertBefore(batchDragRow, next);
+    numberBatchRows();
   });
-  list.addEventListener("dragleave", (e) => {
-    if (!list.contains(e.relatedTarget)) list.classList.remove("dropping");
-  });
-  list.addEventListener("drop", (e) => {
-    if (!hasBatchDrag(e)) return;
-    if (e.target.closest(".batch-row")) return;
+  dialog.addEventListener("drop", (e) => {
+    if (!batchDragRow) return;
     e.preventDefault();
-    const dragSlug = draggedBatchSlug(e);
-    activeBatchDragSlug = null;
-    clearDropClasses(list);
-    moveBatchRow(dragSlug);
+    batchDragRow = null;
+    state.batchOrder = [...list.querySelectorAll(".batch-row")].map((row) => row.dataset.slug);
   });
 }
 

@@ -2643,13 +2643,9 @@ textarea.ta-compact {
 .batch-row-label input[type="checkbox"] { flex: none; }
 .batch-row-label .open-name { margin-bottom: 0; }
 
-/* Batch rows are draggable to set render order — grab anywhere on the row
-   except the checkbox/label, which still toggles selection. */
+/* Batch rows are draggable to set render order — grab anywhere on the row. */
 .batch-row { cursor: grab; }
-.batch-row.dragging { opacity: 0.4; cursor: grabbing; }
-.batch-row.drop-target { border-color: var(--accent); }
-.batch-row.drop-before { box-shadow: 0 -3px 0 var(--accent), var(--shadow-lg); }
-.batch-row.drop-after { box-shadow: 0 3px 0 var(--accent), var(--shadow-lg); }
+.batch-row.dragging { opacity: 0.5; border: 1px dashed var(--accent); cursor: grabbing; }
 
 .batch-num {
   font-size: var(--fs-xs);
@@ -2659,12 +2655,6 @@ textarea.ta-compact {
   flex: none;
   text-align: center;
 }
-
-#batchList.dropping {
-  outline: 1px dashed var(--accent);
-  outline-offset: 3px;
-}
-
 
 /* --- speak this line ------------------------------------------------------ */
 

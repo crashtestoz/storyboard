@@ -616,7 +616,7 @@ There is one lock button. It reads **Lock Scene** or **Unlock Scene** depending 
 
 A shot takes from a few minutes to well over half an hour, depending on its length and your Mac. Close big apps, use **Render drafts** while you experiment, and keep the Mac plugged in.
 
-**Batch Render** lets you tick several projects and render them one after another. Each uses its own saved settings.
+**Batch Render** lets you tick several projects and render them one after another, from the top of the list down. Drag a project up or down to change the order. Each uses its own saved settings.
 
 ![Batch Render](images/user-guide/batch-render.png)
 
