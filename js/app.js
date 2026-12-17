@@ -2573,7 +2573,7 @@ function initializeSettingsTabs() {
   body.querySelectorAll("section").forEach((section) => {
     const title = (section.querySelector(".card-heading-title")?.textContent || "").trim();
     let tab = "general";
-    if (/Clip settings|Draft mode|Title overlay/i.test(title)) tab = "video";
+    if (/Clip settings|Draft mode|Assembly filter|Title overlay|YouTube export/i.test(title)) tab = "video";
     if (/Audio settings/i.test(title)) tab = "audio";
     if (/Create Image/i.test(title)) tab = "image";
     if (/^Soundtrack$/i.test(title)) tab = "soundtrack";
