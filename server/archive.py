@@ -41,7 +41,7 @@ FORMAT = 1
 #: Folders kept whole: what the user brought in, plus sound and YouTube files.
 KEEP_DIRS = {"refs", "music", "youtube", "reference-images", "character-images", "score"}
 #: Folders rendering made; only board inputs (and spoken dialogue) survive.
-RENDER_DIRS = {"shots", "seed-takes", "refine-runs", "takes"}
+RENDER_DIRS = {"shots", "seed-takes", "scene-versions", "refine-runs", "takes"}
 #: Folders of working files: text only.
 TEXT_ONLY_DIRS = {"work"}
 

@@ -39,6 +39,7 @@ from typing import Any, Callable
 
 from . import assemble as assembly
 from . import refine as refining
+from . import scene_versions
 from .backends.base import Backend, ProgressEvent, ShotPaths
 from .dubbing import mux_speech
 from .llm import ClientGone
@@ -238,6 +239,12 @@ class Orchestrator:
         t = self._stills_thread
         return t is not None and t.is_alive()
 
+    def uses(self, slug: str) -> bool:
+        """Is a running job working on this board, or may it get to it?"""
+        with self._lock:
+            return bool((self.stills_busy and self._stills_slug == slug)
+                        or (self.busy and (self._slug == slug or self._project_batch_active)))
+
     def touches(self, slug: str, shot_id: str) -> bool:
         """Is a running job working on, or queued to work on, this shot?"""
         with self._lock:
@@ -362,7 +369,9 @@ class Orchestrator:
         """
         self._operation = "render"
         self._seed_sweep = None
-        board = self.store.load(slug)
+        # A clip kept from earlier that is what the board asks for now needs no render.
+        with scene_versions.LOCK:
+            board, _ = scene_versions.sync(self.store, slug, self.store.load(slug))
         shots = board.get("shots") or []
         # An explicit list is exactly that — the user asked for these shots.
         # No list means the whole board, which also means assembling the cut.
@@ -443,12 +452,17 @@ class Orchestrator:
         # reset persisted state for the shots about to run, and say up front
         # why each one is in the batch — an unexplained 36-minute re-render of
         # a shot that looked finished is indistinguishable from a bug.
-        for shot in shots:
+        # The clip each one has is filed first (scene_versions.py): switching
+        # back to its settings, or stopping this render, brings it back.
+        for number, shot in enumerate(shots, 1):
             if shot["id"] in self._runs:
+                held = scene_versions.file_away(self.store, slug, board, shot, number)
                 shot.update(
                     status="queued", reason="", progress=0,
                     validation=None, outputs=[], upscaled=None
                 )
+                if held:
+                    shot["heldVersion"] = held
                 why = because.get(shot["id"])
                 if why:
                     self._runs[shot["id"]].log.append(
@@ -954,6 +968,7 @@ class Orchestrator:
                     self._mark_remaining_cancelled()
                     break
                 self._run_one(slug, shot_id)
+            self._settle_versions(slug)
             if assemble_after and not self._cancel.is_set():
                 self._assemble(slug)
         except Exception as exc:  # noqa: BLE001 - reported to the UI
@@ -967,9 +982,29 @@ class Orchestrator:
                     shot.update(status="blocked", reason=self._error)
             self.store.save(slug, fresh)
         finally:
+            self._settle_versions(slug)
             with self._lock:
                 self._current = None
                 self._batch_ended = time.time()
+
+    def _settle_versions(self, slug: str) -> None:
+        """Scenes that were to be rendered and have no new clip get the one
+        they had; a scene edited meanwhile gets the version that matches it."""
+        try:
+            with scene_versions.LOCK:
+                scene_versions.sync(self.store, slug, self.store.load(slug))
+        except Exception as exc:  # noqa: BLE001 - the clips are still filed
+            with self._lock:
+                self._error = self._error or f"Could not bring back an earlier clip: {exc}"
+
+    def forget_runs(self, slug: str, shot_ids: list[str]) -> None:
+        """These scenes' clips are no longer the last batch's: stop showing
+        that batch's result over them."""
+        with self._lock:
+            if not self.busy and self._slug == slug:
+                for sid in shot_ids:
+                    self._runs.pop(sid, None)
+                self._order = [sid for sid in self._order if sid in self._runs]
 
     def _reload_shot(self, slug: str, shot_id: str) -> tuple[dict, dict | None]:
         """The board and this shot, re-read from disk — not the copy this run
@@ -1158,6 +1193,7 @@ class Orchestrator:
                 # so a draft is never mistaken for a finished shot later
                 renderedAs="draft" if spec.payload.get("draft") else "final",
                 renderFingerprint=fingerprint,
+                renderedOptions=scene_versions.options_of(shot, board),
                 renderedDialogueSource="native" if native_dialogue_spoken else "recording",
                 # What actually ran -- the engine and Turbo can change the
                 # step count from the shot's own, and both can be switched
@@ -1187,7 +1223,13 @@ class Orchestrator:
                 fresh_shot["dubUrl"] = None
             elif validation.ok:
                 self._relay_speech(fresh_shot, paths.abs_dir, run)
+            if run.outputs:
+                fresh_shot.pop("heldVersion", None)
+                fresh_shot.pop("clipStatus", None)
             self.store.save(slug, fresh_board)
+            if validation.verdict == "done":
+                # Clips of what the scene said before have nothing to go back to.
+                scene_versions.prune(self.store, slug, board, shot)
 
         level = "OK" if validation.ok else "ERROR"
         run.log.append(
@@ -1451,6 +1493,7 @@ class Orchestrator:
             "renderedAs": "draft" if spec.payload.get("draft") else "final",
             "nativeDialogueSpoken": bool(spec.payload.get("nativeDialogueSpoken")),
             "fingerprint": render_fingerprint(shot, board),
+            "options": scene_versions.options_of(shot, board),
             "validation": run.validation,
             "outputs": [p.name for p in spec.expected_outputs if p.exists()],
         }
@@ -1527,6 +1570,8 @@ class Orchestrator:
         shot = board["shots"][idx]
         shot_dir = self.data_dir / self.store.shot_rel_dir(slug, idx + 1)
         shot_dir.mkdir(parents=True, exist_ok=True)
+        # The clip it replaces stays available, like one replaced by a render.
+        scene_versions.file_away(self.store, slug, board, shot, idx + 1)
         self._clear_scene_stills(shot_dir)
         dest = shot_dir / "clip.mp4"
         shutil.copy2(clip, dest)
@@ -1555,6 +1600,7 @@ class Orchestrator:
             stills={},
             renderedAs=take.get("renderedAs") or "final",
             renderFingerprint=take.get("fingerprint"),
+            renderedOptions=take.get("options"),
             renderedDialogueSource="native" if native else "recording",
         )
         if native:

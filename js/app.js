@@ -693,6 +693,11 @@ async function saveNow() {
       state.board.updatedAt = board.updatedAt;
       state.dirty = false;
       $("#saveState").textContent = "saved";
+      const back = takeSwitched(res.switched);
+      if (back.length) {
+        render();
+        toast(switchedNote(back), "info");
+      }
     } else {
       // The board was swapped out under us (opened another one, renamed).
       // That save landed; this one is no longer ours to report on.
@@ -1913,6 +1918,7 @@ function wireChrome() {
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !$("#settings").hidden) $("#settings").hidden = true;
+    if (e.key === "Escape" && !$("#versionsDialog").hidden) closeVersionsDialog();
     if (e.key === "Escape" && !$("#helpDialog").hidden) $("#helpDialog").hidden = true;
     if (e.key === "Escape" && !$("#troubleDialog").hidden && $("#seedDialog").hidden) closeTroubleshooting();
   });
@@ -2004,6 +2010,18 @@ function wireChrome() {
   $("#troubleClose").addEventListener("click", closeTroubleshooting);
   $("#troubleDialog").addEventListener("click", (e) => {
     if (e.target === $("#troubleDialog")) closeTroubleshooting();
+  });
+  $("#versionsClose").addEventListener("click", closeVersionsDialog);
+  $("#versionsDialog").addEventListener("click", (e) => {
+    if (e.target === $("#versionsDialog")) closeVersionsDialog();
+  });
+  $("#versionsPlayAll").addEventListener("click", () => {
+    const vids = [...$("#versionsGrid").querySelectorAll("video")];
+    vids.forEach((v) => { v.pause(); v.currentTime = 0; });
+    vids.forEach((v) => v.play().catch(() => {}));
+  });
+  $("#versionsPauseAll").addEventListener("click", () => {
+    $("#versionsGrid").querySelectorAll("video").forEach((v) => v.pause());
   });
   $("#seedClose").addEventListener("click", closeSeedDialog);
   $("#seedDialog").addEventListener("click", (e) => {
@@ -6591,6 +6609,24 @@ async function setShotLocked(id, locked) {
   render();
 }
 
+/* Put the scenes in a new order, or delete those left out of *next*. Rendered
+   clips are filed by scene number, so the server moves the files along and
+   sends the board back. Returns whether it happened. */
+async function arrangeShots(next, selectedId) {
+  const order = next.map((s) => s.id);
+  try {
+    await saveNow();
+    if (state.dirty) throw new Error("The board could not be saved first, so nothing was moved.");
+    const r = await API.arrangeShots(state.slug, order);
+    setBoard(r.slug, r.board, r.stale);
+    if (selectedId && shotById(selectedId)) { state.selectedId = selectedId; render(); }
+    return true;
+  } catch (err) {
+    toast(err.message, "error");
+    return false;
+  }
+}
+
 async function moveShot(dragId, targetId = null, after = false) {
   if (!dragId || !state.board || !Array.isArray(state.board.shots)) return false;
   const from = shotIndex(dragId);
@@ -6617,10 +6653,7 @@ async function moveShot(dragId, targetId = null, after = false) {
     // The board may have been reloaded or changed while the question was up.
     if (!yes || !state.board || state.board.shots !== was) return false;
   }
-  state.board.shots = next;
-  markDirty();
-  render();
-  return true;
+  return arrangeShots(next, state.selectedId);
 }
 
 function draggedShotId(e) {
@@ -7229,13 +7262,12 @@ function renderEditorBody() {
   head.appendChild(stillsBtn);
 
   const del = el("button", "btn btn-ghost btn-sm", "Delete");
-  del.addEventListener("click", () => {
+  del.addEventListener("click", async () => {
     const next = state.board.shots.filter((s) => s.id !== raw.id);
     if (refuseLockedShift(next)) return;
-    state.board.shots = next;
-    state.selectedId = shots().length ? shots()[0].id : null;
-    markDirty();
-    render();
+    del.disabled = true;
+    await arrangeShots(next);
+    del.disabled = false;
   });
   head.appendChild(del);
   head.appendChild(lock);
@@ -8830,6 +8862,14 @@ function renderPreview() {
       download.download = sceneClipDownloadName(raw, video);
       download.title = "Download this scene clip";
       actions.appendChild(download);
+      const kept = ((state.stale || {}).versions || {})[raw.id] || 0;
+      if (kept) {
+        const versions = el("button", "btn btn-sm", `Versions (${kept + 1})`);
+        versions.type = "button";
+        versions.title = "Compare this clip with the ones kept from other render settings";
+        versions.addEventListener("click", () => openVersionsDialog(raw.id));
+        actions.appendChild(versions);
+      }
       outputCard.appendChild(actions);
     }
   }
@@ -9243,6 +9283,44 @@ function closeSeedDialog() {
   state.seedDialogShot = null;
 }
 
+/* One clip in a comparison grid (seed takes, scene versions), and its player. */
+function takeTile(title, status) {
+  const t = el("div", "seed-tile");
+  const head = el("div", "seed-tile-head");
+  head.appendChild(el("span", null, title));
+  if (status) {
+    const chip = el("span", "chip", STATUS_LABELS[status] || status);
+    chip.dataset.status = status;
+    head.appendChild(chip);
+  }
+  t.appendChild(head);
+  return t;
+}
+
+function takePlayer(grid, t, url, poster) {
+  const v = el("video");
+  v.src = url;
+  if (poster) v.poster = poster;
+  v.controls = true;
+  v.loop = true;
+  v.muted = true;
+  v.playsInline = true;
+  v.preload = "metadata";
+  t.appendChild(v);
+  const listen = el("button", "btn btn-sm btn-ghost", "🔈 Listen");
+  listen.title = "Hear this take; every other take is muted";
+  listen.addEventListener("click", () => {
+    grid.querySelectorAll(".seed-tile").forEach((other) => {
+      const ov = other.querySelector("video");
+      const on = other === t && (ov.muted || other.dataset.listening !== "true");
+      if (ov) ov.muted = !on;
+      other.dataset.listening = String(on);
+    });
+    if (!v.muted && v.paused) v.play().catch(() => {});
+  });
+  return listen;
+}
+
 /* Rebuild the grid when the set of takes or a take's status moved; otherwise
    only the progress text changes, so a playing video is left alone. */
 function paintSeedDialog(force) {
@@ -9281,41 +9359,8 @@ function paintSeedDialog(force) {
   grid.textContent = "";
   const busy = !!(state.status && state.status.busy);
 
-  const tile = (title, status) => {
-    const t = el("div", "seed-tile");
-    const head = el("div", "seed-tile-head");
-    head.appendChild(el("span", null, title));
-    if (status) {
-      const chip = el("span", "chip", STATUS_LABELS[status] || status);
-      chip.dataset.status = status;
-      head.appendChild(chip);
-    }
-    t.appendChild(head);
-    return t;
-  };
-  const player = (t, url, poster) => {
-    const v = el("video");
-    v.src = url;
-    if (poster) v.poster = poster;
-    v.controls = true;
-    v.loop = true;
-    v.muted = true;
-    v.playsInline = true;
-    v.preload = "metadata";
-    t.appendChild(v);
-    const listen = el("button", "btn btn-sm btn-ghost", "🔈 Listen");
-    listen.title = "Hear this take; every other take is muted";
-    listen.addEventListener("click", () => {
-      grid.querySelectorAll(".seed-tile").forEach((other) => {
-        const ov = other.querySelector("video");
-        const on = other === t && (ov.muted || other.dataset.listening !== "true");
-        if (ov) ov.muted = !on;
-        other.dataset.listening = String(on);
-      });
-      if (!v.muted && v.paused) v.play().catch(() => {});
-    });
-    return listen;
-  };
+  const tile = takeTile;
+  const player = (t, url, poster) => takePlayer(grid, t, url, poster);
 
   const currentVideo = (raw.renderedDialogueSource !== "native" && raw.dubUrl) ||
     (raw.outputs || []).find((u) => hasExt(u, "mp4"));
@@ -9399,6 +9444,142 @@ async function deleteSeedTakes() {
     paintSeedDialog(true);
     renderEditor();
   } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+/* --- scene versions ------------------------------------------------------ */
+
+/* Scenes the server gave another clip, as part of a save or "Use this version".
+   The page keeps its own board object, so only those fields are taken. */
+function takeSwitched(switched) {
+  const ids = Object.keys(switched || {}).filter((id) => shotById(id));
+  ids.forEach((id) => {
+    Object.assign(shotById(id), switched[id]);
+    // The last batch's result no longer describes this scene's clip.
+    if (state.status && state.status.runs && !state.status.busy) delete state.status.runs[id];
+  });
+  return ids;
+}
+
+const versionSize = (made, options) =>
+  (made && made.width ? `${made.width}×${made.height}` : String((options || {}).resolution || "").replace("x", "×"));
+
+function clipVersionLabel(made, options, renderedAs) {
+  const o = options || {};
+  const steps = o.steps || (made || {}).steps;
+  return [versionSize(made, o), steps ? `${steps} steps` : "", made && made.turbo ? "Turbo" : "", renderedAs === "draft" ? (o.sketch ? "sketch" : "draft") : "",
+    o.seed != null ? `seed ${o.seed}` : ""].filter(Boolean).join(" · ") || "Earlier clip";
+}
+
+function switchedNote(ids) {
+  if (ids.length === 1) {
+    const raw = shotById(ids[0]);
+    return `Scene ${shotIndex(raw.id) + 1}: brought back the clip for these settings (${clipVersionLabel(raw.renderedWith, raw.renderedOptions, raw.renderedAs)}). No render needed.`;
+  }
+  return `Brought back the clips of ${ids.length} scenes for these settings. No render needed.`;
+}
+
+async function openVersionsDialog(shotId) {
+  state.versionsShot = shotId;
+  $("#versionsGrid").textContent = "";
+  $("#versionsDialog").hidden = false;
+  await paintVersionsDialog();
+}
+
+function closeVersionsDialog() {
+  $("#versionsDialog").hidden = true;
+  $("#versionsGrid").querySelectorAll("video").forEach((v) => v.pause());
+  state.versionsShot = null;
+}
+
+async function paintVersionsDialog() {
+  const shotId = state.versionsShot;
+  const raw = shotById(shotId);
+  if (!raw) return closeVersionsDialog();
+  let res;
+  try {
+    res = await API.sceneVersions(state.slug, shotId);
+  } catch (err) {
+    closeVersionsDialog();
+    return toast(err.message, "error");
+  }
+  if (state.versionsShot !== shotId) return;
+  const grid = $("#versionsGrid");
+  grid.querySelectorAll("video").forEach((v) => v.pause());
+  grid.textContent = "";
+  $("#versionsTitle").textContent = `Versions — Scene ${shotIndex(shotId) + 1}${raw.title ? `: ${raw.title}` : ""}`;
+  const busy = !!(state.status && state.status.busy);
+
+  const now = (raw.renderedDialogueSource !== "native" && raw.dubUrl) || (raw.outputs || []).find((u) => hasExt(u, "mp4"));
+  if (now) {
+    const t = takeTile(clipVersionLabel(raw.renderedWith, res.current, raw.renderedAs), raw.status);
+    const actions = el("div", "seed-tile-actions");
+    actions.append(takePlayer(grid, t, now, raw.thumb), el("span", "field-note", "in use now"));
+    t.appendChild(actions);
+    grid.appendChild(t);
+  }
+  res.versions.forEach((v) => {
+    const t = takeTile(clipVersionLabel(v.renderedWith, v.options, v.renderedAs), v.status);
+    const actions = el("div", "seed-tile-actions");
+    if (v.clipUrl) actions.appendChild(takePlayer(grid, t, v.clipUrl, v.thumbUrl));
+    else t.appendChild(el("div", "seed-placeholder", "The clip file is missing"));
+    const needs = [
+      v.needs.resolution ? `frame size ${v.needs.resolution.replace("x", "×")}` : "",
+      v.needs.draft != null ? `draft mode ${v.needs.draft ? "on" : "off"}` : "",
+      v.needs.sketch != null && v.needs.draft == null ? `sketch ${v.needs.sketch ? "on" : "off"}` : "",
+    ].filter(Boolean).join(" and ");
+    const why = !v.sameContent ? "From before this scene's prompt, cast, references or length changed. Undo that change to use it."
+      : needs ? `To use it, set the project back to ${needs}.`
+      : v.otherStartFrame ? "Starts from another last frame of the scene it is linked to. It comes back when that scene's clip does."
+      : raw.locked ? "This scene is locked." : "";
+    if (!why) {
+      const use = el("button", "btn btn-sm btn-primary", "Use this version");
+      use.disabled = busy || !v.clipUrl;
+      use.title = busy ? "Wait for the render to finish" : "Make this the scene's clip, with its steps and seed. Nothing is rendered.";
+      use.addEventListener("click", () => useSceneVersion(shotId, v.key, use));
+      actions.appendChild(use);
+    }
+    const del = el("button", "btn btn-sm btn-ghost", `Delete (${Math.max(1, Math.round(v.bytes / 1e6))} MB)`);
+    del.disabled = busy;
+    del.addEventListener("click", () => deleteSceneVersion(shotId, v.key, del));
+    actions.appendChild(del);
+    t.appendChild(actions);
+    if (why) t.appendChild(el("div", "seed-tile-note", why));
+    grid.appendChild(t);
+  });
+  if (!res.versions.length) {
+    grid.appendChild(el("div", "field-note", "No other versions. Change the steps, seed, frame size or draft mode and render, and this clip is kept here."));
+  }
+}
+
+async function useSceneVersion(shotId, key, button) {
+  button.disabled = true;
+  try {
+    await Promise.allSettled([...state.pendingSaves]);
+    await saveNow();
+    const res = await API.useSceneVersion(state.slug, shotId, key);
+    takeStale(res);
+    takeSwitched(res.switched);
+    render();
+    await paintVersionsDialog();
+  } catch (err) {
+    button.disabled = false;
+    toast(err.message, "error");
+  }
+}
+
+async function deleteSceneVersion(shotId, key, button) {
+  if (!window.confirm("Delete this version? Getting it back would take another render.")) return;
+  button.disabled = true;
+  try {
+    await API.deleteSceneVersion(state.slug, shotId, key);
+    const left = (state.stale.versions || {})[shotId] - 1;
+    if (state.stale.versions) state.stale.versions[shotId] = left;
+    renderPreview();
+    await paintVersionsDialog();
+  } catch (err) {
+    button.disabled = false;
     toast(err.message, "error");
   }
 }

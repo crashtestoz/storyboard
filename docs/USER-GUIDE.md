@@ -93,7 +93,7 @@ That's the whole loop. The rest of this guide is about making each step better.
 
 | # | What it is | What you do there |
 | --- | --- | --- |
-| 1 | **Storyboard strip** | Your shots in order. Click one to edit it. Drag to reorder. |
+| 1 | **Storyboard strip** | Your shots in order. Click one to edit it. Drag to reorder: rendered clips move with their shots. A deleted shot's clip is kept in the project's `work/deleted-scenes/` folder. You can't move or delete shots while the project is rendering. |
 | 2 | **Project settings column** | Scene description, render style, background sound, cast and style references. These apply to every shot. |
 | 3 | **Shot editor** | Everything about the selected shot: its words, characters, pictures and controls. |
 | 4 | **Output panel** | The picture, the clip and the finished video, plus how the render is going. |
@@ -541,6 +541,16 @@ Scroll down the shot editor for the finer controls.
 | **Steps** | Quality versus speed. More steps look better but take longer. 16 to 20 is a good final setting. |
 | **Seed** | A number that decides the random "roll of the dice". The same seed with the same words gives the same result. |
 | **Length check** → **Estimate length** | Checks that the action and dialogue fit in the time you've given. |
+
+### Versions: trying other settings without losing a clip
+
+When you change only *how* a scene is rendered and render it again, the clip it had is kept. That covers the frame size, steps, seed, draft mode and video engine. Set it back, say from 20 steps to 16, and the 16-step clip returns at once, with no render. Changing the project's frame size back does the same for every scene that has a clip at that size, and **Render all** skips those scenes.
+
+A scene with kept clips has a **Versions** button under its clip. It plays them side by side, each labelled with its size, steps and seed. **Use this version** makes one the scene's clip and sets its steps and seed. A clip in another frame size can be played there, but to use it, switch the project back to that size. **Delete** removes one for good.
+
+Changing *what* is in the scene is different: the prompt, dialogue, cast, references, length, or the part of the song it performs to. The kept clips are then out of date, and they are deleted once a render of the new content finishes. Until then, undoing the change brings the clip back. If a render fails or you stop it, the scene gets the clip it had before.
+
+The upscaled copy of a clip is kept with it. Archiving a project deletes its kept versions.
 
 ### Compare seeds
 

@@ -39,6 +39,9 @@ Routes
 ``POST /api/stills``            one opening-frame preview still ``{slug, shotId}``
 ``POST /api/render-seeds``      render one shot at several seeds, into takes
                                 beside it ``{slug, shotId, count | seeds}``
+``GET  /api/boards/<slug>/shots/<id>/versions``  its clips kept from other settings
+``POST /api/boards/<slug>/shots/<id>/versions/<key>/use``  make one the scene's clip
+``DELETE /api/boards/<slug>/shots/<id>/versions/<key>``  delete one of them
 ``GET  /api/boards/<slug>/shots/<id>/seed-takes``  that shot's seed takes
 ``DELETE /api/boards/<slug>/shots/<id>/seed-takes``  delete them
 ``POST /api/boards/<slug>/shots/<id>/seed-takes/<seed>/adopt``  make a take
@@ -88,7 +91,7 @@ from typing import Any
 from . import assemble as assembly
 from . import upscale as upscaling
 from . import archive as archiving
-from . import project_files, video_filters
+from . import project_files, scene_versions, video_filters
 from .backends.base import Backend
 from .orchestrator import Orchestrator
 from .render_record import ensure_render_record
@@ -137,7 +140,7 @@ SERVER_CONFIG_NAME = "server-config.json"
 SERVER_RENDER_FIELDS = (
     "status", "reason", "progress", "runtimeSeconds", "outputs", "validation",
     "thumb", "logUrl", "renderedAs", "renderFingerprint", "renderedDialogueSource", "renderedWith",
-    "stills", "recreationMask", "upscaled",
+    "stills", "recreationMask", "upscaled", "renderedOptions", "heldVersion", "clipStatus",
 )
 
 
@@ -603,12 +606,19 @@ class Handler(BaseHTTPRequestHandler):
         if not m:
             return self._err(404, "not found")
         try:
-            saved = self._save_from_page(m.group(1), self._read_json())
+            sent = self._read_json()
+            with scene_versions.LOCK:
+                saved = self._save_from_page(m.group(1), sent)
+                saved, switched = self._sync_versions(m.group(1), saved)
             return self._send_json(
                 {
                     "slug": m.group(1),
                     "board": saved,
                     "stale": self._staleness(m.group(1), saved),
+                    # Scenes that got another clip because of this save. The
+                    # page keeps its own copy of the board, so it is told.
+                    "switched": {s["id"]: {k: s.get(k) for k in scene_versions.FIELDS}
+                                 for s in saved["shots"] if s["id"] in switched},
                 }
             )
         except BoardRevisionConflict as exc:
@@ -638,6 +648,16 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 return self._err(400, f"{type(exc).__name__}: {exc}")
 
+        m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/versions/([^/]+)", path)
+        if m:
+            try:
+                scene_versions.delete(self.ctx.store, *m.groups())
+                return self._send_json({"ok": True})
+            except FileNotFoundError as exc:
+                return self._err(404, str(exc))
+            except Exception as exc:  # noqa: BLE001
+                return self._err(400, str(exc))
+
         m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/seed-takes", path)
         if m:
             try:
@@ -662,6 +682,17 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             return self._err(400, str(exc))
 
+    def _sync_versions(self, slug: str, board: dict) -> tuple[dict, list[str]]:
+        """Bring back kept clips that match the board now (scene_versions.py).
+        Not while it renders: the batch does it when it ends."""
+        orch = self.ctx.orch
+        if orch.uses(slug):
+            return board, []
+        board, switched = scene_versions.sync(self.ctx.store, slug, board)
+        if switched:
+            orch.forget_runs(slug, switched)
+        return board, switched
+
     def _save_from_page(self, slug: str, board: dict) -> dict:
         """Save the page's copy of a board, keeping what only the server owns."""
         # A stale browser tab must not recreate a deleted storyboard.
@@ -673,6 +704,14 @@ class Handler(BaseHTTPRequestHandler):
         board["soundtrackRender"] = current.get("soundtrackRender")
         _keep_server_render_state(board, current)
         _keep_locked_shots(board, current)
+        from .scene_arrange import detached_by
+        detached = detached_by(self.ctx.store, slug, current, board)
+        if detached:
+            # Clips are filed by position. Moving and deleting scenes goes
+            # through arrange-shots, which takes the files along.
+            raise BoardRevisionConflict(
+                f"{detached} has rendered files, and saving this would move or delete the scene without them. "
+                "Refresh the Storyboard page, then drag or delete the scene there.")
         return self.ctx.store.save(slug, board)
 
     # -- API: GET -------------------------------------------------------- #
@@ -748,7 +787,8 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/boards/([^/]+)", path)
         if m:
             try:
-                board = ctx.store.load(m.group(1))
+                with scene_versions.LOCK:
+                    board, _ = self._sync_versions(m.group(1), ctx.store.load(m.group(1)))
             except FileNotFoundError:
                 return self._err(404, "no such storyboard")
             return self._send_json(
@@ -766,6 +806,16 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/refine", path)
         if m:
             return self._send_json({"run": self.ctx.orch.refine_result(m.group(1), m.group(2))})
+
+        m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/versions", path)
+        if m:
+            board = ctx.store.load(m.group(1))
+            shot = next((s for s in board.get("shots") or [] if s["id"] == m.group(2)), None)
+            if shot is None:
+                return self._err(404, "no such shot")
+            return self._send_json({"versions": scene_versions.versions(ctx.store, m.group(1), board, shot),
+                                    "current": scene_versions.rendered_options(shot, board)
+                                    if shot.get("outputs") else None})
 
         m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/seed-takes", path)
         if m:
@@ -976,6 +1026,10 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/boards/([^/]+)/swap-shots", path)
         if m:
             return self._swap_shots(m.group(1), self._read_json() or {})
+
+        m = re.fullmatch(r"/api/boards/([^/]+)/arrange-shots", path)
+        if m:
+            return self._arrange_shots(m.group(1), self._read_json() or {})
 
         m = re.fullmatch(r"/api/boards/([^/]+)/insert-shots", path)
         if m:
@@ -1463,6 +1517,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(ctx.orch.start_seed_sweep(
                 slug, shot_id, int(payload.get("count") or 4), payload.get("seeds")))
 
+        m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/versions/([^/]+)/use", path)
+        if m:
+            slug, shot_id, key = m.groups()
+            if ctx.orch.uses(slug):
+                return self._err(409, "Wait for the current render to finish.")
+            board = scene_versions.use(ctx.store, slug, shot_id, key)
+            # A scene linked to this one may have a version for its new last frame.
+            board, switched = scene_versions.sync(ctx.store, slug, board)
+            ctx.orch.forget_runs(slug, [shot_id, *switched])
+            return self._send_json({
+                "slug": slug, "board": board, "stale": self._staleness(slug, board),
+                "switched": {s["id"]: {k: s.get(k) for k in (*scene_versions.FIELDS, *(
+                                 ("steps", "seed", "model") if s["id"] == shot_id else ()))}
+                             for s in board["shots"] if s["id"] == shot_id or s["id"] in switched}})
+
         m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/seed-takes/(\d+)/adopt", path)
         if m:
             board = ctx.orch.adopt_seed_take(m.group(1), m.group(2), int(m.group(3)))
@@ -1853,6 +1922,7 @@ class Handler(BaseHTTPRequestHandler):
             "dialogue": assembly.unmixed_dialogue(
                 board, self.ctx.store.project_dir(slug)
             ),
+            "versions": scene_versions.counts(self.ctx.store, slug, board),
         }
 
     def _set_locked(self, slug: str, shot_id: str, locked: bool) -> None:
@@ -1883,6 +1953,16 @@ class Handler(BaseHTTPRequestHandler):
         done = scene_swap.swap(ctx.store, slug, str(payload.get("a") or ""), str(payload.get("b") or ""))
         return self._send_json({"slug": slug, "board": done["board"], "summary": done["summary"],
                                 "stale": self._staleness(slug, done["board"])})
+
+    def _arrange_shots(self, slug: str, payload: dict) -> None:
+        """Reorder scenes, or delete those left out, clips included (scene_arrange.py)."""
+        ctx = self.ctx
+        if ctx.orch.uses(slug):
+            raise RuntimeError("This storyboard is rendering. Wait for it to finish, or stop it, "
+                               "before moving or deleting a scene: the clips move with the scenes.")
+        from . import scene_arrange
+        board = scene_arrange.arrange(ctx.store, slug, payload.get("order"))
+        return self._send_json({"slug": slug, "board": board, "stale": self._staleness(slug, board)})
 
     def _insert_shots(self, slug: str, payload: dict) -> None:
         """Put new scenes mid-board, moving later clips along (scene_insert.py)."""

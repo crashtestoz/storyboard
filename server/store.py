@@ -709,7 +709,7 @@ class Store:
     #: Folders inside a project that hold generated work, not material to pick
     #: from: every auto-refine attempt keeps eight review stills and every seed
     #: comparison keeps its takes, and left in they bury the references.
-    LIBRARY_SKIP_DIRS = {"refine-runs", "seed-takes"}
+    LIBRARY_SKIP_DIRS = {"refine-runs", "seed-takes", "scene-versions"}
 
     def library(self, limit: int = 300, kind: str = "image") -> list[dict[str, Any]]:
         """Files already in the projects tree, for picking without re-uploading.
@@ -1040,7 +1040,16 @@ class Store:
 
             # Move first: if this fails, nothing has been changed at all.
             self.project_dir(old_slug).rename(self.project_dir(new_slug))
+            was = board
             board = _rewrite_slug(board, old_slug, new_slug)
+            # The folder's name is in the paths a fingerprint covers; the
+            # renders themselves are the same.
+            from . import scene_versions
+            for old, new in zip(was["shots"], board["shots"]):
+                if old.get("renderFingerprint") and old["renderFingerprint"] == render_fingerprint(old, was):
+                    new["renderFingerprint"] = render_fingerprint(new, board)
+                scene_versions.restamp(self, new_slug, old, was, new, board,
+                                       lambda text: _rewrite_slug(text, old_slug, new_slug))
 
         board["name"] = new_name
         board = self.save(new_slug, board)

@@ -26,6 +26,7 @@ again; a silent cutaway is still current.
 
 from __future__ import annotations
 
+import copy
 import re
 import shutil
 import time
@@ -33,7 +34,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import song_sync
+from . import scene_versions, song_sync
 from .store import Store, artifact_filename, render_fingerprint, slugify
 
 FPS = song_sync.FPS
@@ -218,6 +219,7 @@ def _finish(store: Store, slug: str, board: dict[str, Any], shots: list, i: int,
         return (text.replace(f"/shots/{b}/{named[a]}", f"/shots/{b}/{named[b]}")
                     .replace(f"/shots/{a}/{named[b]}", f"/shots/{a}/{named[a]}"))
 
+    as_moved = copy.deepcopy({**board, "shots": shots})
     board["shots"] = _rewrite(shots, fix)
     for key in ("styleRefs", "characters"):
         if key in board:
@@ -233,7 +235,10 @@ def _finish(store: Store, slug: str, board: dict[str, Any], shots: list, i: int,
         final["settingsFingerprint"] = ""     # joined in the old order: out of date
     # An open tab holds the old order: make it reload before it can save.
     board["externalEditRevision"] = uuid.uuid4().hex
-    return store.save(slug, board)
+    saved = store.save(slug, board)
+    for old, new in zip(as_moved["shots"], board["shots"]):
+        scene_versions.restamp(store, slug, old, as_moved, new, board, fix)
+    return saved
 
 
 def _result(board: dict[str, Any], todo: dict[str, Any], first: dict, second: dict,

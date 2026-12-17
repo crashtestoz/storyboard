@@ -145,6 +145,9 @@ const API = {
   // Storyboard AD's swap_shots: two scenes change places, clips included.
   swapShots: (slug, a, b) =>
     req("POST", `/api/boards/${encodeURIComponent(slug)}/swap-shots`, { a, b }),
+  // The scenes in a new order, by id; one left out is deleted. Clips follow.
+  arrangeShots: (slug, order) =>
+    req("POST", `/api/boards/${encodeURIComponent(slug)}/arrange-shots`, { order }),
   // Storyboard AD's add_shot with a place: [{shot, beforeShotId}], clips of
   // the scenes after it included.
   insertShots: (slug, shots) =>
@@ -248,6 +251,13 @@ const API = {
     req("GET", `/api/boards/${encodeURIComponent(slug)}/shots/${encodeURIComponent(shotId)}/seed-takes`),
   adoptSeedTake: (slug, shotId, seed) =>
     req("POST", `/api/boards/${encodeURIComponent(slug)}/shots/${encodeURIComponent(shotId)}/seed-takes/${seed}/adopt`),
+  // Clips kept from a scene's other render settings.
+  sceneVersions: (slug, shotId) =>
+    req("GET", `/api/boards/${encodeURIComponent(slug)}/shots/${encodeURIComponent(shotId)}/versions`),
+  useSceneVersion: (slug, shotId, key) =>
+    req("POST", `/api/boards/${encodeURIComponent(slug)}/shots/${encodeURIComponent(shotId)}/versions/${encodeURIComponent(key)}/use`),
+  deleteSceneVersion: (slug, shotId, key) =>
+    req("DELETE", `/api/boards/${encodeURIComponent(slug)}/shots/${encodeURIComponent(shotId)}/versions/${encodeURIComponent(key)}`),
   // Auto-refine: draft the shot, have the AD's model review the clip, adjust
   // the prompt, repeat. Progress rides on /api/status's `refine`; the board is
   // not touched until the user applies the proposed prompt.

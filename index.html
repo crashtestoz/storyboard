@@ -241,6 +241,25 @@
     </div>
   </div>
 
+  <div id="versionsDialog" class="modal" hidden>
+    <div class="modal-card seed-card">
+      <div class="modal-head">
+        <span id="versionsTitle">Versions</span>
+        <div class="header-spacer"></div>
+        <button class="btn btn-ghost btn-sm" id="versionsPlayAll" type="button" title="Start every version from the beginning, together">▶ Play all from start</button>
+        <button class="btn btn-ghost btn-sm" id="versionsPauseAll" type="button">⏸ Pause all</button>
+        <button class="btn btn-ghost btn-sm" id="versionsClose" type="button">Close</button>
+      </div>
+      <div class="seed-grid" id="versionsGrid"></div>
+      <div class="modal-foot">
+        Clips of this scene from its other render settings. Setting the scene or
+        the project back to one of them brings its clip back without rendering.
+        Versions of an earlier prompt, cast or length are deleted once a render
+        of the new one finishes.
+      </div>
+    </div>
+  </div>
+
   <div id="seedDialog" class="modal" hidden>
     <div class="modal-card seed-card">
       <div class="modal-head">
