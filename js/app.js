@@ -35,6 +35,7 @@ const state = {
   speechLog: {},
   saveTimer: null,
   pendingSaves: new Set(),
+  finishedSeen: new Set(),  // renders whose result the page has taken over
   deletingBoard: false,
   // Set when we start a batch, cleared when its end has been reported. A
   // whole-board run with nothing to render still has work to do — it
@@ -4184,6 +4185,44 @@ function stopPolling() {
   state.poll = null;
 }
 
+/* What a render leaves on a scene. Only the server writes these (see
+   SERVER_RENDER_FIELDS in server/app.py), so taking them over never touches
+   anything being edited on the page. */
+const RENDER_FIELDS = [
+  "status", "reason", "progress", "runtimeSeconds", "outputs", "validation",
+  "thumb", "logUrl", "renderedAs", "renderFingerprint", "renderedDialogueSource", "renderedWith",
+  "stills", "recreationMask", "upscaled", "renderedOptions", "heldVersion", "clipStatus",
+];
+
+/* A scene that finishes mid-batch looks as it would after a refresh: its
+   CHANGED mark goes and its new picture shows, without waiting for the batch
+   to end. The page keeps its own board object, as edits may be under way. */
+async function takeFinishedScenes(s) {
+  if (s.slug !== state.slug || !state.board) return;
+  const key = (id) => `${s.slug}:${id}:${s.runs[id].startedAt}`;
+  const fresh = Object.keys(s.runs || {}).filter((id) =>
+    shotById(id) && !["queued", "running"].includes(s.runs[id].status) && !state.finishedSeen.has(key(id)));
+  // An answer to a save still under way may predate the finished scene and
+  // would put the mark back, so look again on the next tick.
+  if (!fresh.length || state.pendingSaves.size) return;
+  const res = await API.getBoard(s.slug);
+  if (s.slug !== state.slug || state.pendingSaves.size) return;
+  takeStale(res);
+  fresh.forEach((id) => {
+    const from = res.board.shots.find((x) => x.id === id);
+    const to = shotById(id);
+    // The run reads finished a moment before its clip is on the board.
+    const landed = from && from.status === s.runs[id].status;
+    if (landed && to) {
+      RENDER_FIELDS.forEach((f) => {
+        if (f in from) to[f] = from[f];
+        else delete to[f];
+      });
+    }
+    if (landed || s.currentShotId !== id) state.finishedSeen.add(key(id));
+  });
+}
+
 async function refreshStatus() {
   try {
     const s = await API.status();
@@ -4243,6 +4282,7 @@ async function refreshStatus() {
         if (doneNow) await reloadSeedTakes(s.seedSweep.shotId).catch(() => {});
       }
     }
+    if (s.busy) await takeFinishedScenes(s);
     paintSeedDialog(false);
     if (wasStillsBusy && !stillsBusy) {
       if (!s.busy) stopPolling();
