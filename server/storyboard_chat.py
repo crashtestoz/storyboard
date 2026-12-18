@@ -20,7 +20,7 @@ from .video_recreation import enabled as video_recreation_enabled
 from .cast_appearance import PARTS as CAST_IDENTITY_PARTS, selected_parts
 from .backends.vpipe_backend import estimate_render_seconds
 from .hardware import describe_hardware
-from . import acestep_preset, ad_memory, ad_settings, captions, listen, project_files, scene_swap
+from . import acestep_preset, ad_memory, ad_settings, captions, listen, project_files, scene_swap, song_words
 from . import song_sync
 from .llm import H3_SOUND_RULES, H3_VISUAL_RULES, LLMService, streaming
 from .store import stale_reason
@@ -929,6 +929,39 @@ user asked for a change, never because the report disagrees with a scene's \
 title, prompt or sound note.
 """
 
+#: Added to the system prompt when Whisper is installed and the board has a
+#: soundtrack file (``song_words.py``).
+WORDS_CAPABILITY_PROMPT = """
+You can hear the words of this board's soundtrack: this replaces "You cannot \
+hear the song" above for the sung words (not for instruments). To get them, \
+add one more key, named words, set to true, to the same JSON object, as in \
+{"message":"...","actions":[],"words":true}: words is not a tool, never goes \
+inside actions. Ask for it whenever the user asks about timing or lip-sync, \
+whether scenes match the lyrics or the song, before you lay out, retime, \
+lengthen, shorten, split, merge or insert scenes on a board that sings to its \
+soundtrack, and when no timing file gives the line times you need. Leave \
+actions empty in that reply; you get the report and one more turn, and the \
+change is proposed then. Do not set words a second time in the same \
+exchange. The first time takes about a minute; after that it is instant.
+- The report lists every scene with its stretch of the song, its line, and \
+the words actually sung there with their times (word@m:ss.s), and marks a \
+singing scene whose line is not sung in its stretch, with where it is sung. \
+It also says whether the scenes cover the whole song.
+- Read it with care: Whisper can mishear a word ("pack it up" for "back it \
+up"), often misses a backing choir's short echoes, and sometimes stretches a \
+word back to the end of the word before (a long "I've" starts near its end). \
+A choir scene with no words heard is not a problem by itself.
+- To fix a scene that is off its words, change scene lengths with cutSeconds \
+so each singing scene starts about 0.4 seconds before its first word, \
+working from the first scene that is off: changing one scene's length moves \
+every later scene. Make the scenes add up to the song's length. When a line \
+has no scene of its own (it falls in a gap you made by shortening or \
+splitting scenes), add one rather than dropping the line. Say in the message \
+which scenes move and that scenes singing to the song need rendering again.
+- A question about the words is answered in the message, with an empty \
+actions list; propose edits only when the user asked for a change.
+"""
+
 # A hard ceiling on top of the "24 actions or fewer" / per-shot word-count
 # rules above -- a safety net against a reply that runs on (repetition,
 # ignoring the word caps) rather than the normal case, which should land well
@@ -1798,7 +1831,6 @@ def validate_actions(
     # neither the model's subtraction nor frame rounding can add up to a drift.
     default_frames = int((board.get("defaults") or {}).get("frames") or 124)
     layout = [dict(s) for s in board.get("shots") or []]
-    inserted = False
     sings = song_sync.enabled(board)
     replacements: list[dict[str, Any]] = []
     swapping: dict[str, Any] | None = None
@@ -1878,7 +1910,6 @@ def validate_actions(
             if fields:
                 clean.append({"tool": tool, "shot": fields, **({"beforeShotId": before} if before else {})})
                 layout.insert(place, dict(fields))
-                inserted = inserted or bool(before)
         elif (tool == "update_shot" and raw.get("shotId") in locked_ids and isinstance(raw.get("fields"), dict)
               and set(raw["fields"]) == {"soundEffects"}):
             at = next(i for i, s in enumerate(board.get("shots") or []) if s.get("id") == raw["shotId"])
@@ -1970,7 +2001,10 @@ def validate_actions(
                 f'"{raw["find"][:80]}" is in {where}, not in the scenes named, so nothing was replaced.'
                 if where else
                 f'No text matched "{raw["find"][:80]}", so nothing was replaced.')
-    if inserted and notes is not None and (warning := _slides_against_song(board, layout, default_frames)):
+    # Any change that moves scenes along the song says so: a new scene, and
+    # just as much a scene made shorter or longer (three shortened chorus
+    # scenes once put the rest of a board 8 seconds ahead of its song).
+    if notes is not None and (warning := _slides_against_song(board, layout, default_frames)):
         notes.append(warning)
     return clean
 
@@ -1996,7 +2030,8 @@ def _insert_before(raw: dict[str, Any], board: dict[str, Any]) -> str | None:
 
 
 def _slides_against_song(board: dict[str, Any], layout: list[dict[str, Any]], default_frames: int) -> str:
-    """What an insert does to the timing of a board that plays to music."""
+    """What a proposal does to the timing of a board that plays to music:
+    the scenes it moves along the song, and which of them sing to it."""
     if not scene_swap.keeps_time(board):
         return ""
     def starts(shots: list[dict[str, Any]]) -> dict[Any, float]:
@@ -2013,9 +2048,15 @@ def _slides_against_song(board: dict[str, Any], layout: list[dict[str, Any]], de
         return ""
     by = {round(d, 2) for _, _, d in moved}
     shift = f"{abs(moved[0][2]):.2f}s {'later' if moved[0][2] > 0 else 'earlier'}" if len(by) == 1 else "at new times"
+    singing = [str(n) for n, s, _ in moved if song_sync.window(s, board)]
     sung = [str(n) for n, s, _ in moved if s.get("outputs") and song_sync.window(s, board)]
     return (f"This board plays to a soundtrack: from scene {moved[0][0]} on, the scenes will start {shift} in the song."
-            + (f" {len(sung)} rendered scene{'' if len(sung) == 1 else 's'} performing to the song "
+            + (f" {len(singing)} of them perform to the song ({', '.join(singing)}, by current number), so each "
+               "gets a different stretch of it, and its line may no longer be what is sung there; keep the "
+               "total the same by changing a neighbour, or ask to check the words." if singing else "")
+            + ((" All of them are rendered and will need rendering again." if len(sung) > 1 else
+                " It is rendered and will need rendering again.") if sung and sung == singing else
+               f" {len(sung)} rendered scene{'' if len(sung) == 1 else 's'} performing to the song "
                f"({', '.join(sung)}, by current number) will need rendering again." if sung else ""))
 
 
@@ -2170,10 +2211,10 @@ def _parse_reply(raw: str) -> dict[str, Any]:
     doc = _first_json_object(text)
     if doc is None:
         return {"message": text or EMPTY_REPLY, "actions": [], "prose": bool(text),
-                "search": "", "read": [], "readFiles": [], "listen": None}
+                "search": "", "read": [], "readFiles": [], "listen": None, "words": False}
     if not isinstance(doc, dict):
         return {"message": text, "actions": [], "prose": True,
-                "search": "", "read": [], "readFiles": [], "listen": None}
+                "search": "", "read": [], "readFiles": [], "listen": None, "words": False}
     doc = _lift_requests(doc)
     read = doc.get("read")
     if isinstance(read, str):
@@ -2188,12 +2229,13 @@ def _parse_reply(raw: str) -> dict[str, Any]:
         "read": [v for v in read if isinstance(v, str)] if isinstance(read, list) else [],
         "readFiles": [v for v in files if isinstance(v, str)] if isinstance(files, list) else [],
         "listen": _listen_request(doc.get("listen")),
+        "words": doc.get("words") is True or str(doc.get("words")).lower() == "true",
     }
 
 
 #: What a model calls a request for more when it files it as an action.
 _REQUEST_TOOLS = {"listen": "listen", "readfiles": "readFiles", "read_files": "readFiles",
-                  "read": "read", "search": "search"}
+                  "read": "read", "search": "search", "words": "words", "hear_words": "words"}
 
 
 def _lift_requests(doc: dict[str, Any]) -> dict[str, Any]:
@@ -2217,7 +2259,9 @@ def _lift_requests(doc: dict[str, Any]) -> dict[str, Any]:
         asked = dict(action)
         if _REQUEST_TOOLS[name] == "listen" and "listen" not in asked:
             asked["listen"] = next((asked[k] for k in ("sounds", "instruments") if k in asked), True)
-        for key in ("listen", "readFiles", "read", "search"):
+        if _REQUEST_TOOLS[name] == "words":
+            asked["words"] = True
+        for key in ("listen", "readFiles", "read", "search", "words"):
             value = asked.get(key)
             if value is None or value == "":
                 continue
@@ -2388,8 +2432,11 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
     # board has a song on disk.
     song = (listen.song_file(board, data_dir, project_dir)
             if project_dir is not None and listen.tool()["ok"] else None)
+    words_song = (listen.song_file(board, data_dir, project_dir)
+                  if project_dir is not None and song_words.tool()["ok"] else None)
     system = (CHAT_SYSTEM_PROMPT + ("\n" + SEARCH_CAPABILITY_PROMPT if search_url else "")
-              + ("\n" + LISTEN_CAPABILITY_PROMPT if song else ""))
+              + ("\n" + LISTEN_CAPABILITY_PROMPT if song else "")
+              + ("\n" + WORDS_CAPABILITY_PROMPT if words_song else ""))
     complete = (lambda prompt: service.complete_with_media(
         system, prompt, images=images, timeout=300.0
     )) if images else (lambda prompt: service.complete(
@@ -2430,7 +2477,8 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
     reads = parsed.get("read") or []
     file_reads = (parsed.get("readFiles") or [])[:MAX_READ_FILES]
     sounds = parsed.get("listen") if song else None
-    if query or reads or file_reads or sounds is not None:
+    wants_words = bool(parsed.get("words")) and words_song is not None
+    if query or reads or file_reads or sounds is not None or wants_words:
         # One follow-up turn answers both, so asking for a search and a board
         # read together still costs a single extra round trip.
         followup = user
@@ -2454,6 +2502,15 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
                 heard = (f"LISTENING FAILED: {exc} Tell the user you could not listen to the "
                          "soundtrack and why; do not guess where anything plays.")
             followup += "\n\n" + heard
+        if wants_words:
+            if progress:
+                progress.phase("Listening to the words of the song")
+            try:
+                sung = song_words.report(song_words.analyse(words_song, project_dir), board)
+            except (RuntimeError, OSError, ValueError, KeyError) as exc:
+                sung = (f"HEARING THE WORDS FAILED: {exc} Tell the user you could not hear the words "
+                        "of the soundtrack and why; do not guess where a line is sung.")
+            followup += "\n\n" + sung
         if query:
             if progress:
                 progress.phase(f"Searching the web for “{query}”")
@@ -2462,7 +2519,7 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
                          + format_search_results(results))
         followup += ("\n\nAnswer the user now using what was requested above; say "
                      "so plainly if it didn't help. Do not request another search, "
-                     "board read, file read or listen.")
+                     "board read, file read, listen or words.")
         if progress:
             progress.phase("Answering with what it found")
         parsed = ask(followup)
