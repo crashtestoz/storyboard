@@ -11,6 +11,12 @@ Storyboard is for creators who want to direct a sequence of shots without
 building or debugging a node workflow. New here? The
 [User guide](docs/USER-GUIDE.md) walks through it with screenshots.
 
+Made something, or have an idea? Join the
+[Discussions](https://github.com/crashtestoz/storyboard/discussions): share
+your videos in [Show and tell](https://github.com/crashtestoz/storyboard/discussions/5),
+and say what Storyboard should do next in
+[this thread](https://github.com/crashtestoz/storyboard/discussions/4).
+
 ## Key features
 
 **Plan**
@@ -455,7 +461,8 @@ Your projects and settings are never touched by an update.
 
 Still stuck? Open an issue on
 [GitHub](https://github.com/crashtestoz/storyboard/issues) with what you ran
-and what Terminal printed.
+and what Terminal printed. For a how-to question rather than a bug, ask in
+[Q&A](https://github.com/crashtestoz/storyboard/discussions/categories/q-a).
 
 ## More documentation
 
@@ -500,7 +507,9 @@ permission, and the models and services it connects to have their own terms.
 
 Contributions are welcome — ideas, bug reports, documentation, tests and pull
 requests. Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) first. Development
-happens on Gitea, and GitHub is the public mirror.
+happens on Gitea, and GitHub is the public mirror. For questions, feature
+ideas and videos you've made, use
+[GitHub Discussions](https://github.com/crashtestoz/storyboard/discussions).
 
 ## License
 
