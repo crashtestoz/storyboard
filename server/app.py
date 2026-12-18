@@ -730,7 +730,7 @@ class Handler(BaseHTTPRequestHandler):
                                 "healthy": ok, "message": msg,
                                 # h3.c only: a baked Turbo LoRA is in use.
                                 # Drafts of H3 Ref2VA shots use a Turbo LoRA
-                                # and keep the project's frame size.
+                                # at the selected Turbo draft size.
                                 "turbo": bool(getattr(ctx.backend, "draft_turbo", lambda: 0)()),
                                 "turboSteps": int(getattr(ctx.backend, "draft_turbo", lambda: 0)())},
                     "hardware": describe_hardware(),
@@ -1047,16 +1047,25 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/render-preview":
             from .backends.vpipe_backend import (
-                SKETCH_STYLE_PREFIX, _clones_voice, _effective_video_model,
+                SKETCH_STYLE_PREFIX, _clones_voice, _effective_video_model, dialogue_warning,
                 _reference_bindings, _resolved_prompt, _speaks_line_aloud,
             )
             payload = self._read_json() or {}
             board, shot = payload["board"], payload["shot"]
             model, automatic_reason = _effective_video_model(shot, board)
-            refs = _reference_bindings(shot, board, model)
+            from . import h3_inputs
+            transformer, fallback = model, ""
+            if getattr(ctx.backend, "id", "") == "h3c" and model == "ref2va":
+                transformer, fallback = h3_inputs.route(shot, board)
+            prompt_shot = h3_inputs.prompt_inputs(shot, transformer)
+            refs = _reference_bindings(prompt_shot, board, model)
             cap = ctx.backend.capability(model)
             audio = bool(cap and cap.supports_audio and not ((board.get("defaults") or {}).get("draft") and (board.get("defaults") or {}).get("sketch")))
             warnings = []
+            if fallback:
+                warnings.append(fallback)
+            if audio and (warning := dialogue_warning(shot, board, model)):
+                warnings.append(warning)
             if automatic_reason:
                 warnings.append(automatic_reason[0].upper() + automatic_reason[1:] + ".")
             clones = audio and _clones_voice(shot, board, model)
@@ -1071,11 +1080,11 @@ class Handler(BaseHTTPRequestHandler):
                 source = "No generated audio"
             else:
                 source = "Dialogue-window recording"
-            prompt = _resolved_prompt(shot, board, with_audio=audio, model=model)
+            prompt = _resolved_prompt(prompt_shot, board, with_audio=audio, model=model)
             if (board.get("defaults") or {}).get("draft") and (board.get("defaults") or {}).get("sketch"):
                 prompt = f"{SKETCH_STYLE_PREFIX} {prompt}"
             return self._send_json({"prompt": prompt,
-                "model": model, "dialogueSource": source,
+                "model": transformer, "dialogueSource": source,
                 "references": [{k: v for k, v in r.items() if k != "ref"} for r in refs],
                 "warnings": warnings})
 
@@ -1099,6 +1108,8 @@ class Handler(BaseHTTPRequestHandler):
             for key in ("prompt", "dialogue", "dialogueStyle"):
                 if isinstance(payload.get(key), str):
                     shot[key] = payload[key]
+            if "dialogueAt" in payload:
+                shot["dialogueAt"] = payload["dialogueAt"]
             service = ctx.llm(payload.get("service") or board.get("defaults", {}).get("llm"))
             ok, why = service.health()
             if not ok:

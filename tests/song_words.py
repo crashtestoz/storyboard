@@ -17,7 +17,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from server import listen, song_words  # noqa: E402
-from server.storyboard_chat import WORDS_CAPABILITY_PROMPT, chat, validate_actions  # noqa: E402
+from server.storyboard_chat import WORDS_CAPABILITY_PROMPT, chat, validate_actions, frames_for_cut  # noqa: E402
 from server.store import default_board, default_shot  # noqa: E402
 
 
@@ -36,14 +36,14 @@ SONG = words((0.4, "I used to make things up"), (8.0, "Can I get a high five?"),
 
 
 def board(*scenes: tuple[int, str]) -> dict:
-    """A board that sings to its song: (frames, line) per scene, no trims."""
+    """A board that sings to its song: (kept frames, line) per scene, trimming H3 padding."""
     b = default_board("Song")
     b["soundtrack"] = {"enabled": True, "source": "upload", "lipSync": True}
     b["assembly"] = {"backgroundAudio": {"path": "song.mp3", "contentHash": "h"}}
     b["shots"] = []
     for i, (frames, line) in enumerate(scenes):
-        s = dict(default_shot(b["defaults"]), id=f"s{i}", frames=frames, title=f"Scene {i + 1}",
-                 muteAudio=True, trimIn=0, trimOut=0)
+        s = dict(default_shot(b["defaults"]), id=f"s{i}", title=f"Scene {i + 1}",
+                 muteAudio=True, **frames_for_cut(frames / 24))
         if line:
             s.update(dialogue=line, dialogueSource="native")
         b["shots"].append(s)

@@ -493,13 +493,18 @@ class VpipeBackend(Backend):
     # prepare
     # ------------------------------------------------------------------ #
 
-    def prepare(self, shot: dict, project: dict, paths: ShotPaths) -> JobSpec:
+    def prepare(self, shot: dict, project: dict, paths: ShotPaths, *,
+                transformer: str | None = None) -> JobSpec:
+        from ..h3_inputs import prompt_inputs
         shot = effective_shot(shot, project)
         paths.ensure()
         model, automatic_reason = _effective_video_model(shot, project)
         if shot.get("referenceVideos") and model != "ref2va":
             raise ValueError("Reference videos require the MiniMax H3 video engine. Change Settings → Video or remove the reference videos.")
-        cap = self.capability(model)
+        # Keep the H3 speech and prompt conventions for text and native
+        # frame jobs. The actual transformer controls geometry and ports.
+        transformer = transformer or model
+        cap = self.capability(transformer)
         if cap is None:
             raise ValueError(f"unknown model: {model}")
         if not cap.available:
@@ -577,8 +582,13 @@ class VpipeBackend(Backend):
                 "recording, or change the project's video engine to Automatic "
                 "(MiniMax H3) in Settings."
             )
+        # Speech, timed effects and song extraction all see the generated
+        # duration. Keep the original requested frame count on the board.
+        if cap.kind == "video":
+            frames = cap.frame_rule.snap(int(shot.get("frames") or cap.frame_rule.minimum))
+            shot = {**shot, "frames": frames}
         prompt = _resolved_prompt(
-            shot,
+            prompt_inputs(shot, transformer),
             project,
             with_audio=with_audio,
             model=model,
@@ -597,12 +607,12 @@ class VpipeBackend(Backend):
         steps = int(shot.get("steps") or cap.default_steps)
         # Turbo is a draft tool: a final render always runs the full model at
         # the shot's own steps.
-        turbo = self._h3_turbo(model) if draft else None
+        turbo = self._h3_turbo(transformer) if draft else None
         if turbo:
             steps = turbo["steps"]
         seed = int(shot.get("seed") or 0)
 
-        if draft and (sketch or not self.turbo_draft_full_size(model)):
+        if draft and (sketch or not self.turbo_draft_full_size(transformer)):
             # A draft is the same render at a smaller size: the steps stay
             # the shot's own (which defaults to the project's), so only the
             # resolution decides how rough it is. A Turbo draft is already
@@ -669,7 +679,6 @@ class VpipeBackend(Backend):
             stretch_factor = 1.0
             save_frames = False
         else:
-            frames = cap.frame_rule.snap(int(shot.get("frames") or cap.frame_rule.minimum))
             # Sketch renders the fewest frames the model can decode at all —
             # real motion from the real model, just far fewer samples of it —
             # then run() stretches the clip back out to this shot's actual
@@ -678,7 +687,7 @@ class VpipeBackend(Backend):
             render_frames = cap.frame_rule.minimum if sketch else frames
             stretch_factor = (frames / render_frames) if sketch else 1.0
             save_frames = (not draft) or _has_downstream_chain(shot, project)
-            if model == "ref2va":
+            if transformer == "ref2va":
                 spec, outputs = self._ref2va_spec(
                     shot, project, paths, prompt, width, height, render_frames,
                     steps, seed, draft, save_frames, with_audio, sketch
@@ -714,7 +723,7 @@ class VpipeBackend(Backend):
                 "spec_path": str(spec_path),
                 "rel_spec": f"{paths.pipe_dir}/{self.SPEC_FILE}",
                 "cwd": str(self.workspace),
-                "model": model,
+                "model": transformer,
                 "frames": render_frames,
                 "width": width,
                 "height": height,
@@ -722,6 +731,7 @@ class VpipeBackend(Backend):
                 "draft": draft,
                 "save_frames": save_frames,
                 "nativeDialogueSpoken": natively_spoken,
+                "dialogueWarning": dialogue_warning(shot, project, model) if with_audio else "",
                 "turbo": bool(turbo),
                 "sketch": sketch,
                 "sketchStretchFactor": stretch_factor,
@@ -1690,6 +1700,34 @@ def _has_downstream_chain(shot: dict, project: dict) -> bool:
     return False
 
 
+def dialogue_warning(shot: dict, project: dict, model: str) -> str:
+    """Explain when an explicit native cue will be lost or may run past a cut."""
+    from ..length_estimate import dialogue_start, dialogue_seconds, FPS
+    at = dialogue_start(shot)
+    if not at or not (shot.get("dialogue") or "").strip() or model != "ref2va":
+        return ""
+    song = song_sync.window(shot, project)
+    if not (song or _speaks_line_aloud(shot, project, model) or _clones_voice(shot, project, model)):
+        return ""
+    clip = song_sync.render_frames(shot, project) / FPS
+    if at >= clip:
+        return f"The {at:g}s cue falls outside the {clip:.3f}s clip. H3 will use automatic timing."
+    first = song_sync.trim_start(shot)
+    end = first + song_sync.kept_frames(shot, project) / FPS
+    if not first <= at < end:
+        return f"The {at:g}s cue falls in trimmed footage. Adjust the cue or trims."
+    if song:
+        # Vocal speed comes from the uploaded audio, not a speaking-rate estimate.
+        if at >= song["seconds"]:
+            return "The vocal begins after H3’s 15-second audio reference limit."
+        return ""
+    spoken, _ = dialogue_seconds(shot, None)
+    if spoken > end - at:
+        return (f"Only {end - at:.3f}s remain after the {at:g}s cue. The line needs about "
+                f"{spoken:.1f}s. Start earlier, shorten the line or extend the scene.")
+    return ""
+
+
 def _resolved_prompt(
     shot: dict,
     project: dict,
@@ -1729,15 +1767,16 @@ def _resolved_prompt(
     soundtrack reference when one is attached (see ``_ref2va_references``) —
     verified to be enough on its own for H3 to reproduce a line accurately.
     Without one, H3 is still asked to speak the line, just without a clip to
-    clone from. FL2VA (dormant; see ``_effective_video_model``) has no
-    mechanism to tell H3 what anyone sounds like, so there dialogue stays a
-    silent cue and a separate recording is the only source of a voice.
+    clone from. Native h3.c frame jobs keep the H3 dialogue layout with
+    the frame bindings removed. Voice references require Ref2VA.
 
     Sound parts are dropped for a model with no audio (a still), where they
     would only compete with the visual description.
     """
     shot = effective_shot(shot, project)
     from . import h3_prompt
+    if model == "ref2va":
+        shot = {**shot, "frames": song_sync.render_frames(shot, project)}
     if h3_prompt.applies(shot, with_audio, model, fmt):
         return h3_prompt.build(shot, project)
     parts = []
@@ -2054,25 +2093,11 @@ def _only_this_line(shot: dict, project: dict, clones_voice: bool) -> str:
 
 
 def _effective_video_model(shot: dict, project: dict) -> tuple[str, str]:
-    """Choose H3's video mode -- always Ref2VA -- unless a different model
-    was explicitly requested.
+    """Choose the logical video engine for the shot.
 
-    FL2VA (a hard first/last-frame keyframe anchor, with no reference-list or
-    audio-cloning mechanism at all) remains registered in capabilities() and
-    _fl2va_spec is kept for isolated testing, but neither is reachable
-    through this automatic routing any more: every shot, with or without a
-    Start/End frame, renders through Ref2VA, which treats a Start/End frame
-    -- manually chosen or chained from a previous shot's last rendered frame
-    -- as an ordered soft reference, never a hard-pinned keyframe. This
-    carries two costs worth knowing: Ref2VA runs roughly 1.3x slower than
-    FL2VA for equivalent geometry, and "Start/End
-    frame + cast identity references + native voice cloning" together in one
-    render is not yet quality-validated -- see
-    docs/storyboard-continuity-character-voice.md.
-
-    ``krea2-still``, ``wan-i2v`` and ``ltx-2.5`` are not part of that
-    automatic H3 routing — all three are only ever used when explicitly
-    requested.
+    H3 uses the Ref2VA prompt and speech conventions. The h3.c backend
+    selects its transformer separately in h3_inputs.route, including FL2VA
+    for text-only shots and compatible native keyframes.
     """
     requested = (
         shot.get("model")
@@ -2114,10 +2139,7 @@ def _ref2va_references(
         if src and src not in sounds and len(sounds) < 3:
             sounds.append(src)
 
-    # This helper is only used by Ref2VA preparation. Every shot renders
-    # through Ref2VA now (see _effective_video_model), so a Start/End frame
-    # -- manual or chained from a previous shot -- always reaches here as an
-    # ordered reference rather than a hard keyframe anchor.
+    # Native frames bypass this helper. Ref2VA takes ordered pictures.
     for entry in _reference_bindings(shot, project, "ref2va"):
         if entry["token"].startswith("<Video"):
             src = _ref_source(entry["ref"], paths)

@@ -170,8 +170,7 @@ def report(analysis: dict[str, Any], board: dict[str, Any]) -> str:
     lines.append("SCENES (number, stretch of the song, who performs it, its words → the words sung there):")
     for i, shot in enumerate(shots, 1):
         start = song_sync.cut_start(shot.get("id") or "", board) or 0.0
-        kept = max(0.0, int(shot.get("frames") or 0) / song_sync.FPS
-                   - float(shot.get("trimIn") or 0) - float(shot.get("trimOut") or 0))
+        kept = song_sync.kept_frames(shot, board) / song_sync.FPS
         end = start + kept
         cut = max(cut, end)
         mid = lambda w: (w["start"] + w["end"]) / 2
@@ -193,8 +192,9 @@ def report(analysis: dict[str, Any], board: dict[str, Any]) -> str:
             elif share < 1:
                 verdict = f" — {round(share * 100)}% of its line heard here (Whisper misses some words)"
             first = next((w for w in inside), None)
-            if first and first["start"] - start > 1.5 and not shot.get("dialogueAt"):
-                verdict += (f" — the singing starts {first['start'] - start:.1f}s into the scene; "
+            clip_start = start - song_sync.trim_start(shot)
+            if first and first["start"] - clip_start > 1.5 and not shot.get("dialogueAt"):
+                verdict += (f" — the singing starts {first['start'] - clip_start:.1f}s into the scene; "
                             "consider dialogueAt")
         elif role == "choir" and not inside:
             verdict = " — no words heard here (choir echoes are often not transcribed; not proof of a problem)"

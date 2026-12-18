@@ -7,8 +7,8 @@
    actually watching the process.
 
    Frame-count rules and available model capabilities come from /api/info.
-   Video shots always route to Ref2VA (unless an explicit engine is
-   requested); Start/End frame anchors are sent to it as ordered references.
+   Automatic H3 routing uses ordered references by default. Native h3.c
+   frames and text-only shots use FL2VA.
    ========================================================================== */
 
 "use strict";
@@ -119,13 +119,7 @@ function chainProblem(shot, i, list = shots()) {
   return null;
 }
 const modelCap = (id) => state.models.find((m) => m.id === id) || null;
-// Video shots always render through Ref2VA now: Start/End frame images
-// (manually chosen or chained from the previous shot's last rendered frame)
-// are sent as ordered references, never a hard-pinned keyframe, so
-// character/style/reference media and native voice cloning are always
-// available regardless of whether a shot has one set. Krea-2 is still used
-// by the separate Create Stills preview job via its synthetic shot copy, but
-// is not a user-selectable shot model.
+// Logical H3 model. h3.c selects its actual transformer from the inputs.
 const STORYBOARD_MODEL = "ref2va";
 // Mirrors server/backends/vpipe_backend.py's _effective_video_model: an
 // explicitly chosen engine (per-shot, else the project's "Video engine"
@@ -2155,6 +2149,13 @@ function wireChrome() {
   $("#draftToggle").addEventListener("change", (e) => {
     if (!needBoard()) return;
     state.board.defaults.draft = e.target.checked;
+    markDirty();
+    render();
+  });
+
+  $("#halfTurbo").addEventListener("change", (e) => {
+    if (!needBoard()) return;
+    state.board.defaults.halfTurbo = e.target.checked;
     markDirty();
     render();
   });
@@ -4788,10 +4789,16 @@ function renderRail() {
   const cap = modelCap(effectiveShotModel(selectedShot())) || state.models[0] || null;
   const [dw, dh] = draftGeometry(cw, ch, cap ? cap.sizeAlign : 16);
   const turboOn = !!(state.info && state.info.backend && state.info.backend.turbo);
+  const h3Turbo = turboOn && state.info.backend.id === "h3c";
+  const half = h3Turbo && !!state.board.defaults.halfTurbo;
+  $("#halfTurboWrap").hidden = !h3Turbo || !draftOn || !!state.board.defaults.sketch;
+  $("#halfTurbo").checked = half;
+  const [tw, th] = half ? halfTurboGeometry(cw, ch) : [cw, ch];
   $("#draftNote").textContent = turboOn
-    ? (draftOn ? "Rendering drafts" : "Drafts render") + ` at the full ${cw}×${ch} ` +
-      `on the Turbo LoRA (${state.info.backend.turboSteps} steps) — fast but flatter than a final. Final ` +
-      `renders use each scene's own step count on the full model.`
+    ? `Turbo drafts use ${tw}×${th} at ${state.info.backend.turboSteps} steps. ` +
+      (h3Turbo ? `Text-only and native frame drafts use ${dw}×${dh} at the scene’s own steps. ` : "") +
+      (half ? "Clip length and audio inputs stay the same. Use full size to check faces and framing. " : "") +
+      "Final renders use the project size and each scene's own step count."
     : draftOn
     ? `Rendering at ${dw}×${dh}, at each scene's own step count, dialogue and ` +
       `sound effects included. Clip length and seed are unchanged, so the ` +
@@ -6407,7 +6414,7 @@ function renderStrip() {
       ? `${frozen.width}×${frozen.height}` +
         (raw.renderedAs === "draft" ? ` (${frozen.turbo ? "Turbo draft" : "draft"})` : "")
       : draftOn
-      ? `${(turbo ? [rw, rh] : draftGeometry(rw, rh, cap ? cap.sizeAlign : 16)).join("×")} (${sketchOn ? "sketch" : turbo ? "Turbo draft" : "draft"})`
+      ? `${previewGeometry(raw, rw, rh, cap).join("×")} (${sketchOn ? "sketch" : turbo ? "Turbo draft" : "draft"})`
       : projectResolution();
     const stepsLabel = frozen ? frozen.steps
       : turbo ? `${state.info.backend.turboSteps} (Turbo draft)` : raw.steps;
@@ -7709,12 +7716,15 @@ function renderEditorBody() {
     refPanel.style.marginTop = "var(--sp-3)";
     const modelNow = effectiveShotModel(raw);
     const anchorMode = modelNow === "wan-i2v";
+    const h3c = modelNow === STORYBOARD_MODEL && state.info?.backend?.id === "h3c";
+    const native = h3c && raw.nativeFrames && (raw.startRef || raw.endRef) && !nativeFrameConflict(raw);
     refPanel.appendChild(paneHint(
       "Start & end references",
       modelNow === "wan-i2v"
         ? "Wan 2.2 requires a Start frame; End frame is not sent"
         : modelNow === "ltx-2.5"
         ? "sent to LTX-2.5 as hard-pinned anchors, not ordered references — the frame IS that picture"
+        : native ? "native H3 first and last frames"
         : "described to H3 as the clip's first and last frame"
     ));
 
@@ -7722,6 +7732,25 @@ function renderEditorBody() {
     slots.appendChild(refSlot("Start frame", raw, "startRef"));
     slots.appendChild(refSlot("End frame", raw, "endRef"));
     refPanel.appendChild(slots);
+    if (h3c && (raw.startRef || raw.endRef || raw.nativeFrames)) {
+      const label = el("label", "toggle");
+      const input = el("input");
+      input.type = "checkbox";
+      input.checked = !!raw.nativeFrames;
+      input.addEventListener("change", () => {
+        if (input.checked) live().nativeFrames = true;
+        else delete live().nativeFrames;
+        markDirty();
+        render();
+      });
+      label.append(input, el("span", "toggle-track"), el("span", null, "Use native H3 frames for continuity"));
+      refPanel.appendChild(label);
+      if (raw.nativeFrames && !native) {
+        refPanel.appendChild(el("div", "field-note warn", nativeFrameConflict(raw)
+          ? "Using Ref2VA to keep the additional picture, video, voice or song references."
+          : "Choose a start or end frame to use this setting."));
+      }
+    }
 
     if (idx > 0) {
       const wrap = el("div");
@@ -7768,6 +7797,7 @@ function renderEditorBody() {
       wrap.appendChild(el("div", "field-note",
         modelNow === "wan-i2v" || modelNow === "ltx-2.5"
           ? `Sent to ${modelNow === "wan-i2v" ? "Wan 2.2" : "LTX-2.5"} as a hard-pinned anchor — the opening frame IS that picture, not guidance. Upload a still above instead for a hand-picked opening image.`
+          : native ? "The last visible frame of the linked scene becomes the native opening frame."
           : "Sent to Ref2VA as an ordered reference — guides the opening (identity, environment, lighting, direction of motion) without pinning an exact frame. Upload a still above instead for a hand-picked opening image."));
       refPanel.appendChild(wrap);
     }
@@ -7779,6 +7809,7 @@ function renderEditorBody() {
           ? "Wan 2.2 wires Start frame directly to the model's image-to-video input, and requires one — this checkpoint has no text-only mode, and rendering without a Start frame set will fail. End frame is not sent — Wan has no port for one. Separate Cast, style and shot-reference images are not sent either."
           : modelNow === "ltx-2.5"
           ? "LTX-2.5 has a genuine text-only mode, so Start/End frame are optional here — but when set, each is wired straight to the model as a hard anchor (the opening/closing frame IS that picture), not a soft reference. Separate Cast, style and shot-reference images are not sent — describe appearance in the prompt instead."
+          : native ? "FL2VA uses the selected frames directly. Images are centre-cropped to fit. Drafts use a smaller canvas and the scene’s own steps. Check motion at the join."
           : "The Start frame is described to H3 as the clip's first frame and the End frame as its last. The clip opens (or ends) close to that picture when the prompt describes a composition that agrees with it. Cast portraits and shot references set identity and look for the whole clip."
       )
     );
@@ -8241,6 +8272,7 @@ function lengthVerdict(est, frames) {
 function lengthEstimateStale(est, shot) {
   const basis = est.basis || {};
   return (basis.prompt || "") !== (shot.prompt || "").trim()
+    || (basis.dialogueAt || 0) !== (shot.dialogueAt || 0)
     || (basis.dialogue || "") !== (shot.dialogue || "").trim();
 }
 
@@ -8296,6 +8328,7 @@ function lengthCheck(raw, cap, live) {
     paint();
     try {
       const result = await API.lengthEstimate(state.slug, id, {
+        dialogueAt: shot.dialogueAt || 0,
         prompt: shot.prompt || "", dialogue: shot.dialogue || "", dialogueStyle: shot.dialogueStyle || "",
       });
       const target = shotById(id);
@@ -8484,13 +8517,51 @@ function lockedRecord(raw) {
   return r && r.width && r.height ? r : null;
 }
 
-/* A Turbo draft: draft on (not sketch), an H3 Ref2VA shot, and the server's
-   engine has a Turbo LoRA for drafts. It renders at the project's full frame
-   size and at the Turbo step count -- see the backend's prepare(). */
+// Mirror server/h3_inputs.py for the next-render labels.
+function nativeFrameConflict(raw) {
+  const s = state.board.soundtrack;
+  const line = !!raw.dialogue?.trim();
+  const song = raw.muteAudio && s?.enabled && s.lipSync && s.source === "upload" &&
+    state.board.assembly?.backgroundAudio?.path &&
+    (line ? raw.dialogueSource !== "recording" : raw.songInstrumental || raw.songVocalBy?.trim());
+  const speaker = state.board.characters?.find(c => c.id === raw.speakerId);
+  const voice = line && raw.dialogueSource !== "recording" && (speaker ? speaker.voice?.path : shotClonesVoice(raw));
+  return !!(song || voice || raw.startRef?.tag || raw.endRef?.tag || raw.referenceImages?.length ||
+    (videoRecreationEnabled() && (raw.referenceVideos?.length || raw.recreationAdapter)) ||
+    state.board.characters?.some(c => c.image && raw.characterIds?.includes(c.id)));
+}
+
+function hasVisualReference(raw) {
+  return !!(raw.startRef || raw.endRef || raw.referenceImages?.length ||
+    (videoRecreationEnabled() && raw.referenceVideos?.length) ||
+    state.board.characters?.some(c => c.image && raw.characterIds?.includes(c.id)));
+}
+
+function h3Transformer(raw) {
+  if (state.info?.backend?.id !== "h3c" || effectiveShotModel(raw) !== STORYBOARD_MODEL)
+    return effectiveShotModel(raw);
+  return !hasVisualReference(raw) || (raw.nativeFrames && !nativeFrameConflict(raw)) ? "fl2va" : "ref2va";
+}
+
 function turboDraft(raw) {
   const d = state.board.defaults || {};
-  return !!d.draft && !d.sketch && effectiveShotModel(raw) === STORYBOARD_MODEL &&
-    !!(state.info && state.info.backend && state.info.backend.turbo);
+  const backend = state.info?.backend;
+  return !!d.draft && !d.sketch && h3Transformer(raw) === STORYBOARD_MODEL && !!backend?.turbo;
+}
+
+function halfTurboGeometry(w, h) {
+  return [alignUp(w / 2, 32), alignUp(h / 2, 32)];
+}
+
+function previewGeometry(raw, w, h, cap) {
+  const h3Turbo = state.info?.backend?.id === "h3c" && state.info.backend.turbo &&
+    h3Transformer(raw) === STORYBOARD_MODEL && !state.board.defaults.sketch;
+  if (h3Turbo) {
+    const half = state.board.defaults.halfTurbo && hasVisualReference(raw) &&
+      !(videoRecreationEnabled() && raw.recreationAdapter);
+    return half ? halfTurboGeometry(w, h) : [w, h];
+  }
+  return turboDraft(raw) ? [w, h] : draftGeometry(w, h, cap ? cap.sizeAlign : 16);
 }
 
 function draftGeometry(w, h, align = 16) {
@@ -8925,9 +8996,9 @@ function renderPreview() {
   };
   (activeMainTab === "final" ? finalStatRows() : [
     ["Status", STATUS_LABELS[shot.status] || shot.status],
-    ["Model", (modelCap(effectiveShotModel(raw)) || {}).label || effectiveShotModel(raw)],
+    ["Model", modelCap(raw.renderedWith?.model || h3Transformer(raw))?.label || effectiveShotModel(raw)],
     ["Runtime", dur(shot.runtimeSeconds)],
-    ["Rendered", raw.renderedAs === "draft" ? "draft (384px long edge)"
+    ["Rendered", raw.renderedAs === "draft" ? "draft (" + clipRenderSpec(raw).res + ")"
                  : raw.renderedAs === "final" ? "final" : "—"],
     ["Outputs", (shot.outputs || []).length
       ? (shot.outputs || []).map((u) => u.split("/").pop()).join(", ")
@@ -9041,16 +9112,13 @@ function renderPreview() {
    project says now; an unrendered one follows the current draft toggle, the
    same way the shot card's subtitle does. */
 function clipRenderSpec(raw) {
-  const cap = modelCap(effectiveShotModel(raw));
+  const cap = modelCap(raw.renderedWith?.model || h3Transformer(raw));
   const d = state.board.defaults || {};
   const draft = raw.renderedAs ? raw.renderedAs === "draft" : !!d.draft;
   const [w, h] = projectResolution().split("x").map(Number);
-  // A Turbo draft (H3 Ref2VA, Turbo on) keeps the full frame; see the
-  // backend's turbo_draft_full_size.
-  const fullDraft = draft && !raw.renderedAs && turboDraft(raw);
-  const frozen = lockedRecord(raw);
-  const [rw, rh] = frozen ? [frozen.width, frozen.height]
-    : draft && !fullDraft ? draftGeometry(w, h, cap ? cap.sizeAlign : 16) : [w, h];
+  const made = raw.renderedAs && raw.renderedWith;
+  const [rw, rh] = made?.width && made.height ? [made.width, made.height]
+    : draft ? previewGeometry(raw, w, h, cap) : [w, h];
   // A rendered clip reports the engine and step count that actually ran
   // (recorded by the orchestrator); the current label and the shot's own
   // steps describe the next render, which may differ.
@@ -9067,7 +9135,7 @@ function clipRenderSpec(raw) {
     still: !!cap && cap.kind === "image",
     res: `${rw}×${rh}`,
     mode: draft ? (d.sketch && !raw.renderedAs ? "sketch" : "draft") : "",
-    steps: done && done.steps ? done.steps : raw.steps,
+    steps: done?.steps || (turboDraft(raw) ? state.info.backend.turboSteps : raw.steps),
   };
 }
 
@@ -9521,6 +9589,7 @@ async function paintVersionsDialog() {
     const needs = [
       v.needs.resolution ? `frame size ${v.needs.resolution.replace("x", "×")}` : "",
       v.needs.draft != null ? `draft mode ${v.needs.draft ? "on" : "off"}` : "",
+      v.needs.halfTurbo != null && v.needs.draft !== false ? `half-size Turbo ${v.needs.halfTurbo ? "on" : "off"}` : "",
       v.needs.sketch != null && v.needs.draft == null ? `sketch ${v.needs.sketch ? "on" : "off"}` : "",
     ].filter(Boolean).join(" and ");
     const why = !v.sameContent ? "From before this scene's prompt, cast, references or length changed. Undo that change to use it."

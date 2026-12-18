@@ -456,7 +456,7 @@ def _speech(shot, project, cast, speaker, who, line, clones, aloud,
         # would otherwise have the singer mouthing through the opening.
         late = _line_start(shot, int(shot.get("frames") or 0) / FPS)
         if late:
-            out = [f"During the first {late:.1f} seconds of the video the song in <Audio 1> has no lead vocal: "
+            out = [f"During the first {late:g} seconds of the video the song in <Audio 1> has no lead vocal: "
                    f"{talker} keeps lips closed and does not sing.",
                    f"From about 00:{late:06.3f} to the end, {talker} (S1) sings the lead vocal of <Audio 1>, lips "
                    f"and jaw forming every word exactly in time with the song: <d>[{language}] {line}</d>"]
@@ -502,7 +502,7 @@ def _speech(shot, project, cast, speaker, who, line, clones, aloud,
     late = _line_start(shot, clip)
     if late:
         lead_in = late
-        out.append(f"Nobody speaks during the first {late:.0f} seconds of the video.")
+        out.append(f"Nobody speaks during the first {late:g} seconds of the video.")
     when = f"At about 00:{lead_in:06.3f}, " if lead_in else ""
     out.append(f"{when}{talker} (S1) {verb}: <d>[{language}] {line}</d>")
     silent = [who(c) for c in cast if c is not speaker]
@@ -522,10 +522,8 @@ def _speech(shot, project, cast, speaker, who, line, clones, aloud,
 def _line_start(shot: dict, clip: float) -> float:
     """The shot's own start time for its line (``dialogueAt``, seconds), or
     0 when it has none or the time does not fall inside the clip."""
-    try:
-        at = float(shot.get("dialogueAt") or 0)
-    except (TypeError, ValueError):
-        return 0.0
+    from ..length_estimate import dialogue_start
+    at = dialogue_start(shot)
     return at if clip and 0 < at < clip else 0.0
 
 

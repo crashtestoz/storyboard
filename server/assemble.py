@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import title_overlay, video_filters
+from . import song_sync, title_overlay, video_filters
 
 FINAL_NAME = "final.mp4"
 
@@ -504,8 +504,8 @@ def cut_timings(clips: list[Path], options: dict) -> tuple[list[tuple[float, flo
         # frames), so a cut worked out in seconds kept one frame too many of
         # about every other clip: the picture fell 13 frames behind the song
         # over a 3-minute music video while the soundtrack stayed put.
-        start = round(start * FPS) / FPS
-        duration = round((_video_seconds(clip) - start - tail) * FPS) / FPS
+        first, kept = song_sync.trim_frames(_video_seconds(clip), start, tail)
+        start, duration = first / FPS, kept / FPS
         if str(clip) in (options.get('sourceDurations') or {}):
             exact=round(float(options['sourceDurations'][str(clip)]) * FPS) / FPS
             if duration+.001 < exact:

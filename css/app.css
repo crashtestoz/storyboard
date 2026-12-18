@@ -803,6 +803,8 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
   color: var(--text-dim);
 }
 
+#halfTurboWrap[hidden] { display: none; }
+#halfTurboWrap { margin-top: var(--sp-2); }
 .toggle input { display: none; }
 
 .toggle-track {

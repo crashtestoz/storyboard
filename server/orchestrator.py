@@ -1096,6 +1096,8 @@ class Orchestrator:
         spec.started_at = time.time()
 
         run.summary = spec.summary
+        if warning := spec.payload.get("dialogueWarning"):
+            run.log.append({"level": "WARN", "text": warning})
         run.status = "running"
         run.started_at = time.time()
         if removed_stills:
@@ -1210,7 +1212,9 @@ class Orchestrator:
                     # a sketch reaches by holding frames.
                     "width": spec.payload.get("width"),
                     "height": spec.payload.get("height"),
-                    "frames": fresh_shot.get("frames"),
+                    "model": spec.payload.get("model"),
+                    "frames": (fresh_shot.get("frames") if spec.payload.get("sketch")
+                               else spec.payload.get("frames") or fresh_shot.get("frames")),
                 },
             )
             if native_dialogue_spoken:

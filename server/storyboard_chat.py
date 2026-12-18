@@ -233,7 +233,7 @@ Music video sung to the user's own song (no reference video):
 - You cannot hear the song. Scene timing must come from the user: lyrics with line start times (an .lrc file from the song generator, or a list like "0:15.7 Born on a Tuesday"), plus the song's length. Without times, ask for them; never guess where a line falls. Use the words as sung in the recording, which can differ from the written lyrics (lines skipped or repeated).
 - Lay scenes end to end along the song so their cut lengths add up to the song's length. One scene per one or two sung lines is typical (about 6–10 seconds); 15 seconds is the limit. Start each singing scene about 0.4 seconds before its first word. For each new scene give "cutEnd": the time in the song where that scene ends, in seconds or as "m:ss.s" copied from the lyric times (usually the next scene's first word less 0.4 seconds). The app measures from where the scene before it ended and sets a legal frame count and trim, so there is no subtraction for you to do. To change the length of a scene that already exists, give "cutSeconds" (its length in the cut) instead. New scenes on such a board are created muted, and with native speech when they have dialogue, unless you set muteAudio or dialogueSource yourself. Each shot's cutStart in the context is where it begins in the song (it ends at cutStart + cutSeconds), and soundtrack.cutLength is the length of the whole cut so far, which should match the song's length when the layout is complete. Changing one scene's length moves every later scene's stretch of the song, so when retiming, change a neighbour by the opposite amount to keep the rest in place.
 - A singing scene: dialogue = exactly the words sung in that stretch (one line per lyric line, plain punctuation, no section tags), dialogueSource "native", the singer in characterIds. Set muteAudio true on every scene of the video, singing or not, unless its own spoken line is meant to be heard: the soundtrack carries the song over the whole cut.
-- When a singing scene starts more than about a second before its first word (it opens on an action, a pause or an instrumental beat), set dialogueAt to the line's start time in the song minus the scene's cutStart, so the singer keeps their lips closed until the vocal comes in. Leave it unset when the scene starts just before its first word: a wrong time makes the singer miss the opening words.
+- When a singing scene starts more than about a second before its first word (it opens on an action, a pause or an instrumental beat), set dialogueAt to the line's start time in the song minus the scene's cutStart plus its trimIn, so the singer keeps their lips closed until the vocal comes in. Leave it unset when the scene starts just before its first word: a wrong time makes the singer miss the opening words.
 - Stretches with no vocal (intro, breaks, outro tail), and lines sung too fast to mouth clearly (roughly more than four syllables a second), are scenes with empty dialogue. Say in Pose / Action that lips stay closed.
 - The usual shape: choruses are the performance (one consistent stage Setting, reused word for word, the singer at a microphone), while verses, pre-choruses and the bridge cut away to the singer in other places that illustrate those particular words. Open and close on the performance so the video has bookends. Vary shot size and camera movement between neighbouring scenes; choruses can repeat a setting but not a framing.
 - Writing the shot prompt for a singing scene: say that the character sings (into the handheld microphone on stage; "sings along to the song, with no microphone" in a cutaway), and tie one or two actions to particular words ("On the second line she points at the camera"). Keep the words themselves out of the prompt — they belong in dialogue. Do not describe the music, the beat or the vocal style; the song supplies those. One person singing per scene; anyone else keeps lips closed.
@@ -299,7 +299,7 @@ Captions (.srt) for a music video, such as for YouTube:
   work/timing/), read with readFiles and confirm it matches the soundtrack
   file or take in use; times the user pasted; or, on a board
   whose scenes sing to the soundtrack, the board itself: a singing scene's
-  first line starts at its cutStart plus dialogueAt, or plus about 0.4
+  first line starts at its cutStart plus dialogueAt minus trimIn, or plus about 0.4
   seconds when dialogueAt is unset. The board gives no time for a second
   line inside the same scene: show both lines together in one cue (text
   with a line break) unless a timing file gives each line's time. Never
@@ -1118,10 +1118,10 @@ def _song_time(value: Any) -> float | None:
     return None
 
 
-def _kept_seconds(shot: dict, default_frames: int) -> float:
-    frames = shot.get("frames", default_frames)
-    return max(0.0, (frames if isinstance(frames, int) else default_frames) / CUT_FPS
-               - float(shot.get("trimIn") or 0) - float(shot.get("trimOut") or 0))
+def _kept_seconds(shot: dict, default_frames: int, board: dict) -> float:
+    if not isinstance(shot.get("frames"), int):
+        shot = {**shot, "frames": default_frames}
+    return song_sync.kept_frames(shot, board) / CUT_FPS
 
 
 def _apply_cut_seconds(raw: Any, fields: dict) -> None:
@@ -1237,7 +1237,7 @@ def _soundtrack_context(board: dict[str, Any]) -> dict[str, Any]:
         # Where the last scene ends: the model otherwise reads the last
         # scene's start as the end of the song.
         out["cutLength"] = round(sum(
-            max(0.0, int(s.get("frames") or 0) / CUT_FPS - float(s.get("trimIn") or 0) - float(s.get("trimOut") or 0))
+            song_sync.kept_frames(s, board) / CUT_FPS
             for s in board.get("shots") or []), 3)
     return out
 
@@ -1890,7 +1890,7 @@ def validate_actions(
             new_at = next((i for i, s in enumerate(board.get("shots") or []) if s.get("id") == before),
                           len(board.get("shots") or []))
             place = next((i for i, s in enumerate(layout) if before and s.get("id") == before), len(layout))
-            cut_at = sum(_kept_seconds(s, default_frames) for s in layout[:place])
+            cut_at = sum(_kept_seconds(s, default_frames, board) for s in layout[:place])
             fields.update(_scene_extras(raw.get("shot"), board, new_at, notes))
             _check_speaker(fields, {}, new_at, notes)
             end = _song_time(raw["shot"].get("cutEnd")) if isinstance(raw.get("shot"), dict) else None
@@ -1929,7 +1929,7 @@ def validate_actions(
             if fields.get("crossfadeSeconds"):
                 shots = board.get("shots") or []
                 at = next(i for i, s in enumerate(shots) if s.get("id") == raw["shotId"])
-                kept = _kept_seconds({**shots[at], **fields}, default_frames)
+                kept = _kept_seconds({**shots[at], **fields}, default_frames, board)
                 problem = ("the first scene has nothing before it to crossfade from" if at == 0
                            else f"it has to be shorter than the scene itself ({kept:g}s in the cut)"
                            if fields["crossfadeSeconds"] >= kept else "")
@@ -2039,7 +2039,7 @@ def _slides_against_song(board: dict[str, Any], layout: list[dict[str, Any]], de
         for shot in shots:
             if shot.get("id"):
                 out[shot["id"]] = at
-            at += _kept_seconds(shot, default_frames)
+            at += _kept_seconds(shot, default_frames, board)
         return out
     old, new = starts(board.get("shots") or []), starts(layout)
     moved = [(n, s, new[s["id"]] - old[s["id"]]) for n, s in enumerate(board.get("shots") or [], 1)

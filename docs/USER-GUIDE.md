@@ -247,6 +247,8 @@ Open the **Dialogue** tab to give a character a spoken line.
 
 If a shot has more than one character, pick who is speaking from the list.
 
+H3 rounds custom lengths up to a supported frame count. The prompt preview and dialogue cues use that generated duration. Check the resolved prompt for warnings when a cue falls outside the clip, lands in trimmed footage or leaves too little time for speech.
+
 > **A line that comes late.** If something has to happen first (a character walks in, then speaks), set **Line starts at** to the second where the line should begin, for example `4`. The character keeps their lips closed until then. The time has to fall inside the clip. Changing it means the shot needs rendering again.
 
 ### Two ways to make speech
@@ -311,6 +313,8 @@ Under **Mix** you can set the music volume and switch on **Duck the music under 
 > **Mute a shot's own audio.** If a shot's built-in sound clashes with your music, open that shot's trim settings and switch on **Mute this shot's audio in the final cut** ([section 12](#12-shot-controls-length-quality-and-seeds)).
 
 ### Music videos: singing to your song
+
+Song timing follows the frames kept in the final cut. For example, H3 generates 39 frames for a request of 30. Trim 9 frames (0.375 seconds) from the end to keep exactly 30. If you trim the beginning, count **Line starts at** from the original clip start, including the trimmed time.
 
 With **Use my own audio file**, switch on **Scenes with a line sing to this soundtrack (lip-sync)**. Each scene that has lyrics in Dialogue with **H3 native speech**, and has **Mute this shot's audio in the final cut** switched on, is then rendered against its own part of the song, so the singer's lips follow the real vocal instead of a tune H3 makes up.
 
@@ -468,7 +472,8 @@ Pictures keep your film looking consistent. They live in the shot editor, below 
 
 | Control | What it does |
 | --- | --- |
-| **Start frame** and **End frame** | Pictures the shot should open from and aim towards. They guide the shot softly and aren't pinned exactly. |
+| **Start frame** and **End frame** | Pictures the shot should open from and aim towards. By default, H3 uses them as visual guidance. |
+| **Use native H3 frames for continuity** | With h3.c, turn this on for a continuous action with only a start or end frame, or both. FL2VA takes the images directly, centre-cropped to the canvas. Inspect the cut for framing and motion. Extra pictures, tagged anchors, video, cloned voices and soundtrack sync keep Ref2VA active. |
 | **Chain start frame from…** | Starts this shot from the last picture of an earlier shot, which keeps the action continuous. |
 | **Reference images** | Extra pictures for props, locations or costumes. |
 | **Style references** (left column) | A library of pictures for the overall look. Add one to a shot to include it in that shot's render. |
@@ -684,7 +689,9 @@ Open **⚙ Settings**. These settings affect the whole project, except where not
 | **Upscale the final video** | Appears when the frame size is 768p. Makes the finished video bigger and sharper: 1080p, 2K or 4K. **AI upscale** (Real-ESRGAN) adds detail but works one frame at a time, so fine detail can shimmer (a 3-minute video takes about 3½ hours more). **AI video upscale (SeedVR2)** looks at whole runs of frames together, so detail holds still; it goes up to 2K, runs when you assemble, takes about 6 seconds a frame (roughly 7½ hours the first time for a 3-minute video) and needs a Mac with 128 GB of memory. Install it with `setup/add.sh seedvr2`; once installed it is the method a new board starts with. **Simple resize** is quick but only makes it bigger. |
 | **Mix in the raw render** | Appears with **AI video upscale (SeedVR2)**. SeedVR2 can leave faces looking painted, as if under heavy matte make-up, so this mixes some of each scene's own render back into its upscaled clip: 50% unless you choose otherwise (25–75%, or **None** for SeedVR2 alone). It takes seconds a scene when you assemble, and changing the amount needs no new upscale or render. |
 | **Default steps** | Starting quality for new shots. |
-| **Render drafts** | Fast and rough, keeping the same movement as the final. Switch off for your final pass. |
+| **Render drafts** | Preview motion and sound. Switch off for your final pass. |
+| **Text-only and native frame drafts** | h3.c uses the stock FL2VA model at the scene’s step count, capped at a 384 px long edge. Duration, seed and audio stay enabled. |
+| **Half-size Turbo drafts** | With h3.c Turbo enabled, halve both dimensions of drafts with visual references, rounded up to multiples of 32. A 1344×768 project previews at 672×384. Duration, audio inputs, seed and Turbo steps stay the same. Use full size to judge faces and framing. |
 
 ### Audio
 

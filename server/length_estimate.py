@@ -78,6 +78,15 @@ Reply with JSON only, no prose and no markdown fences:
 # dialogue
 # --------------------------------------------------------------------------
 
+def dialogue_start(shot: dict) -> float:
+    """Explicit clip-relative cue in seconds. Zero requests the automatic lead-in."""
+    try:
+        at = float(shot.get("dialogueAt") or 0)
+    except (ValueError, TypeError):
+        return 0.0
+    return at if math.isfinite(at) and at > 0 else 0.0
+
+
 def dialogue_seconds(shot: dict[str, Any], shot_dir: Path | None) -> tuple[float, str]:
     """(seconds, how it was worked out) for the shot's spoken line; (0, "")
     when it has none."""
@@ -175,7 +184,8 @@ def estimate(service: LLMService, shot: dict[str, Any], *, frame_rule=None,
     act_min = sum(b["min"] for b in beats)
     act_ok = sum(b["comfortable"] for b in beats)
     talk, talk_basis = dialogue_seconds(shot, shot_dir)
-    talk_total = talk + 2 * DIALOGUE_LEAD_SECONDS if talk else 0.0
+    cue = dialogue_start(shot) if h3 and shot.get("dialogueSource") != "recording" else 0.0
+    talk_total = (cue or DIALOGUE_LEAD_SECONDS) + talk + DIALOGUE_LEAD_SECONDS if talk else 0.0
 
     min_s = max(act_min, talk_total)
     ok_s = max(act_ok, talk_total)
@@ -195,7 +205,7 @@ def estimate(service: LLMService, shot: dict[str, Any], *, frame_rule=None,
         "tooLongForOneShot": split,
         "limitedBy": "dialogue" if talk_total > act_ok else "action",
         # what was timed, so the card can tell when the prompt has moved on
-        "basis": {"prompt": prompt, "dialogue": (shot.get("dialogue") or "").strip()},
+        "basis": {"prompt": prompt, "dialogueAt": dialogue_start(shot), "dialogue": (shot.get("dialogue") or "").strip()},
         "service": getattr(service, "label", ""),
     }
 

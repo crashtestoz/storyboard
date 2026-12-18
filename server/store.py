@@ -34,7 +34,7 @@ from pathlib import Path
 from pathlib import PurePosixPath
 from typing import Any
 
-from . import song_sync
+from . import h3_inputs, song_sync
 from .soundtrack.board import no_music_in_shots
 
 BOARD_FILE = "storyboard.json"
@@ -73,7 +73,7 @@ def chain_frame_limit(source: dict[str, Any]) -> int:
     to a frame that the cut never shows made the next scene open on a pose
     that much further on, a visible jump (0.67 s for a 16-frame trim).
     """
-    frames = int(source.get("frames") or 0)
+    frames = int((source.get("renderedWith") or {}).get("frames") or source.get("frames") or 0)
     if frames <= 0:
         return 0
     trimmed = round(song_sync._seconds(source.get("trimOut")) * song_sync.FPS)
@@ -278,6 +278,34 @@ def _speaker_voice_description(shot: dict[str, Any], board: dict[str, Any]) -> d
     return {"voiceDescription": voice} if voice else {}
 
 
+def half_turbo_draft(shot: dict, board: dict) -> bool:
+    """Only reference-bearing H3 drafts can use the smaller Turbo canvas."""
+    d = board.get("defaults") or {}
+    if not (d.get("draft") and d.get("halfTurbo")) or d.get("sketch"):
+        return False
+    shot = effective_shot(shot, board)
+    model = shot.get("model") or d.get("model")
+    if model in ("krea2-still", "wan-i2v", "ltx-2.5") or shot.get("recreationAdapter"):
+        return False
+    return h3_inputs.route(shot, board)[0] == "ref2va"
+
+
+def _song_start_key(shot: dict, board: dict, start: float) -> float:
+    """Keep existing takes and saved versions if rounding lands on the same frame.
+
+    Only the cache key uses the historical timestamp. Extraction always uses
+    the frame-aligned song window.
+    """
+    at = 0.0
+    for scene in board.get("shots") or []:
+        if scene.get("id") == shot.get("id"):
+            old = round(at - song_sync._seconds(shot.get("trimIn")), 4)
+            return old if round(old * song_sync.FPS) == round(start * song_sync.FPS) else start
+        at += max(0.0, int(scene.get("frames") or 0) / song_sync.FPS
+                  - song_sync._seconds(scene.get("trimIn")) - song_sync._seconds(scene.get("trimOut")))
+    return start
+
+
 def render_fingerprint(shot: dict[str, Any], board: dict[str, Any], *,
                        _library_refs: list | None = None) -> str:
     """Hash of everything that decides what a render of *shot* produces.
@@ -381,10 +409,18 @@ def render_fingerprint(shot: dict[str, Any], board: dict[str, Any], *,
             "384-long-edge-8-step-with-audio" if 0 < payload["steps"] <= 8
             else "384-long-edge-shot-steps-with-audio"
         )
+    if half_turbo_draft(shot, board):
+        payload["draftProfile"] = "h3c-half-turbo-v1"
     if payload["sketch"]:
         payload["sketchProfile"] = "min-frames-stretched-silent-pencil-sketch"
     if payload["effectiveModel"] == "ref2va":
         payload["ref2vaProfile"] = "ordered-reference-set-v4"
+        if (shot.get("nativeFrames") and (shot.get("startRef") or shot.get("endRef"))
+                and h3_inputs.route(shot, board)[0] == "fl2va"):
+            payload["nativeFrames"] = True
+        generated = song_sync.render_frames(shot, board)
+        if generated != payload["frames"]:
+            payload["timedFrames"] = generated
     # Both only present when set, so clips rendered before these options
     # existed keep their fingerprint; setting one changes the prompt, and says so.
     render_style = (board.get("renderStyle") or "").strip()
@@ -397,7 +433,8 @@ def render_fingerprint(shot: dict[str, Any], board: dict[str, Any], *,
     # Only present when it applies, like the two above.
     song = song_sync.window(shot, board)
     if song:
-        payload["songSync"] = {"audio": song["hash"] or song["path"], "start": song["start"]}
+        payload["songSync"] = {"audio": song["hash"] or song["path"],
+                               "start": _song_start_key(shot, board, song["start"])}
         if song_sync.vocal_by(shot):
             payload["songVocal"] = [song_sync.vocal_by(shot),
                                     " ".join(str(shot.get("songVocalWords") or "").split())]

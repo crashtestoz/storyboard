@@ -140,6 +140,20 @@ class Case(unittest.TestCase):
 
 
 class SwitchingOptions(Case):
+    def test_half_turbo_only_switches_drafts_with_references(self):
+        ref = self.root / self.slug / "refs/test.png"
+        ref.parent.mkdir(exist_ok=True)
+        ref.write_bytes(b"portrait")
+        self.change(1, referenceImages=[{"path": str(ref.relative_to(self.root))}])
+        self.change(draft=True)
+        self.render()
+        self.change(halfTurbo=True)
+        self.assertTrue(stale_reason(self.shot(), self.board()))
+        self.assertFalse(stale_reason(self.shot(2), self.board()))
+        self.render(1)
+        self.assertEqual(self.change(halfTurbo=False), [self.ids[0]])
+        self.assertEqual(self.change(halfTurbo=True), [self.ids[0]])
+
     def test_steps_there_and_back_without_rendering(self):
         self.assertEqual(self.change(1, steps=20), [])
         self.assertTrue(stale_reason(self.shot(), self.board()))

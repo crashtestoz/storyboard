@@ -116,8 +116,8 @@ const API = {
 
   // How long a shot needs: action beats from the prompt plus the dialogue.
   // The editor's current text goes along, since it may not be saved yet.
-  lengthEstimate: (slug, shotId, { prompt, dialogue, dialogueStyle } = {}) =>
-    req("POST", "/api/length-estimate", { slug, shotId, prompt, dialogue, dialogueStyle }),
+  lengthEstimate: (slug, shotId, { prompt, dialogue, dialogueStyle, dialogueAt } = {}) =>
+    req("POST", "/api/length-estimate", { slug, shotId, prompt, dialogue, dialogueStyle, dialogueAt }),
 
   // Streams: onProgress gets {phase, kind, thinking, reply, tps} as the model
   // works, so a slow local model shows life instead of timing out silently.

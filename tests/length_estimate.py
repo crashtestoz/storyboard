@@ -104,6 +104,13 @@ class EstimateTests(unittest.TestCase):
         self.assertEqual(verdict(e, e["comfortableFrames"]), "ok")
         self.assertEqual(e["basis"]["prompt"], "Ray gets in.")
 
+    def test_explicit_cue_is_included_in_the_minimum(self):
+        beats = json.dumps({"beats": [{"action": "wait", "min": 1, "comfortable": 1.5}]})
+        shot = {"prompt": "Wait", "dialogue": "One two three four five", "dialogueAt": 4}
+        result = estimate(FakeLLM(beats), shot, frame_rule=H3_FRAME_RULE)
+        self.assertEqual(result["minSeconds"], 6.5)
+        self.assertEqual(result["basis"]["dialogueAt"], 4)
+
     def test_long_dialogue_sets_the_minimum(self):
         beats = json.dumps({"beats": [{"action": "stands", "min": 1, "comfortable": 1.5}]})
         line = " ".join(["word"] * 25)                       # 10 s at 2.5 words/s
@@ -170,7 +177,7 @@ class OnlyThisLineTests(unittest.TestCase):
     def test_a_late_line_starts_when_the_shot_says(self):
         p = self.prompt(dialogueSource="native", frames=362, dialogueAt=9.8)
         self.assertIn("At about 00:09.800, Ray (S1) says:", p)
-        self.assertIn("Nobody speaks during the first 10 seconds of the video.", p)
+        self.assertIn("Nobody speaks during the first 9.8 seconds of the video.", p)
         early = self.prompt(dialogueSource="native", frames=362)
         self.assertIn("At about 00:01.500, Ray (S1) says:", early)
         self.assertNotIn("Nobody speaks during the first", early)
