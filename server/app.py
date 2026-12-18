@@ -155,6 +155,8 @@ def _keep_server_render_state(board: dict, current: dict) -> None:
     from the page; a shot the server has never seen (just added) keeps what
     the page sent, which is its empty starting state.
     """
+    # A page opened before assembly can autosave an older cut or no cut.
+    board["finalVideo"] = current.get("finalVideo")
     known = {s.get("id"): s for s in current.get("shots") or [] if s.get("id")}
     for shot in board.get("shots") or []:
         server = known.get(shot.get("id"))
@@ -1389,7 +1391,7 @@ class Handler(BaseHTTPRequestHandler):
                         checks = refining.draft_checklist(
                             service, ctx.data_dir,
                             next(s for s in board["shots"] if s["id"] == refine["shotId"]),
-                            board, refine["requirement"], on_event)
+                            board, refine["requirement"], on_event, getattr(ctx.backend, "id", "h3c"))
                     return {**refining.refine_reply(refine, board, checks),
                             "service": service.label, "model": service.model}
                 return storyboard_chat(
@@ -1407,6 +1409,7 @@ class Handler(BaseHTTPRequestHandler):
                     load_board=ctx.store.load,
                     on_event=on_event,
                     project_dir=ctx.store.project_dir(slug),
+                    backend_id=getattr(ctx.backend, "id", "h3c"),
                 )
             # Keep chat registered through its final response write. A restart
             # can otherwise cut off a streamed reply while the model is thinking.
@@ -1509,7 +1512,7 @@ class Handler(BaseHTTPRequestHandler):
             service = copy.copy(service)
             service.thinking = thinking
             reviewer = refining.Reviewer(service, ctx.data_dir,
-                                         str(payload.get("requirement") or "")[:1500])
+                                         str(payload.get("requirement") or "")[:1500], getattr(ctx.backend, "id", "h3c"))
             return self._send_json(ctx.orch.start_refine(
                 slug, shot_id, reviewer,
                 requirement=reviewer.requirement,
@@ -2134,7 +2137,7 @@ class Handler(BaseHTTPRequestHandler):
         url = "/media/" + str(
             result.path.relative_to(ctx.data_dir)
         ).replace("\\", "/")
-        board["finalVideo"] = result.to_json(url)
+        board["finalVideo"] = result.final_record(board, url)
         board["finalVideo"].update(upscaling.final_extras(board, project_dir, url))
         board["finalVideo"]["soundtrack"] = music
         ctx.store.save(slug, board)

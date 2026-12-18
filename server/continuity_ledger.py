@@ -284,7 +284,7 @@ def save_ledger(project_dir: Path, ledger: dict[str, Any]) -> None:
 
 
 def extract(board: dict[str, Any], services: list[Any], cache: dict[str, Any],
-            per_service: int = 2) -> tuple[list[dict[str, Any] | None], int]:
+            per_service: int = 2, *, only: set[int] | None = None) -> tuple[list[dict[str, Any] | None], int]:
     """Each shot's facts, in order (None where the read failed), and how many
     shots were read fresh. *cache* (a ledger's "shots") is updated in place;
     entries for shots no longer on the board are dropped."""
@@ -296,7 +296,7 @@ def extract(board: dict[str, Any], services: list[Any], cache: dict[str, Any],
         hit = cache.get(shot.get("id"))
         if isinstance(hit, dict) and hit.get("hash") == _hash(inputs[i]):
             facts[i] = hit.get("facts")
-        else:
+        elif only is None or i + 1 in only:
             todo.append(i)
     results = run_parallel(
         lambda service, i: _clean_facts(_complete_json(service, EXTRACT_SYSTEM, inputs[i])),
@@ -647,6 +647,26 @@ def _fix(shots: list[dict[str, Any]], a: int, b: int,
 # --------------------------------------------------------------------------- #
 # The whole pass
 # --------------------------------------------------------------------------- #
+
+
+def focused_review(board: dict, project_dir: Path, service: Any, number: int) -> dict:
+    """Read the two sides of one cut, reusing valid earlier facts when available."""
+    sources = chain_sources(board)
+    if not 1 <= number <= len(sources):
+        return {}
+    previous = _previous_number(sources, number)
+    wanted = {number, previous} - {0}
+    ledger = load_ledger(project_dir)
+    facts, fresh = extract(board, [service], ledger["shots"], only=wanted)
+    if fresh:
+        save_ledger(project_dir, ledger)
+    carried = carry(facts[:number], sources)
+    info = carried["shots"][-1]
+    return {"scene": number, "sourceScene": previous or None,
+            "unread": [n for n in sorted(wanted) if facts[n - 1] is None],
+            "incoming": _plain(info.get("stateAtStart", {})),
+            "possibleBreaks": [issue["problem"] for issue in carried["issues"]
+                               if issue["cut"][1] == number]}
 
 
 def check_board(board: dict[str, Any], project_dir: Path, services: list[Any],

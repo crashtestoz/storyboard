@@ -883,10 +883,42 @@ function setBladeOpen(open) {
   }
 }
 
+function paintDirectorNotes(raw) {
+  const scope = $("#adNotesScope"), text = $("#adNotesText");
+  if (!scope || !text) return;
+  const choices = [["board", "Project", state.board]];
+  if (raw) choices.push(["shot:" + raw.id, "Scene · " + (raw.title || "Untitled"), raw]);
+  for (const c of state.board.characters || []) choices.push(["cast:" + c.id, "Cast · " + c.name, c]);
+  const current = scope.dataset.slug === state.slug ? scope.value : "board";
+  scope.dataset.slug = state.slug;
+  scope.replaceChildren(...choices.map(([id, label, item]) =>
+    new Option(label + (item.adNotes ? " •" : ""), id)));
+  scope.value = choices.some(([id]) => id === current) ? current
+    : current.startsWith("shot:") && raw ? "shot:" + raw.id : "board";
+  function showNote() {
+    const id = scope.value;
+    const item = choices.find(([key]) => key === id)[2];
+    if (text.value !== (item.adNotes || "")) text.value = item.adNotes || "";
+    text.readOnly = id.startsWith("shot:") && !!item.locked;
+    text.oninput = () => {
+      if (text.readOnly || state.slug !== scope.dataset.slug) return;
+      const target = id === "board" ? state.board : id.startsWith("shot:") ? shotById(id.slice(5))
+        : state.board.characters.find(c => c.id === id.slice(5));
+      if (!target || (id.startsWith("shot:") && target.locked)) return;
+      if (text.value.trim()) target.adNotes = text.value;
+      else delete target.adNotes;
+      markDirty();
+    };
+  }
+  scope.onchange = showNote;
+  showNote();
+}
+
 function paintBladeContext() {
   const box = $("#bladeContext");
   if (!box || !state.board) return;
   const raw = selectedShot();
+  paintDirectorNotes(raw);
   box.textContent = `${state.board.name} · ${shots().length} shot${shots().length === 1 ? "" : "s"}` +
     (raw ? ` · focused on ${raw.title || "selected shot"}` : " · whole board");
   const svc = currentLLM();
@@ -962,7 +994,8 @@ function proposalSummary(action) {
     return `${action.overwrite ? "Replace" : "Write"} ${action.path} in this project${what}`;
   }
   if (action.tool === "import_video_scenes") return "Open video scene import for review";
-  if (action.tool === "set_board_fields") return "Update project scene, render style or sound";
+  if (action.tool === "set_board_fields") return action.fields.adNotes !== undefined
+    ? "Update project director’s notes" : "Update project scene, render style or sound";
   if (action.tool === "update_settings") {
     const what = Object.entries(action.settings || {}).map(([k, v]) =>
       `${k} ${typeof v === "boolean" ? (v ? "on" : "off") : typeof v === "string" && v.length > 40 ? "(new text)" : v}`);
@@ -1031,7 +1064,7 @@ function renderAssistantChat() {
     const empty = el("div", "chat-empty");
     empty.append(
       el("strong", null, "Your board is already in context."),
-      el("span", null, "Ask for a continuity review, explore a change, or describe a sequence to build. Edits arrive as proposals you can inspect before applying.")
+      el("span", null, "Select a scene and type /continuity to check the incoming cut. Ask me to remember a production detail or edit Director’s notes above. Review proposed changes before applying them.")
     );
     host.appendChild(empty);
   }
@@ -2571,7 +2604,8 @@ function initializeSettingsTabs() {
   body.querySelectorAll("section").forEach((section) => {
     const title = (section.querySelector(".card-heading-title")?.textContent || "").trim();
     let tab = "general";
-    if (/Clip settings|Draft mode|Assembly filter|Title overlay|YouTube export/i.test(title)) tab = "video";
+    if (/Clip settings|Draft mode|Assembly filter/i.test(title)) tab = "video";
+    if (/Title overlay|YouTube export/i.test(title)) tab = "publishing";
     if (/Audio settings/i.test(title)) tab = "audio";
     if (/Create Image/i.test(title)) tab = "image";
     if (/^Soundtrack$/i.test(title)) tab = "soundtrack";
@@ -5591,7 +5625,7 @@ async function renderVideoFilterSettings() {
   paint();
 }
 
-/* --- Settings → Video → Title overlay ------------------------------------ */
+/* --- Settings → Publishing → Title overlay ------------------------------------ */
 
 /* A channel tag such as "Hey it's Gwen" burned into final.mp4 when it is
    assembled, and the cut's export size (server/title_overlay.py). Both live in
@@ -5650,9 +5684,9 @@ function renderTitleOverlaySettings() {
     cut().upscale1080 = v; changed();
   }));
   host.appendChild(el("div", "field-note", upscaleEligible()
-    ? "At 768p, use Settings → Frame size → Upscale instead, which also offers 2K, 4K and AI upscaling."
+    ? "At 768p, use Settings → Video → Frame size → Upscale instead, which also offers 2K, 4K and AI upscaling."
     : "For YouTube: a 544×960 render is exported at 1080×1920 (and 960×544 at 1920×1080), so the title is sharp. " +
-      "Scenes still render at the frame size above; only the assembled file is scaled."));
+      "Scenes keep the frame size set in Video. Only the assembled file is scaled."));
 }
 
 function renderYouTubeExportSettings() {
@@ -9143,6 +9177,8 @@ function clipRenderSpec(raw) {
    people compare renders by — for one clip, or (shot = null) for the whole
    cut. */
 function forumSummaryText(shot) {
+  const saved = state.board.finalVideo?.sharingSummary;
+  if (!shot && saved) return saved;
   const hw = (state.info && state.info.hardware) || {};
   const hwLine = [
     hw.chip,

@@ -81,6 +81,8 @@ Click **Render this shot**. The card in the strip shows progress. The first rend
 
 Repeat steps 3 and 4 for each new shot, then click **▶ Render all**. When every shot is done, open the **Final Video** tab and click **Download**.
 
+Open **Final Video → Details → Video summary for sharing** to copy the render statistics. Storyboard saves this text in `storyboard.json` each time it successfully assembles a cut. It follows the project through archive and restore. A partial cut counts only the clips it contains. Moving the MP4 alone leaves the summary in the project.
+
 ![The Final Video tab with Re-Assemble and Download](images/user-guide/output-final-video.png)
 
 That's the whole loop. The rest of this guide is about making each step better.
@@ -386,6 +388,23 @@ Choose which AI does the rewriting under **⚙ Settings → General → Prompt r
 
 The **Storyboard AD** (assistant director) is a chat assistant that knows your whole project. Open it with the **STORYBOARD AD** tab on the right edge.
 
+### Director’s notes and continuity
+
+Open **Director’s notes** in the AD panel. Pick the project, the selected scene or a cast member. Write up to 1,200 characters per entry. These notes survive **New chat**. They are saved with the board and leave existing renders current. You can also ask the AD to remember something, inspect its proposed change, then choose **Apply**. To put that direction on screen, ask for a prompt revision.
+
+- **Project** — “Keep the camera on the audience side of the stage. The choir answers from screen right.”
+- **Cast** — “Gwen holds the microphone in her right hand. Her left hand is free to gesture.”
+- **Scene** — “Open on Gwen looking screen right. Hold the last beat for the choir response.”
+
+The AD automatically checks MiniMax H3 prompts on each chat turn. Select a scene or mention it by number to give the AD its assembled render prompt, reference roles and kept time range. It scans the rest of the board for common gaps and checks proposed edits again. Portraits identify performers. An opening frame can also establish their positions.
+
+Try “What could H3 get wrong in this scene? Show the smallest fix.” The AD checks framing, movement, camera direction, continuity and vocal timing. A warning is a reason to inspect the shot. Only playback can confirm the result.
+
+Select a scene and send `/continuity` to check the incoming cut. The AD reads the selected prompt and its source, following a chained start frame across cutaways. It checks position, facing, pose, wardrobe and props. The first check may take two extra model calls. Later checks reuse unchanged readings. A vision model can also compare stills from the kept portions of both clips.
+
+For music videos, ask “Check the vocal entrance against the kept frames and flag any cut through a lyric.” When a matching word analysis exists, the AD receives approximate clip-relative word times for the scenes under review. Ask the AD to analyse the song first if needed. Check the actual mouth movements in playback.
+
+
 ### What you can ask the AD
 
 The AD also knows the image/video library, **Add viewpoint**, scene import and reference singing. For example: “Use the Christmas video to replace the woman with Edyta and the man with Peter, and follow the reference singing and lip-sync.” It can propose the prompt, Cast selection, known reference attachments and singing setting for review.
@@ -602,9 +621,11 @@ Recipes use `"schema": 1`, a `label`, and up to eight FFmpeg stages in order. Th
 | `noise` | `c0s` from 0 to 100 (integer luminance grain or `"$amount"`), `c0f` chosen from `t`, `u`, `t+u`, `a+t`, `p+t` |
 | `film_wear` | `strength` from 0 to 100 (integer scratch and dust intensity or `"$amount"`) |
 
-### YouTube export
+### Publishing
 
-Turn on **Settings → Video → YouTube export → Create YouTube copy** to save `final-youtube.mp4` alongside `final.mp4` after a complete assembly. **Download YouTube copy** appears below the assembled video. The copy uses the same resolution, frame rate, effects and soundtrack, with a capped H.264 bitrate and an MP4 formatted for upload.
+Open **Settings → Publishing → Title overlay** to add a channel title and choose its position. The 1080p export option appears here for supported frame sizes.
+
+Turn on **Settings → Publishing → YouTube export → Create YouTube copy** to save `final-youtube.mp4` alongside `final.mp4` after a complete assembly. **Download YouTube copy** appears below the assembled video. The copy uses the same resolution, frame rate, effects and soundtrack, with a capped H.264 bitrate and an MP4 formatted for upload.
 
 ### Lock a shot
 

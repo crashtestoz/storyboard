@@ -59,6 +59,26 @@ def tool(ui_root: Path | None = None) -> dict[str, Any]:
     return info
 
 
+def cached_words(board: dict, project_dir: Path) -> list[tuple[float, str]]:
+    """Read only a transcript matching the stored audio hash. Never start Whisper here."""
+    ref = (board.get("assembly") or {}).get("backgroundAudio") or {}
+    digest = str(ref.get("contentHash") or "")
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return []
+    path = project_dir / CACHE_DIR / f"words-{digest[:16]}-v{VERSION}.json"
+    try:
+        if not path.resolve().is_relative_to(project_dir.resolve()):
+            return []
+        doc = json.loads(path.read_text())
+        if not isinstance(doc, dict) or not isinstance(doc.get("words"), list):
+            return []
+        return [(w["start"], w["w"][:80]) for w in doc["words"]
+                if isinstance(w, dict) and type(w.get("start")) in (int, float)
+                and isinstance(w.get("w"), str)]
+    except (OSError, ValueError, RuntimeError):
+        return []
+
+
 def analyse(song: Path, project_dir: Path, ui_root: Path | None = None) -> dict[str, Any]:
     """The sung words with their times: ``{model, seconds, words: [{w, start, end}]}``.
 

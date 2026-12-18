@@ -2077,7 +2077,7 @@ class Orchestrator:
         # that stale copy would discard any edit made anywhere on the board
         # while the clips were being joined.
         fresh_board = self.store.load(slug)
-        fresh_board["finalVideo"] = result.to_json(url)
+        fresh_board["finalVideo"] = result.final_record(board, url)
         fresh_board["finalVideo"].update(upscale.final_extras(fresh_board, project_dir, url))
         if music:
             fresh_board["finalVideo"]["soundtrack"] = music

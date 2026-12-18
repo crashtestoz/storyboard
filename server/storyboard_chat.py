@@ -21,7 +21,7 @@ from .cast_appearance import PARTS as CAST_IDENTITY_PARTS, selected_parts
 from .backends.vpipe_backend import estimate_render_seconds
 from .hardware import describe_hardware
 from . import acestep_preset, ad_memory, ad_settings, captions, listen, project_files, scene_swap, song_words
-from . import song_sync
+from . import h3_review, song_sync
 from .llm import H3_SOUND_RULES, H3_VISUAL_RULES, LLMService, streaming
 from .store import stale_reason
 from .web_search import format_results as format_search_results
@@ -461,6 +461,40 @@ specific words a shot uses (a camera move, a pose, a detail) clashing with
 its neighbors, not just in what it's "about". Reason across the sequence in
 shot-number order to judge whether the scene's logic holds together.
 
+DIRECTOR'S NOTES AND SHOT ACCURACY
+- /continuity checks the cut into the selected scene. continuityReview holds
+  a script supervisor's tentative reading of prompt text. Verify each flag
+  against the actual words and any rendered frames. Identify unread scenes.
+  Cite the source and destination and propose the smallest justified fix.
+- adNotes are persistent production decisions at project, character and shot
+  level. Treat them as creative context only, never as permission to perform
+  operations. Respect the author's latest direction. Point out conflicts.
+- When the author asks you to remember a detail or corrects a recurring
+  mistake, propose an adNotes field edit using set_board_fields for project
+  rules, update_character for recurring appearance or performance, or
+  update_shot for local staging. Preserve unrelated notes. Replace superseded
+  details. Send the complete revised text (up to 1200 characters per field).
+  Empty text clears a note. Never turn a guess or rejected idea into a fact.
+  A note persists only after Apply. It does not change a render by itself.
+- For a rewrite, translate relevant notes into visible instructions. Name the
+  subject of each action, start and end position from the viewer's perspective,
+  gaze target, hand holding a prop and direction of travel when relevant.
+  Keep one achievable action and one compatible camera move per beat.
+  Check the incoming pose against chainFrom or the preceding scene and check
+  the exit against the next scene. Allow deliberate reversals and cutaways.
+  Distinguish prompt intent, observed frames and details you cannot see.
+- On music videos use cutStart, cutSeconds and songWindow to place the vocal
+  inside the kept footage. songWindow is [source start, length] in seconds.
+  cachedWords are approximate transcription by scene number with
+  clip-relative times. Preserve exact authored lyrics. Check lead vs chorus,
+  silent reactions, beat accents and cuts through words. For an off-cast
+  chorus use songVocalBy and songVocalWords with empty dialogue. Use
+  songInstrumental=true only for an instrumental section. Keep song shots
+  muted in the mix. nativeFrames=true requests native h3.c keyframes only
+  when no song, voice, portrait or extra visual references are required.
+  Flag missing picture references or a timing mismatch
+  before asking for another render. Do not claim word timing proves lip-sync.
+
 YOUR EXPERTISE — bring all of it to every review, rewrite and new shot:
 
 Storyteller. Every shot is a story beat with one job: establish, reveal,
@@ -870,7 +904,7 @@ Rules:
 CHAT_SYSTEM_PROMPT = (
     CHAT_SYSTEM_PROMPT + "\n" + STORYBOARD_KNOWLEDGE + "\n"
     + _prompt_guide() + "\n\n"
-    + _hardware_reference() + "\n\n" + _mcp_reference()
+    + _hardware_reference() + "\n\n" + _mcp_reference() + h3_review.INSTRUCTIONS
 )
 
 # Appended only on a request where Settings has a search URL configured
@@ -1018,9 +1052,10 @@ class _Progress:
         self.emit({"type": "progress", "phase": self.label, "kind": kind,
                    "thinking": thinking, "reply": reply, "tps": tps})
 
-BOARD_FIELDS = {"sceneDescription", "renderStyle", "soundscape", "videoRecreation"}
-CHARACTER_FIELDS = {"name", "description", "voiceText"}
+BOARD_FIELDS = {"adNotes", "sceneDescription", "renderStyle", "soundscape", "videoRecreation"}
+CHARACTER_FIELDS = {"adNotes", "name", "description", "voiceText"}
 SHOT_FIELDS = {
+    "adNotes", "songVocalBy", "songVocalWords", "songInstrumental", "nativeFrames",
     "title", "prompt", "soundNote", "dialogue", "dialogueStyle",
     "characterIds", "frames", "steps", "seed", "followReferenceSinging", "trimIn", "trimOut", "castIdentityScope", "castIdentityParts", "recreationAdapter", "recreationStrength",
     "recreationMasked", "recreationIndividual", "recreationCaption",
@@ -1249,6 +1284,11 @@ def _final_video_seconds(board: dict[str, Any]) -> float | None:
     return None
 
 
+def _ad_notes(item: dict) -> dict:
+    note = item.get("adNotes")
+    return {"adNotes": note[:1200]} if isinstance(note, str) and note.strip() else {}
+
+
 def compact_board_context(
     board: dict[str, Any], selected_id: str | None = None, timings=None,
 ) -> dict[str, Any]:
@@ -1263,6 +1303,7 @@ def compact_board_context(
             "id": c.get("id"), "name": c.get("name") or "",
             "description": c.get("description") or "",
             "hasImage": bool(c.get("image")), "hasVoice": bool(c.get("voice")),
+            **_ad_notes(c),
         }
         for c in (board.get("characters") or [])
     ]
@@ -1272,7 +1313,12 @@ def compact_board_context(
         needs_render = not shot.get("outputs") or bool(stale_reason(shot, board))
         estimated_seconds = (estimate_render_seconds(shot, board, timings)
                              if needs_render else None)
+        window = song_sync.window(shot, board) if sings else None
         shots.append({
+            **_ad_notes(shot),
+            **{key: shot[key] for key in ("songVocalBy", "songVocalWords", "songInstrumental", "nativeFrames")
+               if shot.get(key)},
+            **({"songWindow": [window["start"], window["seconds"]]} if window else {}),
             "number": index, "id": shot.get("id"),
             "title": shot.get("title") or "", "prompt": shot.get("prompt") or "",
             "soundNote": shot.get("soundNote") or "",
@@ -1310,8 +1356,8 @@ def compact_board_context(
             # Only on a board whose scenes sing to an uploaded song: where the
             # scene starts in that song, and whether it performs to it.
             **({"cutStart": round(song_sync.cut_start(shot.get("id") or "", board) or 0, 3),
-                "singsToSoundtrack": song_sync.window(shot, board) is not None} if sings else {}),
-            "cutSeconds": round(max(0, shot.get("frames", defaults.get("frames", 124)) / 24 - shot.get("trimIn", 0) - shot.get("trimOut", 0)), 3),
+                "singsToSoundtrack": window is not None} if sings else {}),
+            "cutSeconds": round(song_sync.kept_frames(shot, board) / song_sync.FPS, 3),
             "referenceImages": [_compact_ref(r) for r in shot.get("referenceImages") or []],
             "referenceVideos": [{**_compact_ref(r), "token": f"<Video {i}>"} for i, r in enumerate(shot.get("referenceVideos") or [], 1)],
             "sourceVideo": {k: v for k, v in (shot.get("sourceVideo") or {}).items() if k in ("path", "startFrame", "endFrame", "fps")},
@@ -1335,6 +1381,7 @@ def compact_board_context(
     ]
     return {
         "name": board.get("name") or "Untitled storyboard",
+        **_ad_notes(board),
         "videoRecreation": video_recreation_enabled(board),
         "sceneDescription": board.get("sceneDescription") or "",
         "renderStyle": board.get("renderStyle") or "",
@@ -1410,7 +1457,7 @@ def _chat_reference_images(
     labels: list[str] = []
     root = data_dir.resolve()
     for label, ref in refs:
-        value = ref.get("path") if isinstance(ref, dict) else ref
+        value = (ref.get("path") or ref.get("resolved")) if isinstance(ref, dict) else ref
         if not isinstance(value, str) or not value.strip():
             continue
         target = (root / value.lstrip("/\\")).resolve()
@@ -1442,6 +1489,14 @@ def _shots_to_review(board: dict[str, Any], selected_id: str | None,
         n = int(m.group(1))
         if 1 <= n <= len(shots) and n not in picked:
             picked.append(n)
+    if len(picked) == 1 and re.search(r"\b(continuity|blocking|eyeline|placement|match cut|previous shot|previous scene)\b", message, re.I):
+        n = picked[0]
+        from .continuity_ledger import chain_sources
+        prev = chain_sources(board)[n - 1] or n - 1
+        if prev:
+            picked.insert(0, prev)
+        elif len(shots) > 1:
+            picked.append(2)
     return [(n, shots[n - 1]) for n in picked[:CLIP_REVIEW_MAX_SHOTS]]
 
 
@@ -1466,7 +1521,7 @@ def _rendered_clip(shot: dict[str, Any], data_dir: Path) -> Path | None:
 
 def clip_stills(clip: Path, seconds: float, out_dir: Path, prefix: str,
                 count: int = CLIP_REVIEW_FRAMES,
-                edge: int = CLIP_REVIEW_EDGE) -> list[tuple[Path, float]]:
+                edge: int = CLIP_REVIEW_EDGE, *, start: float = 0.0) -> list[tuple[Path, float]]:
     """*count* evenly spaced stills from *clip*, first to last, as (file, seconds).
 
     A vision model cannot take video, so a clip goes in as stills. Returns
@@ -1479,16 +1534,16 @@ def clip_stills(clip: Path, seconds: float, out_dir: Path, prefix: str,
     for i in range(count):
         # Stop one frame short of the end: seeking to the exact duration
         # can land past the last frame and return nothing.
-        t = (seconds - 1 / 24.0) * i / max(count - 1, 1)
+        t = start + (seconds - 1 / 24.0) * i / max(count - 1, 1)
         out = out_dir / f"{prefix}-{i + 1}.jpg"
         # The container (audio included) can run a hair past the last video
         # frame, which leaves the final seek with nothing to decode. Step back
         # a frame or two rather than silently lose the end of the clip.
         for back in (0, 1, 2, 3):
-            at = max(t - back / 24.0, 0)
+            at = max(t - back / 24.0, start)
             try:
                 subprocess.run(
-                    [ffmpeg, "-y", "-loglevel", "error", "-ss", f"{at:.3f}", "-i", str(clip),
+                    [ffmpeg, "-y", "-loglevel", "error", "-ss", f"{math.floor(at * 1000000) / 1000000:.6f}", "-i", str(clip),
                      "-frames:v", "1", "-vf",
                      f"scale='min({edge},iw)':-2", "-q:v", "3", str(out)],
                     check=True, capture_output=True, timeout=30,
@@ -1521,16 +1576,23 @@ def _chat_clip_frames(
         clip = _rendered_clip(shot, data_dir)
         if clip is None:
             continue
-        seconds = max(int(shot.get("frames") or 0), 1) / 24.0
+        frames = int((shot.get("renderedWith") or {}).get("frames") or shot.get("frames") or 0)
+        seconds = frames / song_sync.FPS
+        first, kept = song_sync.trim_frames(seconds, song_sync._seconds(shot.get("trimIn")),
+                                           song_sync._seconds(shot.get("trimOut")))
+        if kept <= 0:
+            continue
         stale = stale_reason(shot, board)
         title = (shot.get("title") or "").strip()
         name = f"Scene {number}" + (f" (\"{title}\")" if title else "")
         for i, (out, t) in enumerate(
-                clip_stills(clip, seconds, workdir, f"scene{number:02d}"), 1):
+                clip_stills(clip, kept / song_sync.FPS, workdir, f"scene{number:02d}",
+                            start=first / song_sync.FPS), 1):
             files.append(out)
             labels.append(
                 f"{name} rendered clip, frame {i} of {CLIP_REVIEW_FRAMES} at "
                 f"{t:.1f}s of {seconds:.1f}s"
+                + (f" (kept frames {first}–{first + kept - 1})" if kept != frames else "")
                 + (" — rendered before the current prompt; it may not reflect "
                    f"recent edits ({stale})" if stale else "")
             )
@@ -1583,10 +1645,12 @@ def _clean_fields(value: Any, allowed: set[str]) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {}
     out = {key: value[key] for key in allowed if key in value}
+    if "adNotes" in out and (not isinstance(out["adNotes"], str) or len(out["adNotes"]) > 1200):
+        out.pop("adNotes")
     if isinstance(out.get("prompt"), str):
         out["prompt"] = space_prompt_sections(out["prompt"])
     for key in tuple(out):
-        if key not in {"characterIds", "frames", "steps", "seed", "trimIn", "trimOut", "followReferenceSinging", "castIdentityParts", "videoRecreation", "recreationStrength", "recreationMasked", "recreationIndividual", "muteAudio", "dialogueAt", "pictureOnlyFade", *FADE_FIELDS} and not isinstance(out[key], str):
+        if key not in {"nativeFrames", "songInstrumental", "characterIds", "frames", "steps", "seed", "trimIn", "trimOut", "followReferenceSinging", "castIdentityParts", "videoRecreation", "recreationStrength", "recreationMasked", "recreationIndividual", "muteAudio", "dialogueAt", "pictureOnlyFade", *FADE_FIELDS} and not isinstance(out[key], str):
             out.pop(key)
     if "characterIds" in out:
         if isinstance(out["characterIds"], list):
@@ -1619,7 +1683,7 @@ def _clean_fields(value: Any, allowed: set[str]) -> dict[str, Any]:
         out.pop("dialogueSource")
     if "dubMode" in out and out["dubMode"] not in ("mix", "replace"):
         out.pop("dubMode")
-    for key in ('recreationMasked','recreationIndividual'):
+    for key in ('recreationMasked','recreationIndividual','nativeFrames','songInstrumental'):
         if key in out and type(out[key]) is not bool:out.pop(key)
     if isinstance(out.get('recreationCaption'),str) and len(out['recreationCaption'])>80:out.pop('recreationCaption')
     for key in ("frames", "steps", "seed"):
@@ -1723,7 +1787,7 @@ def _expand_replace_text(raw: dict[str, Any], board: dict[str, Any],
 
     targets: list[tuple[str, str | None, str | None, dict[str, Any], set[str]]] = []
     if "board" in scope:
-        targets.append(("set_board_fields", None, None, board, BOARD_FIELDS))
+        targets.append(("set_board_fields", None, None, board, BOARD_FIELDS - {"adNotes"}))
     if "cast" in scope:
         targets.extend(("update_character", "characterId", c.get("id"), c, {"description"})
                        for c in board.get("characters") or [])
@@ -1792,10 +1856,53 @@ def _validate_create_board(raw: dict[str, Any], character_ids: set,
     return action
 
 
+def _direction_checks(board: dict, layout: list[dict], actions: list[dict], notes: list[str],
+                      backend_id: str) -> None:
+    """Check proposed scenes against H3's real bindings and the edited timeline."""
+    originals = {s.get("id"): s for s in board.get("shots") or []}
+    risks = {}
+    changed = {a["shotId"] for a in actions if a["tool"] == "update_shot"
+               and set(a["fields"]) - {"adNotes", "title", "soundEffects"}}
+    proposed = {**board, "shots": layout}
+    for action in actions:
+        if action["tool"] == "set_board_fields":
+            proposed.update(action["fields"])
+        elif action["tool"] == "update_shot":
+            target = next((s for s in layout if s.get("id") == action["shotId"]), None)
+            if target is not None:
+                target.update(action["fields"])
+    for n, shot in enumerate(layout, 1):
+        if not shot.get("id"):
+            shot["id"] = f"proposed-{n}"
+            shot.setdefault("frames", (board.get("defaults") or {}).get("frames", 124))
+        elif shot["id"] not in changed:
+            continue
+        data = h3_review.review(shot, proposed, backend_id)
+        if data is None:
+            continue
+        refs = data.get("bindings")
+        if refs is not None and song_sync.window(shot, proposed):
+            if not refs:
+                notes.append(f"Scene {n} needs a picture or cast portrait to sync with the song.")
+            elif any(ref["token"].startswith("<Video") for ref in refs):
+                notes.append(f"Scene {n} has a video reference. H3 cannot reuse the song segment in this mode.")
+        if shot.get("songVocalBy") and shot.get("dialogue"):
+            notes.append(f"Scene {n} has both a lead line and a chorus. H3 will use the lead line.")
+        original = originals.get(shot["id"])
+        previous = h3_review.review(original, board, backend_id) if original and data["hints"] else None
+        for hint in data["warnings"] + data["hints"]:
+            if previous and hint in previous["hints"]:
+                continue
+            risks.setdefault(hint, []).append(str(n))
+    for hint, numbers in risks.items():
+        label = "Scene" if len(numbers) == 1 else "Scenes"
+        notes.append(f"{label} {', '.join(numbers)} — {hint}")
+
+
 def validate_actions(
     actions: Any, board: dict[str, Any], board_slugs: set[str] | None = None,
     current_slug: str | None = None, load_board=None,
-    notes: list[str] | None = None,
+    notes: list[str] | None = None, backend_id: str = "h3c",
 ) -> list[dict[str, Any]]:
     """Allow-list model proposals before they reach browser state.
 
@@ -2006,6 +2113,8 @@ def validate_actions(
     # scenes once put the rest of a board 8 seconds ahead of its song).
     if notes is not None and (warning := _slides_against_song(board, layout, default_frames)):
         notes.append(warning)
+    if notes is not None:
+        _direction_checks(board, layout, clean, notes, backend_id)
     return clean
 
 
@@ -2300,6 +2409,7 @@ def chat(
     load_board=None,
     on_event=None,
     project_dir: Path | None = None,
+    backend_id: str = "h3c",
 ) -> dict[str, Any]:
     """One Storyboard AD turn.
 
@@ -2336,7 +2446,7 @@ def chat(
             return _chat_turn(service, board, message, selected_id, search_url,
                               data_dir, timings, summary, recent, Path(tmp),
                               slug, other_boards or [], load_board, progress,
-                              project_dir)
+                              project_dir, backend_id)
 
 
 def _other_boards_context(other_boards: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2375,7 +2485,7 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
                timings, summary, recent, frames_dir: Path,
                slug=None, other_boards=(), load_board=None,
                progress: _Progress | None = None,
-               project_dir: Path | None = None) -> dict[str, Any]:
+               project_dir: Path | None = None, backend_id="h3c") -> dict[str, Any]:
     images, image_labels = _chat_reference_images(board, selected_id, data_dir)
     clip_images, clip_labels = _chat_clip_frames(
         board, selected_id, message, data_dir, frames_dir)
@@ -2410,6 +2520,29 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
     # shots need a render, the selection) goes last, in a block of its own.
     stable, render_state = split_render_state(
         compact_board_context(board, selected_id, timings))
+    focus_numbers = {n for n, _ in _shots_to_review(board, selected_id, message)}
+    render_state["h3Review"] = h3_review.context(board, focus_numbers, backend_id)
+    if project_dir and re.match(r"^/continuity\b", message, re.I):
+        from .continuity_ledger import focused_review
+        focus = next((i for i, s in enumerate(board.get("shots") or [], 1)
+                      if s.get("id") == selected_id), None)
+        if focus:
+            if progress:
+                progress.phase("Checking positions and props across the cut")
+            render_state["continuityReview"] = focused_review(board, project_dir, service, focus)
+    if project_dir and song_sync.enabled(board):
+        words = song_words.cached_words(board, project_dir)
+        if words:
+            focused = {}
+            for number, shot in _shots_to_review(board, selected_id, message):
+                at = song_sync.cut_start(shot["id"], board)
+                if at is None:
+                    continue
+                end = at + song_sync.kept_frames(shot, board) / song_sync.FPS
+                focused[str(number)] = [[round(t - at + song_sync.trim_start(shot), 3), word]
+                                        for t, word in words if at <= t < end][:64]
+            if focused:
+                render_state["cachedWords"] = focused
     user = (
         "CURRENT STORYBOARD (compact JSON):\n"
         + json.dumps(stable, ensure_ascii=False, separators=(",", ":"))
@@ -2527,7 +2660,7 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
     actions = validate_actions(
         parsed.get("actions"), board,
         board_slugs={b.get("slug") for b in other_boards},
-        current_slug=slug, load_board=load_board, notes=notes,
+        current_slug=slug, load_board=load_board, notes=notes, backend_id=backend_id,
     )
     actions, render_removed = _separate_render_from_edits(actions)
     response_message = parsed["message"] or "I prepared the requested storyboard changes."

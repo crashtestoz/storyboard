@@ -80,6 +80,75 @@ class AssemblyResult:
             **({"youtubeError": self.youtube_error} if self.youtube_error else {}),
         }
 
+    def final_record(self, board: dict, url: str) -> dict:
+        """Freeze sharing details from the board used to build this cut."""
+        from .hardware import describe_hardware
+        record = self.to_json(url)
+        record["sharingSummary"] = sharing_summary(board, record, describe_hardware())
+        return record
+
+
+def _sharing_duration(seconds: float) -> str:
+    minutes, seconds = divmod(int(seconds + 0.5), 60)
+    if not minutes:
+        return f"{seconds}s"
+    if minutes < 60:
+        return f"{minutes}m {seconds:02d}s"
+    return f"{minutes // 60}h {minutes % 60:02d}m"
+
+
+def sharing_summary(board: dict, record: dict, hardware: dict) -> str:
+    """Portable plain text for Final Video → Details. No paths or machine IDs."""
+    def unique(values):
+        return " / ".join(dict.fromkeys(values)) or "—"
+
+    machine = [
+        hardware.get("chip"),
+        *(f"{hardware[k]}{suffix}" for k, suffix in (
+            ("gpuCores", "-core GPU"), ("cpuCores", "-core CPU"), ("memoryGB", " GB RAM")
+        ) if hardware.get(k)),
+        f"macOS {hardware['osVersion']}" if hardware.get("osVersion") else "",
+    ]
+    hw = " · ".join(filter(None, machine)) or hardware.get("summary") or "unknown"
+    defaults = board.get("defaults") or {}
+    width, height = frame_size(defaults.get("resolution"))
+    models, sizes, steps = [], [], []
+    total, unknown = 0, 0
+    # Both assembly paths number the labels by board position, including gaps.
+    shots = board.get("shots") or []
+    parts = record.get("parts") or []
+    for part in parts:
+        number = str(part.get("shot") or "").partition(" ")[0]
+        if not number.isdecimal() or not 1 <= int(number) <= len(shots):
+            unknown += 1
+            continue
+        shot = shots[int(number) - 1]
+        done = shot.get("renderedWith") or {}
+        model = done.get("model") or shot.get("model") or defaults.get("model") or "unknown"
+        model = {"ref2va": "MiniMax H3 · Ref2VA", "fl2va": "MiniMax H3 · FL2VA"}.get(model, model)
+        engine = done.get("engine")
+        if engine:
+            model += " · " + {"h3c": "h3.c, BF16", "vpipe": "vpipe, 8-bit"}.get(engine, engine)
+        models.append(model + (" · Turbo LoRA" if done.get("turbo") else ""))
+        size = f"{done.get('width') or width}×{done.get('height') or height}"
+        sizes.append(size + (" (draft)" if shot.get("renderedAs") == "draft" else ""))
+        steps.append(str(done.get("steps") or shot.get("steps") or "unknown"))
+        if shot.get("runtimeSeconds"):
+            total += shot["runtimeSeconds"]
+        else:
+            unknown += 1
+    seconds = record.get("seconds") or 0
+    runtime = _sharing_duration(total) if total else "unknown"
+    if total and unknown:
+        runtime += f" ({unknown} clip{'s' if unknown != 1 else ''} missing timing)"
+    return "\n".join([
+        f"Storyboard: {board.get('name') or 'Untitled'}", f"Hardware: {hw}",
+        f"Model: {unique(models)}", f"Resolution: {unique(sizes)}",
+        f"Clips: {len(parts)}", f"Frames: {int(seconds * FPS + 0.5)} @ {FPS}fps",
+        f"Duration: {seconds:.1f}s" + (f" ({_sharing_duration(seconds)})" if seconds >= 60 else ""),
+        f"Diffusion steps per clip: {unique(steps)}", f"Total render time: {runtime}",
+    ])
+
 
 def shot_clip(shot_dir: Path, shot: dict[str, Any] | None = None) -> Path | None:
     """The clip to put in the cut for this shot, or None if there isn't one."""

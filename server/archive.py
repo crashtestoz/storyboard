@@ -463,6 +463,12 @@ def reset_render_state(project: Path, slug: str) -> tuple[list[int], list[int]]:
     from .assemble import shot_clip
     board_file = project / "storyboard.json"
     board = json.loads(board_file.read_text())
+    # Older archives have no snapshot. Recover what we can before clearing
+    # missing clips, without crediting the restoring machine for the render.
+    final = board.get("finalVideo") or {}
+    if final.get("parts") and not final.get("sharingSummary"):
+        from .assemble import sharing_summary
+        final["sharingSummary"] = sharing_summary(board, final, {}) + "\nReconstructed from archived scene records."
     reset, unlocked = [], []
     for n, shot in enumerate(board.get("shots") or [], 1):
         clip = shot_clip(project / "shots" / f"{n:02d}", shot)

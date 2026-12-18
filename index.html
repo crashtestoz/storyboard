@@ -170,6 +170,13 @@
             aria-label="Close Storyboard AD">×</button>
         </header>
         <div class="blade-context" id="bladeContext"></div>
+        <details id="adNotesPanel" class="blade-context">
+          <summary>Director’s notes</summary>
+          <div class="field-note">Saved with this project across chats. Notes guide the AD and stay out of render prompts unless you apply a prompt edit.</div>
+          <select id="adNotesScope" aria-label="Notes for"></select>
+          <textarea id="adNotesText" rows="4" maxlength="1200" aria-label="Director’s notes"
+            placeholder="Keep the singer screen left. The choir answers from the riser on the right."></textarea>
+        </details>
         <div class="blade-messages" id="bladeMessages" aria-live="polite"></div>
         <form class="blade-composer" id="bladeComposer">
           <textarea id="bladeInput" rows="3"
@@ -341,6 +348,7 @@
         <button class="settings-tab" role="tab" aria-selected="false" data-settings-tab="audio">Audio</button>
         <button class="settings-tab" role="tab" aria-selected="false" data-settings-tab="soundtrack">Soundtrack</button>
         <button class="settings-tab" role="tab" aria-selected="false" data-settings-tab="image">Image</button>
+        <button class="settings-tab" role="tab" aria-selected="false" data-settings-tab="publishing">Publishing</button>
       </nav>
       <div class="modal-body settings-body">
         <div class="settings-pane active" data-settings-pane="general">
@@ -534,14 +542,16 @@
         <div id="videoFilterSettings"></div>
         </section>
 
-        <section>
-        <div class="card-heading"><span class="card-heading-title">Title overlay</span><span class="card-heading-desc">a line of text on every frame of the final cut, added when it is assembled</span></div>
-        <div id="titleOverlaySettings"></div>
-        </section>
-
+        </div>
+        <div class="settings-pane" data-settings-pane="publishing">
         <section>
         <div class="card-heading"><span class="card-heading-title">YouTube export</span></div>
         <div id="youtubeExportSettings"></div>
+        </section>
+
+        <section>
+        <div class="card-heading"><span class="card-heading-title">Title overlay</span><span class="card-heading-desc">a line of text on every frame of the final cut, added when it is assembled</span></div>
+        <div id="titleOverlaySettings"></div>
         </section>
         </div>
         <div class="settings-pane" data-settings-pane="audio">

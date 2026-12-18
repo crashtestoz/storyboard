@@ -1276,6 +1276,16 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
   background: var(--bg-sunken);
 }
 
+#adNotesPanel { max-height: 32vh; overflow: auto; }
+#adNotesPanel summary { cursor: pointer; font-size: var(--fs-sm); }
+#adNotesPanel select, #adNotesPanel textarea {
+  display: block;
+  width: 100%;
+  margin-top: var(--sp-2);
+  font-size: var(--fs-sm);
+}
+#adNotesPanel textarea { resize: vertical; }
+
 .blade-messages {
   min-height: 0;
   overflow-y: auto;
@@ -2019,6 +2029,7 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
 
 .settings-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--sp-2);
   padding: var(--sp-2) var(--sp-4) 0;
   border-bottom: 1px solid var(--border);

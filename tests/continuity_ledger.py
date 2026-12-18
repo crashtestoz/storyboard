@@ -239,6 +239,19 @@ class BoardPassTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_focused_review_only_reads_the_cut_and_refreshes_edits(self):
+        llm = ScriptedLLM(self.extracts)
+        result = cl.focused_review(self.board, self.dir, llm, 2)
+        self.assertIn("frame left", result["possibleBreaks"][0])
+        self.assertEqual(result["sourceScene"], 1)
+        self.assertEqual(len(llm.calls), 2)
+        self.assertEqual(cl.focused_review(self.board, self.dir, llm, 2), result)
+        self.assertEqual(len(llm.calls), 2)
+        self.board["shots"][1]["prompt"] = "Alex stays left."
+        llm.extracts[2]["entities"][0]["start"]["side"] = "left"
+        self.assertFalse(cl.focused_review(self.board, self.dir, llm, 2)["possibleBreaks"])
+        self.assertEqual(len(llm.calls), 3)
+
     def test_rule_issue_gets_a_checked_fix_and_reads_are_cached(self):
         llm = ScriptedLLM(self.extracts, {2: {"rules": [
             {"rule": 1, "real": True, "reason": "Flip.", "shot": "B",
