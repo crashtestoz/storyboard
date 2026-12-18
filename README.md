@@ -1,9 +1,14 @@
 # Storyboard
 
-**Storyboard runs on [vpipe](https://github.com/tgo-app-dev/vpipe)** by T-Go LLC,
-the engine that runs AI video models on Apple Silicon Macs. Storyboard is the
-creative layer on top: you plan a film shot by shot, and vpipe renders each
-shot with **MiniMax H3**, a video model that makes picture and sound together.
+**Storyboard is a filmmaking app for Apple Silicon Macs.** Plan scenes,
+direct performances and assemble a finished video. The primary video workflow
+runs **MiniMax H3 directly through [h3.c](https://github.com/antirez/h3.c)**
+using Metal. H3 generates picture and sound together on your Mac.
+
+[Install h3.c](#install) for the recommended workflow. You can also use
+[vpipe](https://github.com/tgo-app-dev/vpipe) for an alternative H3 runtime,
+other video models and specialised workflows. Choose still-image, speech,
+music and assistant tools separately.
 
 ![Storyboard — creators, not workflow engineers](assets/storyboard-infographic.png)
 
@@ -25,8 +30,8 @@ building or debugging a node workflow. New here? The
 
 **Characters, voice and sound**
 
-- **Characters that stay the same** — a portrait and a description keep a
-  character looking the same in every shot.
+- **Character continuity** — reuse portraits, descriptions and voice samples
+  to guide each performance.
 - **Cloned voices and dialogue** — attach a voice clip to a character, hear a
   line before you render the video, and direct the delivery ("tired, quiet").
   Or let H3 speak the line itself, lip-synced.
@@ -39,7 +44,9 @@ building or debugging a node workflow. New here? The
   sound, dialogue or a character. You see a proposal and choose **Use this** or
   **Discard**; nothing is replaced behind your back.
 - **Storyboard AD** — a chat assistant that knows your whole board. It reviews
-  continuity and proposes edits you can apply or discard.
+  the assembled H3 prompt, reference roles, timing and scene continuity.
+  Use director’s notes to record decisions and `/continuity` to check a cut.
+  You can apply or discard proposed edits.
 - **`/refine`** — the AD renders a draft, checks it against a checklist
   (green ticks and red crosses show what passed), rewrites the prompt where it
   fell short, and tries again.
@@ -53,25 +60,21 @@ building or debugging a node workflow. New here? The
 - **Render, review, assemble** — see what worked and why something failed,
   render one shot, all shots, or several projects overnight, then join the
   shots into one video with trims and fades.
-- **Drive it from an AI assistant** — a built-in MCP server lets Claude and
-  other assistants use every feature.
-- **Fully local, or cloud for the AI helper** — video, voices, music and
-  images always run on your Mac. For Rewrite, the Storyboard AD and `/refine`
-  you choose: a local model (Ollama, LM Studio and others) or a cloud one
-  (Claude, OpenAI, Gemini and more). [Details below.](#run-fully-local-or-use-the-cloud)
-- **Your files stay yours** — projects live in a folder on your Mac. Nothing is
-  uploaded unless you pick a cloud AI helper (see below).
+- **Publishing** — open **Settings → Publishing** for title overlays and a
+  separate YouTube copy. **Final Video → Details** keeps a sharing summary
+  with the project, including through archive and restore.
+- **External assistants** — the [MCP server](docs/REFERENCE.md#mcp-driving-storyboard-from-an-ai-assistant)
+  exposes tools for editing boards, rendering shots and checking progress.
+- **Local or remote AI** — [choose where the assistant runs](#run-fully-local-or-use-the-cloud).
+  Projects and renders live in your chosen projects folder.
 
 ## Key features in detail
 
 ### Run fully local, or use the cloud
 
-Storyboard has two kinds of AI. The first makes your film: video, speech,
-music and pictures. That **always runs on your Mac**. The second is the
-*language-model helper* behind **Rewrite**, the **Storyboard AD** and
-`/refine`. You choose where that one runs, per project, under
-**Settings → General → Prompt rewriting**. Add as many services as you like and
-switch between them with one click.
+You can render H3 video without a language model. For **Rewrite**,
+**Storyboard AD** and `/refine`, choose a service per project under
+**Settings → General → Prompt rewriting**.
 
 **Language model helper (Rewrite, Storyboard AD, `/refine`)**
 
@@ -81,88 +84,66 @@ switch between them with one click.
 | **Another machine on your network** | The same servers, pointed at a URL such as `http://mac-mini.local:8000` |
 | **Cloud** | [Anthropic Claude](https://www.anthropic.com), [OpenAI](https://platform.openai.com), [Google Gemini](https://ai.google.dev), [OpenRouter](https://openrouter.ai), [Groq](https://groq.com), [Mistral](https://mistral.ai) |
 
-- **Fully local means nothing leaves your Mac.** Choose a local model, or
-  *None* to switch the AI helper off. The video, voice, music and image tools
-  need no internet once they are installed.
-- **With a cloud service, the text it works on is sent to that provider**: your
-  scene, cast and shot prompts, and the board the AD is reviewing. If the model
-  can see, pictures are sent too: a shot's reference images, character
-  portraits and style references, plus stills from draft clips during
-  `/refine`. Your finished videos are not sent. A character's voice clip is sent
-  only when you ask the AI to describe that character. Choose a cloud service
-  only for work you are happy to share with it.
-- **Setting one up** is a few fields: pick the service type, the model name and,
-  for cloud, your API key. The key is stored on your Mac, or read from an
-  environment variable if you prefer. Storyboard checks the service is online
-  and that the model exists, and tells you if not.
-- **Pick a model that can see** if you want `/refine`, because it reviews
-  pictures. Most current Claude, OpenAI and Gemini models can, and so can some
-  local models. Check that the one you choose accepts images, or `/refine` will
-  report that the review was unreadable.
+- **Local use.** Choose a local model or switch the helper off. For a fully
+  local workflow, keep speech and search services local too. Initial setup
+  and some tools’ first runs download models.
+- **Remote services.** The configured provider receives the material it
+  processes. This can include project text, prompts, notes, reference
+  images, portraits, frames from clips and audio for supported analysis
+  tasks. A network speech service receives the inputs needed to generate
+  speech. Search queries go to the configured search service.
+- **Visual review.** Choose a model that accepts images for `/refine` and
+  frame-based feedback. A text-only helper can still work on prompts.
 
-**Everything else is local, by design**
+### Choose a workflow
 
-| Job | Runs locally with |
+| Task | Tools and requirements |
 | --- | --- |
-| **Video and picture-with-sound** | MiniMax H3, through [vpipe](https://github.com/tgo-app-dev/vpipe) or [h3.c](https://github.com/antirez/h3.c) (Apple silicon, Metal). Wan 2.2 and LTX-2.5 are optional, experimental engines through vpipe |
-| **Cloned voices** | MOSS-TTS 8B (through vpipe) or Qwen3-TTS. A plain sherpa-onnx voice is available without cloning. Speech engines are *linked by URL*, so one can also run on another machine on your network |
-| **Soundtrack music** | Stable Audio 3 (MLX), or your own audio file |
-| **Create Image** | Krea-2 Turbo (through vpipe or mflux) or Z-Image Turbo (mflux) |
-| **Web research for the AD** (optional) | Any SearXNG-style search engine you run, at a URL you give it |
+| Generate video and sound | **MiniMax H3 via h3.c**. Text-only shots use FL2VA. Compatible start and end frames can use native FL2VA anchors. Portraits, reference images and video use Ref2VA. |
+| Use another video engine | **vpipe** supports its own H3 weights, Wan 2.2 image-to-video and experimental LTX-2.5 with the required models and plugins. |
+| Recreate a video | Use a source clip to guide motion and framing. Optional cast replacement adapters require vpipe even when h3.c is the main engine. |
+| Create stills | Use mflux with h3.c or vpipe. The separate vpipe Krea-2 workflow needs vpipe. |
+| Direct dialogue | H3 can generate speech with the picture. For separate recordings, use Qwen3-TTS, MOSS-TTS via vpipe or a configured speech service. |
+| Make a music video | Upload a song under **Settings → Soundtrack** and enable lip-sync for eligible singing shots. The AD can also prepare an ACE-Step preset for use in ACE-Step. |
+| Score a cut | Generate music with Stable Audio 3 or supply an audio file. FFmpeg assembles the cut and mixes the soundtrack. |
+| Research in the AD | Optionally connect a SearXNG-compatible search service. |
 
 ### `/refine`: fix a shot without the trial and error
 
-AI video is hit and miss. A shot is often *almost* right: an actor on the wrong
-side, a camera that doesn't move, a window that should not be there. The usual
-fix is to edit the prompt, wait half an hour, look, and repeat. `/refine` does
-that loop for you, on cheap drafts, and tells you exactly what it found.
-
-You describe the problem in your own words, in the AD chat:
+Use `/refine` in the AD chat to test a prompt against visible requirements.
+For example, you can ask the AD to check the framing and an actor’s position
+across several attempts.
 
 > `/refine scene 9 there should be no windows in front of the desk, like in
 > scene 7, and Spectral Elias should only fall asleep once he is out of view.
 > Up to 5 attempts.`
 
-Then Storyboard:
+1. **Review the checklist.** The AD proposes up to 12 visual checks. Edit
+   them before starting and prefix any essential check with `!`. Choose up
+   to eight attempts.
+2. **Render a draft.** Each attempt has its own clip. Your existing shot
+   stays in place.
+3. **Review the evidence.** The AD compares sampled frames against the
+   checklist and character portraits. Storyboard calculates the percentage
+   of checks met.
+4. **Revise and retry.** The AD uses missed checks and earlier attempts to
+   revise the prompt. If the prompt stays the same, it can retry on a new seed.
 
-1. **Turns your words into a checklist** of up to eight yes/no things a single
-   frame can show, and marks the **critical** ones: what you stressed, and what
-   the shot is wrong without. You can edit the list and the number of attempts
-   before it starts, and start any line with `!` to make it critical. The same
-   list judges every attempt, so attempt 3 is comparable with attempt 1.
-2. **Renders a quick draft** of the shot. Your real clip is never overwritten.
-3. **Reviews stills from the draft** (about one a second) alongside the
-   character portraits, and marks each check **✓ met** or **✗ not met**, with
-   the reason. The score is the share of checks met, counted by the app, not a
-   number the model makes up.
-4. **Rewrites the prompt for the checks that failed**, remembering what earlier
-   attempts already tried, and goes round again, up to your attempt limit.
-
-**Critical checks decide when it stops.** A clip that scores 92% but misses a
-critical check is *not* a pass: the loop keeps going until every critical check
-is met, however well the rest do. If the model has nothing new to change it is
-asked again more firmly, and if the words still can't move, the same prompt is
-tried on a new seed. It also stops when the attempts run out or you press
-**Stop**. Your board is not edited. At the end you get the
-best-scoring prompt as a card to apply or discard, plus every attempt's draft
-clip and prompt to compare. After applying, render the shot for real.
-
-**Why it helps:** you decide *what* is wrong and the machine does the repetitive
-trying, using cheap drafts instead of full renders. The ticks and crosses show
-what each attempt fixed, so you can see progress, not just wait. It needs an
-AD model that can look at pictures, and a pass is a strong hint, not a
-guarantee, so watch the clip.
+With critical checks, the loop passes when all of those checks succeed.
+Otherwise the score threshold decides. It also stops at the attempt limit or
+when you press **Stop**. Compare the clips before applying a proposed prompt.
+Sampled frames can miss brief movement and lip-sync errors.
 
 ### Troubleshooting with Compare seeds
 
-Every render starts from a random "seed". When a shot looks wrong you can't
+A seed controls the initial noise for a render. When a shot looks wrong you can't
 tell whether your *prompt* is the problem or you just had a bad roll of the
 dice. **Compare seeds** answers that. It renders the same shot several times,
 changing only the seed, and shows the takes side by side so you can play them
 together.
 
-- **Most takes share the problem:** the prompt is at fault. Fix the words.
-- **Only some takes have it:** it was the dice. Pick a good take.
+- **Most takes share the problem.** Check the prompt, references and timing.
+- **Only some takes have it.** Compare the results and pick a good take.
 
 Takes are kept beside the shot. The shot's own clip is only replaced when you
 pick one. Each take costs about as long as a normal render, so use it on shots
@@ -192,20 +173,19 @@ tweak makes things worse. Each shot keeps a history of its prompt:
 - **Save version** keeps the words on screen. A dropdown (newest first) brings
   any version back with one click.
 - **Three stars** rate a version, so you can mark the good ones.
-- **Every render saves the prompt it was given**, so a clip you like can always
-  be traced back to the exact words that made it.
-- A shot holds up to 30 versions. When it is full, the oldest, lowest-rated,
-  unstarred one makes room. Versions you rated are kept.
+- Rendering snapshots the shot’s editable prompt fields. Each shot keeps
+  up to 30 versions. The oldest unrated version makes room first. If all
+  previous versions are rated, the oldest among the lowest-rated goes first.
 
 ### Build a character, with a cloned voice
 
-A character is made once and reused in every shot, so they stay the same:
+Create a character once and select them in the shots where they appear.
 
 1. **Portrait.** Upload one, pick one already in your project, or generate one.
 2. **Description.** Age, build, hair, clothes. The AI can draft this from the
    portrait.
 3. **Voice description.** How they sound, for example "low, dry, slightly
-   gravelly, unhurried". This is added to every line they speak.
+   gravelly, unhurried". Use this to guide delivery.
 4. **Voice clip and transcript.** Attach a clean clip of the voice you want, and
    the words it says (**Transcribe** fills them in). Storyboard clones the
    voice from this.
@@ -215,8 +195,8 @@ character's cloned voice before any video is rendered*. Change the wording,
 add delivery notes such as "tired, quiet, slight smile" (guidance only, not
 spoken aloud) and re-record in seconds. Takes are trimmed of silence and levelled
 to a consistent volume. Or let MiniMax H3 speak the line itself in the
-character's voice, lip-synced, while it makes the picture. Voices need one of the speech
-add-ons.
+character's voice while it makes the picture. Native H3 speech works without
+a separate speech add-on. Install one for standalone voice previews and dubbing.
 
 ### A soundtrack for the finished video
 
@@ -228,8 +208,8 @@ inside each shot. In **Settings → Soundtrack**, either:
   recording you have the rights to, or
 - **Use your own audio file**.
 
-Storyboard waits until every shot has a clip so the music is made to the
-**exact length of the finished video** (up to 2 minutes with the small model, 6
+For generated music, Storyboard uses the assembled timeline to set the
+requested duration (up to 2 minutes with the small model, 6
 minutes 20 seconds with the medium; longer cuts loop). It then mixes it in
 when the shots are joined, and can **duck the music under dialogue**: the
 volume dips just before each line and returns afterwards. You control the
@@ -240,61 +220,64 @@ description the generator understands.
 
 ## What you need
 
-- A **Mac with Apple Silicon** (M1 or newer) running **macOS 26** or newer
-- **Memory:** Storyboard is developed and tested on a 48 GB Mac. With less,
-  MiniMax H3 may be very slow or fail.
-- **200 GB of free disk space** on the drive you install to — MiniMax H3 is a
-  115 GB download, converted to a 65 GB model. An external SSD is fine.
-- An internet connection, and a few hours for the first model download
+- An Apple Silicon Mac. Storyboard targets macOS 26 or newer.
+- For H3, plan for 48 GB of unified memory or more. Memory use depends on
+  frame size, clip length and engine settings.
+- For h3.c, the installer checks for **200 GiB free** on a fresh download.
+  Allow extra room for renders, project media and optional models.
+- Git, the Xcode Command Line Tools, [Homebrew](https://brew.sh), Python 3.10+
+  and FFmpeg. The h3.c installer also needs the Hugging Face `hf` command.
 
 ## Install
 
-You type a few commands into **Terminal** (in Applications → Utilities).
-Copy each grey block, paste it into Terminal and press Return.
+### MiniMax H3 directly via h3.c
 
-**1. Pick where Storyboard will live.** Everything — Storyboard, the video
-model and your projects — is kept in one folder, so choose a drive with
-200 GB free. For your home folder:
+Open Terminal. If you already have the Storyboard repository, start in its
+directory and skip the clone.
 
 ```sh
-mkdir -p ~/Storyboard && cd ~/Storyboard
-```
-
-For an external drive named *MyDrive*, use `/Volumes/MyDrive/Storyboard`
-instead of `~/Storyboard`.
-
-**2. Download Storyboard.**
-
-```sh
+mkdir -p ~/Storyboard
+cd ~/Storyboard
 git clone https://github.com/crashtestoz/storyboard.git
 cd storyboard
 ```
 
-If macOS asks to install the "command line developer tools", click
-**Install**, wait for it to finish, then paste the `git clone` line again.
-
-**3. Run the setup script.**
+Install the tools and run the h3.c setup script. If macOS prompts you to
+install the command line developer tools, finish that installation first.
 
 ```sh
-./setup.sh
+brew install python ffmpeg huggingface-cli
+setup/h3c.sh --switch
 ```
 
-It checks your Mac, installs the tools Storyboard needs (Homebrew, Python,
-FFmpeg), installs the **Vpipe Manager** app (which contains vpipe), and then
-downloads and prepares **MiniMax H3**. It asks before each big step. The model
-download takes hours: leave the Mac plugged in; it is kept awake for you.
+The script builds h3.c, downloads about 196 GiB of H3 weights and selects
+`h3c` in `server-config.json`. It shares the text encoder and VAEs between
+FL2VA and Ref2VA. Repeat the command to resume an interrupted download.
+This workflow requires no vpipe installation.
 
-If anything is interrupted, run `./setup.sh` again — finished steps are
-skipped and the download carries on where it stopped.
-
-When it is done your folder looks like this:
+By default, the app, renderer and projects are siblings.
 
 ```text
 Storyboard/
-├── storyboard/            the app (this download)
-├── vpipe-workspace/       vpipe's models, including MiniMax H3
-└── storyboard-projects/   your storyboards and videos
+├── storyboard/            app and server-config.json
+├── h3.c/                  h3 executable, shaders and MiniMax-H3 weights
+└── storyboard-projects/   boards, references and renders
 ```
+
+For a different drive, run `H3C_DIR=/Volumes/MyDrive/h3.c setup/h3c.sh --switch`
+in place of the default command. Use the same `H3C_DIR` on later setup runs.
+
+### Alternative installation with vpipe
+
+Use `./setup.sh` if you want the vpipe workflow. It installs Vpipe Manager,
+prepares a separate `vpipe-workspace` and downloads the vpipe H3 model.
+It checks for about 200 GB of free space for model preparation.
+Use `./setup.sh --no-model` to skip that model download, for example when
+adding vpipe tools to an existing h3.c installation.
+
+The two engines use different model layouts. Installing both costs additional
+disk space. To select an installed engine, see [Switch engines](#switch-engines).
+The server falls back to vpipe if no engine is configured.
 
 ## Start Storyboard
 
@@ -303,11 +286,15 @@ cd ~/Storyboard/storyboard
 ./start.sh
 ```
 
+Check the **backend** line in the startup banner for `h3c` or `vpipe`.
+The banner also lists a vpipe workspace path on h3.c installations.
+That path alone does not indicate which engine is active.
 Then open **http://localhost:9877** in your browser. Leave Terminal open while
 you work; press **Control-C** in it to stop Storyboard.
 
-To keep it running in the background instead, use `./start.sh --restart`
-(the same command restarts it after an update).
+To run in the background, use `./start.sh --restart`. This stops any
+listener on the selected port. Check that the port is free or belongs to
+your idle Storyboard server first.
 
 ## Your first storyboard
 
@@ -317,18 +304,19 @@ To keep it running in the background instead, use `./start.sh --restart`
 3. Click **Add shot** and describe what happens: the camera, the action.
    Click the **Storyboard** logo (top left) for a prompt guide with templates
    you can copy.
-4. Click **Render this shot**. The first render loads the model, so it is the
-   slowest; a shot takes tens of minutes, depending on its length and your Mac.
-5. Add more shots, then **Render all**. When every shot is done, the
-   **Final Video** tab joins them — press **Download** to save the video.
+4. Click **Render this shot**. Render time varies with the model, clip length,
+   resolution, step count and available memory.
+5. Add more shots, then choose **Render all**. Storyboard assembles the cut
+   after rendering. Open **Final Video** and press **Download**.
 
 **Tip:** turn on **Settings → Video → Draft mode** for fast, rough renders
 while you work out the shots, then turn it off for the final pass.
 
 ## Add more (optional)
 
-Storyboard works with just MiniMax H3. These extras add more features; each
-is one command, and you can add them any time:
+Choose only the tools you need. The `images` and `voices-moss` installers
+require a configured vpipe workspace. For stills on an h3.c installation,
+choose `images-mflux`.
 
 ```sh
 setup/add.sh             # shows this list
@@ -339,119 +327,74 @@ setup/add.sh voices      # for example
 | --- | --- | --- |
 | `setup/add.sh prompt-help` | The **Rewrite** buttons and the **Storyboard AD** chat (Ollama with Llama 3.1 8B) | ~5 GB |
 | `setup/add.sh voices` | Spoken dialogue in each character's own voice (Qwen3-TTS; runs in its own Terminal window) | ~3 GB |
-| `setup/add.sh voices-moss` | Higher-quality voice cloning through vpipe (MOSS-TTS 8B) | ~22 GB |
+| `setup/add.sh voices-moss` | MOSS voice cloning through vpipe (MOSS-TTS 8B) | ~22 GB |
 | `setup/add.sh images` | **Create Image** previews with Krea-2 through vpipe | ~33 GB |
 | `setup/add.sh images-mflux` | **Create Image** with mflux (Z-Image Turbo) instead | ~11 GB |
 | `setup/add.sh soundtrack` | Music under the final video (Stable Audio 3) | ~7 GB |
+| `setup/add.sh listener` | Soundtrack analysis for the AD (Demucs) | ~470 MB |
+| `setup/add.sh upscaler` | Real-ESRGAN image upscaling for the final cut | ~180 MB |
+| `setup/add.sh seedvr2` | SeedVR2 video upscaling for high-memory Macs | ~9 GB |
 
-After adding one, restart Storyboard (`./start.sh --restart`) and choose it in
-**⚙ Settings**. Cloud services (OpenAI, Anthropic, Gemini and others) can also
+After installing an add-on, restart Storyboard (`./start.sh --restart`). Cloud services (OpenAI, Anthropic, Gemini and others) can also
 power the AI buttons: add one in **Settings → General → Prompt rewriting**.
 
-## Use h3.c for MiniMax H3 (Macs with 48 GB or more)
+## Switch engines
 
-[h3.c](https://github.com/antirez/h3.c) is a second way to run MiniMax H3,
-written by Salvatore Sanfilippo (antirez). It runs the full-quality original
-model instead of vpipe's smaller 8-bit version. Your storyboards work the
-same with either engine, and you can switch back and forth with one command.
+Run **one** of these commands from the Storyboard directory after installing
+the corresponding engine. Both commands change the server-wide selection.
+They leave the other engine’s weights in place.
 
-On a 48 GB M4 Pro, the same 8-second 960 × 544 shot with a cloned voice,
-rendered back to back, took **1 h 8 m with h3.c and 1 h 18 m with vpipe**.
-h3.c used the full model, streamed from an external USB drive.
+| Engine | Command |
+| --- | --- |
+| h3.c | `setup/h3c.sh --switch-only` |
+| vpipe | `setup/vpipe.sh --switch-only` |
 
-**1. Install the Hugging Face download tool.**
+For a custom h3.c location, prefix the switch command with the same
+`H3C_DIR` used during installation. Restart with `./start.sh --restart`.
+For a single launch, `./start.sh --backend h3c` overrides `SBV_BACKEND` and
+the saved selection. Check project settings before rendering with a
+different engine, especially for engine-specific models and references.
 
-```sh
-brew install huggingface-cli
-```
+## h3.c render settings
 
-**2. Build h3.c and download the model.** It needs about **200 GB free**
-and takes a few hours. If it stops, run the same command again to carry on.
+- **Memory.** On a 48–64 GB Mac, consider setting `"ssdStreaming": true`
+  inside the existing `h3cOptions` object in `server-config.json`. Streaming
+  reduces memory use at the cost of more disk reads. Restart after editing.
+- **Size and duration.** The wrapper limits a shot to the pixel count of
+  1344 × 768 and 362 frames, about 15 seconds at 24 fps. H3 generates in
+  frame increments. Use trims to keep the exact interval you want.
+- **Steps.** New boards use the engine’s configured default, normally 20
+  steps with h3.c. Existing boards keep their saved settings.
+- **Drafts.** With an optional Turbo checkpoint configured, eligible Ref2VA
+  drafts can use **Settings → Video → Half-size Turbo drafts**. Text-only
+  drafts use a smaller standard canvas. Final renders use the standard model.
 
-```sh
-cd ~/Storyboard/storyboard
-setup/h3c.sh
-```
-
-h3.c and its model go in a new `h3.c` folder beside `storyboard`. To use a
-different drive, put `H3C_DIR=/Volumes/MyDrive/h3.c` in front of the
-command.
-
-**3. Switch Storyboard to h3.c.** This is a one-time change, saved in
-`server-config.json`:
-
-```sh
-setup/h3c.sh --switch-only
-./start.sh --restart
-```
-
-The startup banner now says `backend h3c`. To go back to vpipe:
-
-```sh
-setup/vpipe.sh --switch-only
-./start.sh --restart
-```
-
-**4. Match the settings to your Mac's memory.** The h3.c settings live in
-`server-config.json`, under `h3cOptions`. Restart Storyboard after changing
-them.
-
-| Mac memory | Setting | What it does |
-| --- | --- | --- |
-| **96 GB or more** | `"ssdStreaming": false` (the default) | Keeps the whole model in memory. Fastest. |
-| **48–64 GB** | `"ssdStreaming": true` | Reads the model from disk, one layer at a time, so a full-size shot has room. Each step is slower, but the result is the same. |
-
-On a 48 GB Mac, also let the GPU use up to 40 GB before rendering. macOS
-resets this when the Mac restarts, so run it again after each restart (use
-`=0` to put the default back). On a bigger Mac, leave about 8 GB for macOS.
-
-```sh
-sudo sysctl iogpu.wired_limit_mb=40960
-```
-
-The memory split in the table comes from testing on 48 GB; nobody has
-checked the exact point where streaming stops being needed. If **Swap**
-in the Details panel climbs during a render, turn streaming on.
-
-Differences from vpipe:
-
-- **Only MiniMax H3 is available.** Create Image uses mflux instead
-  (`setup/add.sh images-mflux`).
-- **Largest frame is 1344 × 768** (or 768 × 1344). For 21:9 use 1344 × 576
-  or smaller.
-- **Clips can be about 1 to 15 seconds long.**
-- **New shots default to 20 steps instead of 8.** Renders are slower, but
-  look better. Existing shots keep the steps they already have.
-- **Progress pauses between steps.** After `load transformer core 50/50`,
-  nothing new appears until the first step finishes, which can take several
-  minutes for a long shot. The GPU is busy the whole time.
-
-Speed and quality settings, and how to use a model folder you already have,
-are in [Advanced setup](docs/ADVANCED-SETUP.md#3b-minimax-h3-through-h3c-instead-of-vpipe-optional).
+See [Advanced setup](docs/ADVANCED-SETUP.md#3b-minimax-h3-through-h3c-instead-of-vpipe-optional)
+for model locations and performance options.
 
 ## Updating
 
+Update the Storyboard app from its repository and restart the server.
+
 ```sh
 cd ~/Storyboard/storyboard
-git pull
-./setup.sh
+git pull --ff-only
 ./start.sh --restart
 ```
 
-`./setup.sh` updates vpipe if the new version of Storyboard needs a newer one.
-Your projects and settings are never touched by an update.
+To update the renderer separately, rerun `setup/h3c.sh` for h3.c or
+`./setup.sh` for vpipe. Restart the server after updating the renderer.
 
 ## Troubleshooting
 
 | Problem | What to do |
 | --- | --- |
-| `permission denied` when running a script | Run it with bash: `bash setup.sh` |
-| "Not enough free space on this drive" | Move the whole `Storyboard` folder to a drive with 200 GB free and run `./setup.sh` there, or run `./setup.sh --no-model` to set up the rest first. |
-| The model download stopped | Run `./setup.sh` again; it resumes. The log is in `vpipe-workspace/setup/prepare-minimax-h3.log`. |
-| The page does not open | Check that Terminal shows the Storyboard banner. If it says `cannot bind`, Storyboard is already running — run `./start.sh --restart`. |
-| The startup banner says `ref2va … not prepared` | MiniMax H3 is not finished yet — run `./setup.sh` again. |
-| Renders are very slow | Close other large apps, use Draft mode, or shorten the shot. The Details panel shows memory and swap use while a render runs. |
-| **Swap** in the Details panel climbs and turns red during an h3.c render | The shot needs more memory than your Mac has. Stop the render, set `"ssdStreaming": true` under `h3cOptions` in `server-config.json`, run `./start.sh --restart`, and render again. |
+| The banner shows the wrong engine | Check `--backend` and `SBV_BACKEND`, which override the saved selection. Follow [Switch engines](#switch-engines) and restart. |
+| h3.c cannot find its executable or shaders | Check `h3cBinary` and keep `h3_shaders.metal` beside the `h3` executable. |
+| H3 weights are missing or incomplete | Check `h3cModelDir` and rerun `setup/h3c.sh --switch` with the original installation location. For vpipe, rerun `./setup.sh` and inspect `vpipe-workspace/setup/prepare-minimax-h3.log`. |
+| The page does not open | Check the Terminal banner. Use `./start.sh --port 9878` for a different port. |
+| A render is slow or swap climbs | Shorten the shot, enable drafts or reduce the frame size. For h3.c, check [memory settings](#h3c-render-settings). |
+| Create Image is unavailable with h3.c | Run `setup/add.sh images-mflux`, restart and select an mflux engine under **Settings → Image**. |
 
 Still stuck? Open an issue on
 [GitHub](https://github.com/crashtestoz/storyboard/issues) with what you ran
@@ -461,8 +404,8 @@ and what Terminal printed.
 
 - [User guide](docs/USER-GUIDE.md) — a plain-language walkthrough with
   screenshots: quick start, characters, dialogue, Rewrite and `/refine`.
-- [Advanced setup](docs/ADVANCED-SETUP.md) — installing by hand, building vpipe
-  from source, keeping models elsewhere, server options and every setting.
+- [Advanced setup](docs/ADVANCED-SETUP.md) — h3.c performance settings, manual
+  installation, vpipe builds, model locations and server options.
 - [How Storyboard works](docs/REFERENCE.md) — what each part does, the engines,
   driving it from an AI assistant (MCP), tests and design decisions.
 - [Design notes](docs/STORYBOARD-UI-DESIGN.md) — the original design and the
@@ -476,9 +419,9 @@ them, and their terms apply to what you make with them.
 
 | Project | Made by | Used for | Licence |
 | --- | --- | --- | --- |
-| [vpipe](https://github.com/tgo-app-dev/vpipe) | T-Go LLC | The engine every render runs on | Apache 2.0 |
-| [h3.c](https://github.com/antirez/h3.c) | Salvatore Sanfilippo (antirez) | Optional MiniMax H3 engine for large-memory Macs | MIT |
-| [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) | MiniMax (weights packaged by [Comfy-Org](https://huggingface.co/Comfy-Org/MiniMax-H3)) | Video and sound for every shot | MiniMax H3 Community License |
+| [vpipe](https://github.com/tgo-app-dev/vpipe) | T-Go LLC | Alternative video runtime, replacement adapters and optional image and speech tools | Apache 2.0 |
+| [h3.c](https://github.com/antirez/h3.c) | Salvatore Sanfilippo (antirez) | Primary MiniMax H3 runtime on Apple Silicon | MIT |
+| [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) | MiniMax | Video and sound generation | MiniMax H3 Community License |
 | [Krea-2 Turbo](https://huggingface.co/krea/Krea-2-Turbo) | Krea (M87 LoRA by mgwr) | Create Image previews | Krea-2 Community License |
 | [Wan 2.2](https://huggingface.co/Wan-AI/Wan2.2-I2V-A14B) | Wan-AI (Alibaba) | Optional video engine | Apache 2.0 |
 | [LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5) | Lightricks | Optional experimental video engine | LTX-2 Community License |
@@ -488,7 +431,7 @@ them, and their terms apply to what you make with them.
 | [mflux](https://github.com/filipstrand/mflux) | Filip Strand | Create Image engine | MIT |
 | [Z-Image Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) | Tongyi-MAI (Alibaba) | Create Image model for mflux | Apache 2.0 |
 | [Ollama](https://github.com/ollama/ollama) | Ollama | Runs the local AI for Rewrite and the AD | MIT |
-| [Llama 3.1](https://www.llama.com) | Meta | Default local model for Rewrite and the AD | Llama 3.1 Community License |
+| [Llama 3.1](https://www.llama.com) | Meta | Text model installed by the optional prompt-help setup | Llama 3.1 Community License |
 | [FFmpeg](https://ffmpeg.org) | The FFmpeg developers | Joining shots, mixing dialogue and music | LGPL / GPL |
 | [Homebrew](https://brew.sh) | The Homebrew maintainers | Installing tools on macOS | BSD 2-Clause |
 
