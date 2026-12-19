@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import shutil
 import subprocess
 import tempfile
@@ -216,7 +217,64 @@ def final_stale_reason(board: dict[str, Any], project_dir: Path, data_dir: Path 
         lacking = upscale_missing(board, project_dir)
         if lacking:
             return f"{len(lacking)} scene(s) not AI-upscaled yet"
-    built = out.stat().st_mtime
+    return _clips_stale_reason(board, project_dir, out.stat().st_mtime, record.get("parts") or [])
+
+
+def version_fingerprint(board: dict[str, Any], picture_filter: str = "") -> str:
+    """The cut's fingerprint without its upscale setting, for a kept
+    final-<size>-<method>.mp4: turning the upscale off, or choosing another
+    size, says nothing about whether a version already kept is out of date."""
+    assembly = {k: v for k, v in (board.get("assembly") or {}).items() if k != "upscale"}
+    return assembly_fingerprint({**board, "assembly": assembly}, picture_filter)
+
+
+def version_stale_reasons(board: dict[str, Any], project_dir: Path,
+                          data_dir: Path | None = None) -> dict[str, str]:
+    """Why each kept final-<size>-<method>.mp4 no longer matches the board,
+    by file name; a version that is current is left out.
+
+    Each version is checked against the record written beside it when it was
+    kept (see ``upscale.keep_version``). One kept before those records
+    existed is judged as the main cut when it is still the same file, and is
+    otherwise reported as older than the current cut: its settings are
+    unknown, and that is how fades added since went unnoticed (2026-12-20).
+    """
+    from . import upscale
+    out: dict[str, str] = {}
+    kept = upscale.versions(project_dir)
+    if not kept:
+        return out
+    try:
+        picture_filter = video_filters.resolve((board.get("assembly") or {}).get("pictureFilter"),
+                                               data_dir or project_dir.parent)
+    except ValueError as exc:
+        return {v["file"]: str(exc) for v in kept}
+    now = version_fingerprint(board, picture_filter)
+    wanted = upscale.settings(board)
+    final = final_path(project_dir)
+    for v in kept:
+        path = project_dir / v["file"]
+        record = upscale.version_record(path)
+        if record is None:
+            same = final.is_file() and os.path.samefile(path, final)
+            reason = (final_stale_reason(board, project_dir, data_dir) if same
+                      else "built before the current cut, with settings that were not recorded")
+        elif record.get("fingerprint") != now:
+            reason = "cut settings, trims or soundtrack changed"
+        elif (wanted and upscale.version_name(wanted) == v["file"]
+              and record.get("rawBlend", 0) != wanted["rawBlend"]):
+            reason = f"raw render mix changed from {record.get('rawBlend', 0)}% to {wanted['rawBlend']}%"
+        else:
+            reason = _clips_stale_reason(board, project_dir, path.stat().st_mtime, record.get("parts") or [])
+        if reason:
+            out[v["file"]] = reason
+    return out
+
+
+def _clips_stale_reason(board: dict[str, Any], project_dir: Path, built: float,
+                        recorded: list[dict[str, Any]]) -> str:
+    """Why a cut built at *built* from the *recorded* clips no longer matches
+    the clips on disk: a re-render, a dialogue mix, or another clip choice."""
     for i, shot in enumerate(board.get("shots") or []):
         if shot.get("dubUrl") and shot.get("renderedDialogueSource") != "native" and shot.get("dubAppliedMode") != shot.get("dubMode", "mix"):
             return "dialogue mix settings need to be applied again"
@@ -226,7 +284,6 @@ def final_stale_reason(board: dict[str, Any], project_dir: Path, data_dir: Path 
         if clip.stat().st_mtime > built:
             return "a shot has been re-rendered since this was assembled"
 
-    recorded = record.get("parts") or []
     current = [
         clip
         for i, shot in enumerate(board.get("shots") or [])
@@ -456,6 +513,7 @@ def board_options(board: dict, project_dir: Path, data_dir: Path) -> dict:
         options.pop('sourceAudioExact',None)
     options["pictureFilterChain"] = video_filters.resolve(options.get("pictureFilter"), data_dir)
     options["fingerprint"] = assembly_fingerprint(board, options["pictureFilterChain"])
+    options["versionFingerprint"] = version_fingerprint(board, options["pictureFilterChain"])
     from .upscale import settings as upscale_settings
     options.pop("upscale", None)
     up = upscale_settings(board)
@@ -989,7 +1047,10 @@ def assemble(
     temporary.replace(out)
     if options.get("upscaleVersion"):
         from .upscale import keep_version
-        kept = keep_version(out, options["upscaleVersion"])
+        kept = keep_version(out, options["upscaleVersion"], {
+            "fingerprint": options.get("versionFingerprint", ""),
+            "parts": [{"shot": label, "file": clip.name} for label, clip in clips],
+        })
         if kept:
             res.log.append(f"[INFO] also kept as {kept.name}, to compare upscale methods")
     res.ok = True

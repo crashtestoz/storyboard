@@ -5875,11 +5875,16 @@ function renderFinal(host = $("#preview .final-video-content")) {
     if (f.exportSize) host.appendChild(el("div", "final-meta", `Exported at ${f.exportSize}.`));
     if (f.versions && f.versions.length) {
       const kept = el("div", "final-meta", "Kept to compare: ");
+      const old = (state.stale && state.stale.finalVersions) || {};
       f.versions.forEach((v, i) => {
         if (i) kept.appendChild(document.createTextNode(" · "));
         const a = el("a", null, `${v.label} ${v.methodLabel}`);
         a.href = v.url; a.target = "_blank";
         kept.appendChild(a);
+        if (old[v.file]) {
+          a.title = `Out of date — ${old[v.file]}`;
+          kept.appendChild(el("span", "final-version-stale", ` (out of date — ${old[v.file]})`));
+        }
       });
       host.appendChild(kept);
     }

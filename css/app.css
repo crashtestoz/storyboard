@@ -2817,6 +2817,10 @@ textarea.ta-compact {
   line-height: 1.45;
 }
 
+.final-version-stale {
+  color: var(--warn);
+}
+
 .final-err {
   font-size: var(--fs-xs);
   color: var(--err);

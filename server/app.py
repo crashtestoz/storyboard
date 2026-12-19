@@ -1933,6 +1933,11 @@ class Handler(BaseHTTPRequestHandler):
             "final": assembly.final_stale_reason(
                 board, self.ctx.store.project_dir(slug), self.ctx.data_dir
             ),
+            # Kept final-<size>-<method>.mp4 files the board has moved on
+            # from, by file name: the Final panel marks them out of date.
+            "finalVersions": assembly.version_stale_reasons(
+                board, self.ctx.store.project_dir(slug), self.ctx.data_dir
+            ),
             "dialogue": assembly.unmixed_dialogue(
                 board, self.ctx.store.project_dir(slug)
             ),

@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from server import upscale  # noqa: E402
-from server.assemble import assemble, board_options  # noqa: E402
+from server.assemble import assemble, board_options, board_parts, final_path, version_stale_reasons  # noqa: E402
 from server.title_overlay import output_size  # noqa: E402
 
 FFMPEG = shutil.which("ffmpeg")
@@ -186,6 +186,50 @@ class Files(unittest.TestCase):
         self.assertEqual(probe(out)["size"], (64, 36))
         self.assertEqual(probe(kept)["size"], (1920, 1080))
         self.assertEqual([v["file"] for v in upscale.versions(self.tmp)], ["final-1080p-ai.mp4"])
+
+    def test_a_kept_version_is_marked_out_of_date_when_the_board_moves_on(self):
+        # gwen-saved, 2026-12-20: fades were added after the 1080p SeedVR2 cut
+        # was kept, upscaling was turned off, and the kept file still looked
+        # like the current cut.
+        for n in (1, 2):
+            (self.tmp / "shots" / f"{n:02d}").mkdir(parents=True)
+            clip(self.tmp / "shots" / f"{n:02d}" / "clip.mp4", "1344x768", 0.5)
+        brd = board("1344x768", method="resize")
+        brd["shots"] = [{"id": "s1"}, {"id": "s2"}]
+
+        def cut(b: dict) -> None:
+            res = assemble(board_parts(b, self.tmp), final_path(self.tmp), 1344, 768,
+                           options=board_options(b, self.tmp, self.tmp.parent))
+            self.assertTrue(res.ok, res.error)
+            b["finalVideo"] = res.to_json("/media/x/final.mp4")
+
+        def stale(b: dict) -> dict:
+            return version_stale_reasons(b, self.tmp, self.tmp.parent)
+
+        cut(brd)
+        kept = "final-1080p-resize.mp4"
+        self.assertTrue((self.tmp / "final-1080p-resize.json").is_file())
+        self.assertEqual(stale(brd), {})
+        # Turning the upscale off says nothing about the version.
+        brd["assembly"]["upscale"]["target"] = "off"
+        self.assertEqual(stale(brd), {})
+        brd["shots"][0]["fadeInSeconds"] = 2
+        self.assertEqual(stale(brd), {kept: "cut settings, trims or soundtrack changed"})
+        del brd["shots"][0]["fadeInSeconds"]
+        self.assertEqual(stale(brd), {})
+        time.sleep(0.01)
+        clip(self.tmp / "shots" / "02" / "clip.mp4", "1344x768", 0.5, color="0x202020")
+        self.assertIn("re-rendered", stale(brd)[kept])
+
+        # Kept before these records: judged as final.mp4 while it is the same
+        # file, and as older than the cut once final.mp4 is rebuilt without it.
+        brd["assembly"]["upscale"]["target"] = "1080"
+        cut(brd)
+        (self.tmp / "final-1080p-resize.json").unlink()
+        self.assertEqual(stale(brd), {})
+        brd["assembly"]["upscale"]["target"] = "off"
+        cut(brd)
+        self.assertEqual(stale(brd), {kept: "built before the current cut, with settings that were not recorded"})
 
     def test_youtube_copy_preserves_the_complete_upscaled_cut(self):
         source = clip(self.tmp / "scene.mp4", "64x36", color="test")

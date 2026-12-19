@@ -399,19 +399,39 @@ def assembly_inputs(board: dict[str, Any], parts: list[tuple[str, Path | None]],
     return inputs, width * SCALE, height * SCALE, ""
 
 
-def keep_version(final: Path, s: dict[str, Any] | None) -> Path | None:
+def keep_version(final: Path, s: dict[str, Any] | None,
+                 record: dict[str, Any] | None = None) -> Path | None:
     """Keep this cut as final-<size>-<method>.mp4 beside final.mp4, for
     comparing the methods. A hard link where possible: final.mp4 is replaced,
-    not rewritten, by the next assembly, so the link keeps this version."""
+    not rewritten, by the next assembly, so the link keeps this version.
+
+    *record* (the cut's fingerprint without the upscale setting, and the clips
+    it was joined from) goes beside it as final-<size>-<method>.json, so the
+    Final panel can say when the board has moved on since this version was
+    kept (see ``assemble.version_stale_reasons``)."""
     if not s or not final.is_file():
         return None
     version = final.with_name(version_name(s))
+    side = version.with_suffix(".json")
+    side.unlink(missing_ok=True)
     version.unlink(missing_ok=True)
     try:
         os.link(final, version)
     except OSError:
         shutil.copy2(final, version)
+    if record is not None:
+        side.write_text(json.dumps({**record, "rawBlend": s.get("rawBlend", 0)}, indent=1))
     return version
+
+
+def version_record(version: Path) -> dict[str, Any] | None:
+    """What *version* was kept from (see ``keep_version``), or None for one
+    kept before these records were written."""
+    try:
+        record = json.loads(version.with_suffix(".json").read_text())
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
 
 
 def versions(project_dir: Path) -> list[dict[str, Any]]:
