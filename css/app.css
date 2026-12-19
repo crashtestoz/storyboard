@@ -3086,3 +3086,61 @@ textarea.ta-compact {
 .archive-progress .progress-track { height: 6px; }
 .archive-access { display: flex; flex-direction: column; gap: var(--sp-2); font-size: 0.9em; }
 .archive-access-steps { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: var(--sp-1); }
+
+/* Touch tablets use the stacked editor. Keep the header and AD inside the
+   visible screen while the storyboard strip scrolls independently. */
+@media (pointer: coarse) and (min-width: 501px) and (max-width: 1400px) {
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto minmax(420px, auto) minmax(420px, auto);
+  }
+  .header {
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    padding-block: var(--sp-2);
+  }
+  .header .header-spacer { display: none; }
+  .project-switcher { flex: 1 1 max(210px, 100% - 500px); }
+  .board-picker { max-width: 100%; }
+  .project-meta { max-width: 100%; overflow-wrap: anywhere; }
+  .backend-badge { margin-right: auto; }
+
+  .assistant-blade {
+    width: clamp(400px, 48vw, 520px);
+    height: var(--blade-height, 100dvh);
+    bottom: auto;
+    container: assistant / size;
+  }
+  .blade-panel {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  }
+  .blade-panel > * { min-width: 0; }
+  #bladeContext { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #adNotesPanel { max-height: 32cqh; overflow-wrap: anywhere; }
+  .blade-messages { overscroll-behavior: contain; }
+  .blade-composer { padding-bottom: max(var(--sp-3), env(safe-area-inset-bottom)); }
+  .blade-compose-hint { display: none; }
+  .blade-compose-row { flex-wrap: nowrap; }
+  #bladeInput, #bladeThinking, #adNotesText, #adNotesScope { font-size: 16px; }
+  #bladeInput { display: block; width: 100%; resize: none; }
+  #bladeThinking { flex: 1; min-width: 0; }
+  #bladeSend, #bladeStop { min-height: 44px; min-width: 74px; }
+
+  @container assistant (max-height: 480px) {
+    .blade-head { padding-block: var(--sp-1); }
+    #bladeContext, .blade-model { display: none; }
+    .blade-panel { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+    .blade-composer { padding: var(--sp-2) var(--sp-3) max(var(--sp-2), env(safe-area-inset-bottom)); }
+    #bladeInput { height: 54px; min-height: 0; }
+    .blade-messages { padding-block: var(--sp-1); }
+  }
+
+  @container assistant (max-height: 320px) {
+    .blade-composer { display: flex; gap: var(--sp-2); }
+    .blade-compose-row { margin-top: 0; }
+    #bladeThinking { width: 110px; }
+    #bladeInput { flex: 1; min-width: 0; }
+    #bladeSend:disabled { display: none; }
+  }
+}

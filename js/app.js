@@ -861,11 +861,26 @@ function chatTurns() {
   return state.chats[state.slug];
 }
 
+const tabletLayout = window.matchMedia("(pointer: coarse) and (min-width: 501px) and (max-width: 1400px)");
+
 function positionAssistantBlade() {
   const strip = document.querySelector(".strip-wrap");
   if (!strip) return;
-  const bottom = Math.max(0, Math.min(window.innerHeight - 180, strip.getBoundingClientRect().bottom));
-  document.documentElement.style.setProperty("--blade-top", `${Math.round(bottom)}px`);
+  const style = document.documentElement.style;
+  const stripBottom = strip.getBoundingClientRect().bottom;
+  if (tabletLayout.matches) {
+    // Safari can pan the visual viewport as well as shrink it for the keyboard.
+    // Keep the composer inside it even when the strip would leave too little room.
+    const viewport = window.visualViewport;
+    const top = viewport?.offsetTop ?? 0;
+    const height = viewport?.height ?? window.innerHeight;
+    const inset = Math.max(0, Math.min(stripBottom - top, height - 560));
+    style.setProperty("--blade-top", `${top + inset}px`);
+    style.setProperty("--blade-height", `${height - inset}px`);
+    return;
+  }
+  const bottom = Math.max(0, Math.min(window.innerHeight - 180, stripBottom));
+  style.setProperty("--blade-top", `${Math.round(bottom)}px`);
 }
 
 function setBladeOpen(open) {
@@ -879,7 +894,10 @@ function setBladeOpen(open) {
   if (state.bladeOpen) {
     positionAssistantBlade();
     renderAssistantChat();
-    setTimeout(() => $("#bladeInput").focus(), 190);
+    // Let tablet users read the chat before summoning the keyboard.
+    if (!tabletLayout.matches) setTimeout(() => {
+      if (state.bladeOpen) $("#bladeInput").focus();
+    }, 190);
   }
 }
 
@@ -1636,6 +1654,12 @@ function wireAssistantBlade() {
       sendAssistantMessage();
     }
   });
+  tabletLayout.addEventListener("change", positionAssistantBlade);
+  const syncTabletBlade = () => {
+    if (tabletLayout.matches) positionAssistantBlade();
+  };
+  window.visualViewport?.addEventListener("resize", syncTabletBlade);
+  window.visualViewport?.addEventListener("scroll", syncTabletBlade);
   window.addEventListener("resize", positionAssistantBlade);
   window.addEventListener("scroll", positionAssistantBlade, {passive: true});
   document.addEventListener("keydown", (event) => {

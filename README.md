@@ -402,6 +402,7 @@ and what Terminal printed.
 
 ## More documentation
 
+- [H3 render speed trials](docs/h3-render-speed-trials.md) — measured timings, proposed presets and a repeatable quality comparison.
 - [User guide](docs/USER-GUIDE.md) — a plain-language walkthrough with
   screenshots: quick start, characters, dialogue, Rewrite and `/refine`.
 - [Advanced setup](docs/ADVANCED-SETUP.md) — h3.c performance settings, manual
