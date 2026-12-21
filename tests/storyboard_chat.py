@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -17,6 +21,7 @@ from server.storyboard_chat import (  # noqa: E402
     validate_actions,
 )
 from server.backends.vpipe_backend import estimate_render_seconds  # noqa: E402
+from server.app import Context, Handler  # noqa: E402
 from server import ad_memory  # noqa: E402
 from server.llm import _STREAM  # noqa: E402
 from server.render_timings import RenderTimings  # noqa: E402
@@ -54,6 +59,56 @@ class FakeLLM:
         return reply
 
 
+class ChatRestartTests(unittest.TestCase):
+    def test_restart_preserves_pending_chat_reply(self):
+        release = threading.Event()
+
+        def pending_reply(*args, on_event, **kwargs):
+            on_event({"type": "progress", "phase": "Thinking"})
+            if not release.wait(5):
+                raise RuntimeError("test reply was never released")
+            return {"message": "Finished.", "actions": []}
+
+        with tempfile.TemporaryDirectory() as folder, patch(
+            "server.app.storyboard_chat", pending_reply
+        ):
+            root = Path(folder)
+            store = Mock()
+            store.load.return_value = default_board("Crossing")
+            store.list_boards.return_value = []
+            store.project_dir.return_value = root
+            ctx = Context(root, root, store, None, SimpleNamespace(busy=False, timings=None))
+            ctx.llm = Mock(return_value=SimpleNamespace(label="Test model", thinking="none"))
+            ctx.search_url = Mock(return_value="")
+            handler = type("TestHandler", (Handler,), {"ctx": ctx, "log_message": lambda *args: None})
+            with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                chat_conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                restart_conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                try:
+                    chat_conn.request("POST", "/api/chat", json.dumps({
+                        "slug": "crossing", "message": "Review this scene.", "stream": True,
+                    }))
+                    chat_response = chat_conn.getresponse()
+                    self.assertEqual(json.loads(chat_response.readline())["type"], "progress")
+                    restart_conn.request("POST", "/api/server-settings/restart", "{}")
+                    restart = restart_conn.getresponse()
+                    self.assertEqual(restart.status, 409)
+                    self.assertIn("AD reply", json.loads(restart.read())["error"])
+                    self.assertFalse(ctx.restart_requested)
+                    release.set()
+                    self.assertEqual(json.loads(chat_response.readline())["type"], "result")
+                    self.assertEqual(chat_response.read(), b"")
+                    restart_conn.request("POST", "/api/server-settings/restart", "{}")
+                    self.assertTrue(json.loads(restart_conn.getresponse().read())["ok"])
+                    self.assertTrue(ctx.restart_requested)
+                finally:
+                    release.set()
+                    chat_conn.close()
+                    restart_conn.close()
+                    server.shutdown()
+
+
 class StoryboardChatTests(unittest.TestCase):
     def setUp(self):
         self.board = default_board("Crossing")
@@ -65,6 +120,87 @@ class StoryboardChatTests(unittest.TestCase):
                      "logUrl": "/media/private/run.log"})
         self.board["characters"] = [character]
         self.board["shots"] = [shot]
+
+    def test_h3_review_is_automatic_and_uses_the_render_prompt(self):
+        from server.backends.vpipe_backend import _resolved_prompt
+        b = self.board
+        shot = b["shots"][0]
+        shot.update(prompt="Maya sings.", trimIn=0.5)
+        b["characters"][0]["image"] = {"path": "private/portrait.png"}
+        model = FakeLLM('{"message":"OK","actions":[]}')
+        chat(model, b, "What do you think?")
+        system, user = model.seen[:2]
+        self.assertIn("MINIMAX H3 RENDER ACCURACY", system)
+        state, _ = json.JSONDecoder().raw_decode(user.split("RENDER STATE:\n")[-1])
+        review = state["h3Review"]["byScene"]["1"]
+        self.assertEqual(review["prompt"], _resolved_prompt(shot, b, model="ref2va"))
+        self.assertEqual(review["model"], "ref2va")
+        self.assertEqual(review["keptSeconds"][0], 0.5)
+        self.assertIn("identity", review["bindings"][0]["role"])
+        self.assertNotIn("private/", json.dumps(review))
+        self.assertIn("framing", str(review["hints"]))
+        self.assertIn("gesture", str(review["hints"]))
+        self.assertEqual(len(model.calls), 1)
+
+    def test_native_start_supplies_framing_and_tag_errors_stay_local(self):
+        from server.h3_review import context, review
+        b = self.board
+        shot = b["shots"][0]
+        shot.update(nativeFrames=True, startRef={"path": "gate.png"}, prompt="Maya waves.")
+        b["shots"].extend([dict(shot, id="bad", prompt="Move @missing."),
+                           dict(shot, id="other", model="wan-i2v", prompt="")])
+        result = context(b, {1, 3}, "h3c")
+        self.assertEqual(list(result["byScene"]), ["1"])
+        first = result["byScene"]["1"]
+        self.assertEqual(first["model"], "fl2va")
+        self.assertEqual(first["nativeFrames"], ["startRef"])
+        self.assertEqual(first["bindings"], [])
+        self.assertFalse(first["hints"])
+        self.assertIn("@missing", str(result["otherHintsBySceneNumber"]))
+        self.assertTrue(review(shot, b, "vpipe")["bindings"])
+
+    def test_h3_review_flags_new_ambiguity_in_proposals(self):
+        shot = self.board["shots"][0]
+        notes = []
+        validate_actions([{"tool": "update_shot", "shotId": shot["id"],
+                           "fields": {"prompt": "Maya performs."}}],
+                         self.board, notes=notes)
+        self.assertIn("gesture", str(notes))
+        self.assertIn("framing", str(notes))
+        self.assertEqual(shot["prompt"], "A wide shot.")
+
+    def test_notes_persist_in_context_without_changing_render_or_prompt(self):
+        from server.backends.vpipe_backend import _resolved_prompt
+        b = self.board
+        shot, cast = b["shots"][0], b["characters"][0]
+        key = render_fingerprint(shot, b)
+        prompt = _resolved_prompt(shot, b, model="ref2va")
+        actions = validate_actions([
+            {"tool": "set_board_fields", "fields": {"adNotes": "Audience side only."}},
+            {"tool": "update_character", "characterId": cast["id"], "fields": {"adNotes": "Right hand."}},
+            {"tool": "update_shot", "shotId": shot["id"], "fields": {"adNotes": "Hold the last beat."}},
+        ], b)
+        self.assertEqual(len(actions), 3)
+        self.assertNotIn("adNotes", shot)
+        for target, action in zip((b, cast, shot), actions):
+            target.update(action["fields"])
+        ctx = compact_board_context(json.loads(json.dumps(b)))
+        self.assertEqual(ctx["adNotes"], "Audience side only.")
+        self.assertEqual(ctx["characters"][0]["adNotes"], "Right hand.")
+        self.assertEqual(ctx["shots"][0]["adNotes"], "Hold the last beat.")
+        self.assertEqual(render_fingerprint(shot, b), key)
+        self.assertEqual(_resolved_prompt(shot, b, model="ref2va"), prompt)
+        self.assertEqual(validate_actions([{"tool": "set_board_fields", "fields": {"adNotes": "x"*1201}}], b), [])
+        self.assertEqual(validate_actions([{"tool": "set_board_fields", "fields": {"adNotes": ""}}], b)[0]["fields"]["adNotes"], "")
+
+    def test_bad_binding_and_late_line_are_flagged_on_the_proposed_scene(self):
+        notes = []
+        validate_actions([{"tool": "update_shot", "shotId": self.board["shots"][0]["id"],
+                           "fields": {"frames": 30, "dialogueAt": 1.4, "dialogue": "Wait here",
+                                      "dialogueSource": "native", "prompt": "Maya opens @missing."}}],
+                         self.board, notes=notes)
+        self.assertIn("0.225s", " ".join(notes))
+        self.assertIn("@missing", " ".join(notes))
 
     def test_streams_progress_events_without_changing_the_result(self):
         reply = json.dumps({"message": "Looks fine.", "actions": []})
@@ -685,6 +821,29 @@ class ConversationMemoryTests(unittest.TestCase):
         self.assertIn("No negative prompt exists", CHAT_SYSTEM_PROMPT)
         self.assertIn("Settings → Soundtrack", CHAT_SYSTEM_PROMPT)
 
+    def test_chat_can_propose_a_timed_accent_and_a_precise_effect(self):
+        board = default_board("Crossing")
+        first = default_shot(board["defaults"])
+        second = default_shot(board["defaults"])
+        path = "crossing/refs/latch.wav"
+        first["soundEffects"] = [{"path": path, "label": "Latch", "at": 0, "volume": 1}]
+        second.update(locked=True, trimIn=0.4)
+        board["shots"] = [first, second]
+        accent = "Low room tone.\n[00:02.400] a distant siren passes."
+        model = FakeLLM(json.dumps({"message": "Two timed cues.", "actions": [
+            {"tool": "update_shot", "shotId": first["id"], "fields": {"soundNote": accent}},
+            {"tool": "update_shot", "shotId": second["id"], "fields": {
+                "soundEffects": [{"path": path, "at": 2.4, "volume": 1}]}},
+        ]}))
+        result = chat(model, board, "A siren at 2.4 in scene 1 and the latch 2 seconds into the kept scene 2.")
+        system, user, _ = model.seen
+        self.assertIn("[MM:SS.mmm] description", system)
+        self.assertIn("subtract", system)
+        self.assertIn(path, user)
+        self.assertEqual(result["actions"][0]["fields"]["soundNote"], accent)
+        self.assertEqual(result["actions"][1]["fields"]["soundEffects"],
+                         [{"path": path, "label": "Latch", "at": 2.4, "volume": 1}])
+
 
 class VideoSkillsTests(unittest.TestCase):
     def setUp(self):
@@ -770,6 +929,20 @@ class ClipReviewTests(unittest.TestCase):
         self.assertEqual([n for n, _ in _shots_to_review(self.board, None, "review shot #2")], [2])
         # out of range, and no duplicate of the focused shot
         self.assertEqual([n for n, _ in _shots_to_review(self.board, sel, "scene 9 and scene 1")], [1])
+
+    def test_continuity_follows_chains_and_reviews_only_kept_frames(self):
+        from server.storyboard_chat import _shots_to_review, _chat_clip_frames
+        a, c = self.render(1), self.render(3)
+        c.update(startRef={"kind": "chain", "from": a["id"]}, trimIn=0.5, trimOut=0.25)
+        picks = _shots_to_review(self.board, c["id"], "/continuity")
+        self.assertEqual([n for n, _ in picks], [1, 3])
+        out = Path(self.tmp.name) / "frames"
+        out.mkdir()
+        _, labels = _chat_clip_frames(self.board, c["id"], "/continuity", self.data, out)
+        scene = [x for x in labels if "Scene 3 " in x]
+        self.assertIn("at 0.5s", scene[0])
+        self.assertIn("at 1.7s", scene[-1])
+        self.assertIn("kept frames 12–41", scene[-1])
 
     def test_frames_are_labelled_with_their_time(self):
         from server.storyboard_chat import CLIP_REVIEW_FRAMES, _chat_clip_frames
@@ -888,6 +1061,25 @@ class ProjectFileTests(unittest.TestCase):
         self.assertIsNone(wrong)
         self.assertEqual(len(notes), 2, notes)
 
+    def test_captions_keep_measured_ends_and_stop_at_the_complete_export(self):
+        self.board["finalVideo"] = {"seconds": 146, "partial": False}
+        self.assertEqual(compact_board_context(self.board)["finalVideoSeconds"], 146)
+        actions = validate_actions([{
+            "tool": "write_captions", "path": "youtube/captions.srt", "songEnd": 150,
+            "cues": [
+                {"start": 6.46, "end": 10.22, "text": "First line"},
+                {"start": 10.22, "end": 10.4, "text": "Short measured line"},
+                {"start": 10.4, "end": 11, "text": "Next line"},
+                {"start": 145.9, "text": "[Instrumental ending]"},
+            ],
+        }], self.board)
+        content = actions[0]["content"]
+        self.assertIn("00:00:06,460 --> 00:00:10,220\nFirst line", content)
+        self.assertIn("00:00:10,220 --> 00:00:10,400\nShort measured line", content)
+        self.assertIn("00:02:25,900 --> 00:02:26,000\n[Instrumental ending]", content)
+        self.board["finalVideo"]["partial"] = True
+        self.assertNotIn("finalVideoSeconds", compact_board_context(self.board))
+
     def test_the_ad_can_read_project_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -934,6 +1126,27 @@ class MusicVideoTests(unittest.TestCase):
         self.board["shots"] = [intro, verse]
         self.board["assembly"] = {"backgroundAudio": {"path": "b/refs/song.mp3", "label": "song.mp3"}}
         self.board["soundtrack"] = {"enabled": True, "source": "upload", "lipSync": True}
+
+    def test_ad_uses_matching_cached_words_with_trim_and_correct_chorus(self):
+        from server import song_words
+        b = self.board
+        verse = b["shots"][1]
+        verse.update(trimIn=.25, dialogue="", songVocalBy="Choir", songVocalWords="Amen")
+        b["assembly"]["backgroundAudio"]["contentHash"] = "a"*64
+        ctx = compact_board_context(b)["shots"][1]
+        self.assertEqual(ctx["songWindow"], [4.9167, 8.0])
+        self.assertEqual(ctx["songVocalBy"], "Choir")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            cache = root / song_words.CACHE_DIR
+            cache.mkdir(parents=True)
+            data = {"words": [{"start": 5.25, "w": "Amen"}, {"start": 20, "w": "Later"}]}
+            (cache / f"words-{'a'*16}-v{song_words.VERSION}.json").write_text(json.dumps(data))
+            model = FakeLLM('{"message":"ok","actions":[]}')
+            chat(model, b, "Review the verse", selected_id=verse["id"], project_dir=root)
+            self.assertIn('"cachedWords":{"2":[[0.333,"Amen"]]}', model.seen[1])
+            b["assembly"]["backgroundAudio"]["contentHash"] = "b"*64
+            self.assertEqual(song_words.cached_words(b, root), [])
 
     def test_prompt_teaches_the_music_video_workflow(self):
         for phrase in ("Music video sung to the user's own song", "You cannot hear the song",

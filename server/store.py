@@ -19,6 +19,8 @@ than three formats.
 from __future__ import annotations
 
 import copy
+import fcntl
+import os
 import hashlib
 import json
 import re
@@ -34,7 +36,7 @@ from pathlib import Path
 from pathlib import PurePosixPath
 from typing import Any
 
-from . import song_sync
+from . import h3_inputs, song_sync
 from .soundtrack.board import no_music_in_shots
 
 BOARD_FILE = "storyboard.json"
@@ -73,7 +75,7 @@ def chain_frame_limit(source: dict[str, Any]) -> int:
     to a frame that the cut never shows made the next scene open on a pose
     that much further on, a visible jump (0.67 s for a 16-frame trim).
     """
-    frames = int(source.get("frames") or 0)
+    frames = int((source.get("renderedWith") or {}).get("frames") or source.get("frames") or 0)
     if frames <= 0:
         return 0
     trimmed = round(song_sync._seconds(source.get("trimOut")) * song_sync.FPS)
@@ -278,6 +280,34 @@ def _speaker_voice_description(shot: dict[str, Any], board: dict[str, Any]) -> d
     return {"voiceDescription": voice} if voice else {}
 
 
+def half_turbo_draft(shot: dict, board: dict) -> bool:
+    """Only reference-bearing H3 drafts can use the smaller Turbo canvas."""
+    d = board.get("defaults") or {}
+    if not (d.get("draft") and d.get("halfTurbo")) or d.get("sketch"):
+        return False
+    shot = effective_shot(shot, board)
+    model = shot.get("model") or d.get("model")
+    if model in ("krea2-still", "wan-i2v", "ltx-2.5") or shot.get("recreationAdapter"):
+        return False
+    return h3_inputs.route(shot, board)[0] == "ref2va"
+
+
+def _song_start_key(shot: dict, board: dict, start: float) -> float:
+    """Keep existing takes and saved versions if rounding lands on the same frame.
+
+    Only the cache key uses the historical timestamp. Extraction always uses
+    the frame-aligned song window.
+    """
+    at = 0.0
+    for scene in board.get("shots") or []:
+        if scene.get("id") == shot.get("id"):
+            old = round(at - song_sync._seconds(shot.get("trimIn")), 4)
+            return old if round(old * song_sync.FPS) == round(start * song_sync.FPS) else start
+        at += max(0.0, int(scene.get("frames") or 0) / song_sync.FPS
+                  - song_sync._seconds(scene.get("trimIn")) - song_sync._seconds(scene.get("trimOut")))
+    return start
+
+
 def render_fingerprint(shot: dict[str, Any], board: dict[str, Any], *,
                        _library_refs: list | None = None) -> str:
     """Hash of everything that decides what a render of *shot* produces.
@@ -381,10 +411,18 @@ def render_fingerprint(shot: dict[str, Any], board: dict[str, Any], *,
             "384-long-edge-8-step-with-audio" if 0 < payload["steps"] <= 8
             else "384-long-edge-shot-steps-with-audio"
         )
+    if half_turbo_draft(shot, board):
+        payload["draftProfile"] = "h3c-half-turbo-v1"
     if payload["sketch"]:
         payload["sketchProfile"] = "min-frames-stretched-silent-pencil-sketch"
     if payload["effectiveModel"] == "ref2va":
         payload["ref2vaProfile"] = "ordered-reference-set-v4"
+        if (shot.get("nativeFrames") and (shot.get("startRef") or shot.get("endRef"))
+                and h3_inputs.route(shot, board)[0] == "fl2va"):
+            payload["nativeFrames"] = True
+        generated = song_sync.render_frames(shot, board)
+        if generated != payload["frames"]:
+            payload["timedFrames"] = generated
     # Both only present when set, so clips rendered before these options
     # existed keep their fingerprint; setting one changes the prompt, and says so.
     render_style = (board.get("renderStyle") or "").strip()
@@ -397,7 +435,8 @@ def render_fingerprint(shot: dict[str, Any], board: dict[str, Any], *,
     # Only present when it applies, like the two above.
     song = song_sync.window(shot, board)
     if song:
-        payload["songSync"] = {"audio": song["hash"] or song["path"], "start": song["start"]}
+        payload["songSync"] = {"audio": song["hash"] or song["path"],
+                               "start": _song_start_key(shot, board, song["start"])}
         if song_sync.vocal_by(shot):
             payload["songVocal"] = [song_sync.vocal_by(shot),
                                     " ".join(str(shot.get("songVocalWords") or "").split())]
@@ -709,7 +748,7 @@ class Store:
     #: Folders inside a project that hold generated work, not material to pick
     #: from: every auto-refine attempt keeps eight review stills and every seed
     #: comparison keeps its takes, and left in they bury the references.
-    LIBRARY_SKIP_DIRS = {"refine-runs", "seed-takes"}
+    LIBRARY_SKIP_DIRS = {"refine-runs", "seed-takes", "scene-versions"}
 
     def library(self, limit: int = 300, kind: str = "image") -> list[dict[str, Any]]:
         """Files already in the projects tree, for picking without re-uploading.
@@ -873,10 +912,22 @@ class Store:
         d.mkdir(parents=True, exist_ok=True)
         (d / "refs").mkdir(exist_ok=True)
         bp = d / BOARD_FILE
-        # write via a temp file so an interrupted save cannot truncate the board
-        tmp = bp.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(board, indent=2) + "\n")
-        tmp.replace(bp)
+        # Write via a temp file so an interrupted save cannot truncate the
+        # board. The temp name is unique per save, and the write and rename
+        # happen under a lock file shared by every process (the server and
+        # any script using Store): with one fixed temp name, two overlapping
+        # saves collided and the second failed with FileNotFoundError on the
+        # rename, which once aborted a whole render batch (2026-12-21).
+        text = json.dumps(board, indent=2) + "\n"
+        tmp = bp.with_name(f".{bp.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+        with open(bp.with_name(f".{bp.name}.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                tmp.write_text(text)
+                tmp.replace(bp)
+            finally:
+                tmp.unlink(missing_ok=True)
+                fcntl.flock(lock, fcntl.LOCK_UN)
         return board
 
     # -- one voice file per character ------------------------------------- #
@@ -1040,7 +1091,16 @@ class Store:
 
             # Move first: if this fails, nothing has been changed at all.
             self.project_dir(old_slug).rename(self.project_dir(new_slug))
+            was = board
             board = _rewrite_slug(board, old_slug, new_slug)
+            # The folder's name is in the paths a fingerprint covers; the
+            # renders themselves are the same.
+            from . import scene_versions
+            for old, new in zip(was["shots"], board["shots"]):
+                if old.get("renderFingerprint") and old["renderFingerprint"] == render_fingerprint(old, was):
+                    new["renderFingerprint"] = render_fingerprint(new, board)
+                scene_versions.restamp(self, new_slug, old, was, new, board,
+                                       lambda text: _rewrite_slug(text, old_slug, new_slug))
 
         board["name"] = new_name
         board = self.save(new_slug, board)

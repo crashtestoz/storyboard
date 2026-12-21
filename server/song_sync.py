@@ -32,6 +32,7 @@ from typing import Any
 
 FPS = 24
 SEGMENT_NAME = "song-segment.wav"
+MIN_SECONDS = 2.0
 # H3 refuses reference audio longer than this, and its longest clip (362
 # frames) runs 15.083 s: such a scene gets the first 15 s of its stretch.
 MAX_SECONDS = 15.0
@@ -64,6 +65,50 @@ def vocal_by(shot: dict[str, Any]) -> str:
     return " ".join(str(shot.get("songVocalBy") or "").split())
 
 
+# The server selects one backend at startup. Standalone H3 tools use h3.c.
+_h3_rule = None
+
+
+def set_h3_rule(rule):
+    global _h3_rule
+    _h3_rule = rule
+
+
+def render_frames(shot: dict, board: dict) -> int:
+    """Generated length before editing. Never write padding into the board."""
+    frames = int(shot.get("frames") or 0)
+    model = shot.get("model") or (board.get("defaults") or {}).get("model")
+    if model in ("wan-i2v", "ltx-2.5", "krea2-still"):
+        return frames
+    from .backends.h3c_backend import H3C_FRAME_RULE
+    return (_h3_rule or H3C_FRAME_RULE).snap(frames)
+
+
+def trim_frames(seconds: float, head: float, tail: float) -> tuple[int, int]:
+    """First retained frame and frame count, shared with final assembly."""
+    first = round(head * FPS)
+    return first, round((seconds - first / FPS - tail) * FPS)
+
+
+def trim_start(shot: dict) -> float:
+    """Clip-relative time of the first frame included in the cut."""
+    return round(_seconds(shot.get("trimIn")) * FPS) / FPS
+
+
+def kept_frames(shot: dict, board: dict) -> int:
+    from .video_recreation import enabled as recreation_enabled
+    source = shot.get("sourceVideo") or {}
+    if ((board.get("assembly") or {}).get("lockSourceTiming") and recreation_enabled(board)
+            and source.get("fps") == FPS and isinstance(source.get("startFrame"), int)
+            and isinstance(source.get("endFrame"), int)):
+        return max(0, source["endFrame"] - source["startFrame"])
+    frames = render_frames(shot, board)
+    if shot.get("locked") and shot.get("outputs"):
+        frames = int((shot.get("renderedWith") or {}).get("frames") or frames)
+    _, kept = trim_frames(frames / FPS, _seconds(shot.get("trimIn")), _seconds(shot.get("trimOut")))
+    return max(0, kept)
+
+
 def cut_start(shot_id: str, board: dict[str, Any]) -> float | None:
     """Where the shot with *shot_id* begins in the assembled cut, in seconds.
 
@@ -72,12 +117,11 @@ def cut_start(shot_id: str, board: dict[str, Any]) -> float | None:
     shot and moves nothing (``assemble.clip_offsets``), so setting one never
     changes which stretch of the song a scene sings.
     """
-    at = 0.0
+    at = 0
     for shot in board.get("shots") or []:
         if shot.get("id") == shot_id:
-            return at
-        at += max(0.0, int(shot.get("frames") or 0) / FPS
-                  - _seconds(shot.get("trimIn")) - _seconds(shot.get("trimOut")))
+            return at / FPS
+        at += kept_frames(shot, board)
     return None
 
 
@@ -105,14 +149,14 @@ def window(shot: dict[str, Any], board: dict[str, Any]) -> dict[str, Any] | None
         return None
     if not shot.get("muteAudio"):
         return None
-    frames = int(shot.get("frames") or 0)
+    frames = render_frames(shot, board)
     at = cut_start(shot.get("id") or "", board)
     if at is None or frames <= 0:
         return None
     ref = (board.get("assembly") or {}).get("backgroundAudio") or {}
     return {
         "path": ref["path"],
-        "start": round(at - _seconds(shot.get("trimIn")), 4),
+        "start": round(at - trim_start(shot), 4),
         "seconds": round(min(frames / FPS, MAX_SECONDS), 4),
         "hash": ref.get("contentHash") or "",
     }
@@ -134,9 +178,11 @@ def extract(song: dict[str, Any], data_dir: Path, out: Path) -> Path | None:
     if start < 0:
         # The clip opens before the song does: lead in with silence.
         filters.append(f"adelay={round(-start * 1000)}:all=1")
-    # Pad past the end of the song so the track always covers the whole clip.
-    filters.append(f"apad=whole_dur={seconds:.4f}")
-    argv += ["-af", ",".join(filters), "-t", f"{seconds:.4f}", "-ar", "48000", "-ac", "2", str(out)]
+    # H3 checks the reference length even for clips shorter than two seconds.
+    # Trim at the scene boundary first so padding never borrows the next lyric.
+    reference_seconds = max(seconds, MIN_SECONDS)
+    filters.extend((f"atrim=duration={seconds:.4f}", f"apad=whole_dur={reference_seconds:.4f}"))
+    argv += ["-af", ",".join(filters), "-t", f"{reference_seconds:.4f}", "-ar", "48000", "-ac", "2", str(out)]
     try:
         done = subprocess.run(argv, capture_output=True, timeout=120)
     except (OSError, subprocess.SubprocessError):

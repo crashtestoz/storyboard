@@ -69,6 +69,7 @@ _LABELS = (
 _LABEL_LINE = re.compile(r"^\s*([A-Za-z][A-Za-z &/]{2,40}?)\s*:\s*(.*)$", re.S)
 _TAG = re.compile(r"@([A-Za-z0-9_-]+)")
 _SHOT_MARK = re.compile(r"\[Shot (\d+)\]")
+_ACCENT_TIME = re.compile(r"\[([0-9]{1,2}):([0-5][0-9])(?:\.([0-9]{1,3}))?\]\s+(.+)")
 
 
 def set_format(value: Any) -> None:
@@ -305,6 +306,11 @@ def build(shot: dict, project: dict) -> str:
         tail.extend(_speech(shot, project, cast, speaker, who, line, clones, aloud,
                             speaker_on_screen, chained, sings, instrumental))
 
+    accents = shot.get("soundNote") or ""
+    if not (sings or instrumental):
+        accents, timed_accents = _sound_accents(accents, int(shot.get("frames") or 0))
+        tail.extend(timed_accents)
+
     if _SHOT_MARK.search(body):
         # The prompt already lays out its own shots: keep them, one per line.
         body = re.sub(r"\s*(\[Shot \d+\])", r"\n\1", body).strip()
@@ -320,7 +326,7 @@ def build(shot: dict, project: dict) -> str:
 
     soundscape = " ".join(_sentence(p) for p in (
         _one_line(project.get("soundscape") or "") if project.get("soundscapeInShots", True) else "",
-        _one_line(shot.get("soundNote") or ""),
+        _one_line(accents),
     ) if p) or "Natural ambience of the place and the physical sounds of the actions shown."
     music = ("N/A" if vb.no_music_in_shots(project)
              else "Only the music the soundscape above describes, if any.")
@@ -450,7 +456,7 @@ def _speech(shot, project, cast, speaker, who, line, clones, aloud,
         # would otherwise have the singer mouthing through the opening.
         late = _line_start(shot, int(shot.get("frames") or 0) / FPS)
         if late:
-            out = [f"During the first {late:.1f} seconds of the video the song in <Audio 1> has no lead vocal: "
+            out = [f"During the first {late:g} seconds of the video the song in <Audio 1> has no lead vocal: "
                    f"{talker} keeps lips closed and does not sing.",
                    f"From about 00:{late:06.3f} to the end, {talker} (S1) sings the lead vocal of <Audio 1>, lips "
                    f"and jaw forming every word exactly in time with the song: <d>[{language}] {line}</d>"]
@@ -496,7 +502,7 @@ def _speech(shot, project, cast, speaker, who, line, clones, aloud,
     late = _line_start(shot, clip)
     if late:
         lead_in = late
-        out.append(f"Nobody speaks during the first {late:.0f} seconds of the video.")
+        out.append(f"Nobody speaks during the first {late:g} seconds of the video.")
     when = f"At about 00:{lead_in:06.3f}, " if lead_in else ""
     out.append(f"{when}{talker} (S1) {verb}: <d>[{language}] {line}</d>")
     silent = [who(c) for c in cast if c is not speaker]
@@ -516,11 +522,34 @@ def _speech(shot, project, cast, speaker, who, line, clones, aloud,
 def _line_start(shot: dict, clip: float) -> float:
     """The shot's own start time for its line (``dialogueAt``, seconds), or
     0 when it has none or the time does not fall inside the clip."""
-    try:
-        at = float(shot.get("dialogueAt") or 0)
-    except (TypeError, ValueError):
-        return 0.0
+    from ..length_estimate import dialogue_start
+    at = dialogue_start(shot)
     return at if clip and 0 < at < clip else 0.0
+
+
+def _sound_accents(text: str, frames: int) -> tuple[str, list[str]]:
+    """Separate ongoing ambience from events timed from the first render frame."""
+    from ..length_estimate import FPS
+
+    untimed = []
+    events = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        match = _ACCENT_TIME.fullmatch(line)
+        if not match:
+            untimed.append(line)
+            continue
+        minutes, seconds, fraction, description = match.groups()
+        millis = (int(minutes) * 60 + int(seconds)) * 1000 + int((fraction or "").ljust(3, "0"))
+        if frames and millis * FPS < frames * 1000:
+            events.append((millis, _sentence(_one_line(description))))
+        else:
+            untimed.append(description)
+    events.sort(key=lambda event: event[0])
+    return " ".join(untimed), [
+        f"At about {at // 60_000:02d}:{at % 60_000 // 1000:02d}.{at % 1000:03d}, {description}"
+        for at, description in events
+    ]
 
 
 def _describe_unpictured(ch: dict) -> str:

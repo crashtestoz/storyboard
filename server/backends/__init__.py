@@ -44,6 +44,9 @@ def build_backend(kind: str, *, vpipe_binary: Path, workspace: Path,
                            workspace=workspace, options=h3c_options)
     else:
         raise ValueError(f"unknown backend: {kind!r} (expected one of {BACKEND_IDS})")
+    from .. import song_sync
+    from .vpipe_backend import H3_FRAME_RULE
+    song_sync.set_h3_rule(H3_FRAME_RULE if kind == "vpipe" else None)
     adapters = {}; masked_turbo = ''; tools_python = ''
     if project_root is not None:
         try:

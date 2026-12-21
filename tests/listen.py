@@ -119,9 +119,9 @@ class Report(unittest.TestCase):
 
     def test_scenes_come_from_the_board_end_to_end(self):
         board = default_board("Song")
-        board["shots"] = [dict(default_shot(board["defaults"]), frames=120, title="A"),
-                          dict(default_shot(board["defaults"]), frames=120, trimOut=1.0, crossfadeSeconds=1.0, title="B"),
-                          dict(default_shot(board["defaults"]), frames=48, title="C")]
+        board["shots"] = [dict(default_shot(board["defaults"]), frames=124, trimOut=4/24, title="A"),
+                          dict(default_shot(board["defaults"]), frames=124, trimOut=1 + 4/24, crossfadeSeconds=1.0, title="B"),
+                          dict(default_shot(board["defaults"]), frames=56, trimOut=8/24, title="C")]
         self.assertEqual([(s["start"], s["end"]) for s in listen.scenes_of(board)],
                          [(0.0, 5.0), (5.0, 9.0), (9.0, 11.0)])
 
@@ -202,7 +202,7 @@ class ListeningTurn(unittest.TestCase):
         self.dir = Path(self.tmp.name)
         (self.dir / "song.mp3").write_bytes(b"x")
         self.board = default_board("Jazz")
-        self.board["shots"] = [dict(default_shot(self.board["defaults"]), frames=120, title="Intro")]
+        self.board["shots"] = [dict(default_shot(self.board["defaults"]), frames=124, trimOut=4/24, title="Intro")]
         self.board["assembly"] = {"backgroundAudio": {"path": "song.mp3"}}
         self.ok = {"ok": True, "python": sys.executable, "models": "", "message": ""}
 

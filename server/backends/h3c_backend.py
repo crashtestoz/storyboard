@@ -48,6 +48,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from .. import h3_inputs
 from .base import (
     Check,
     FrameRule,
@@ -61,6 +62,7 @@ from .vpipe_backend import (
     ALL_RESOLUTIONS,
     H3_SIZE_ALIGN,
     VpipeBackend,
+    _align_up,
     _denoise_eta_seconds,
     _effective_video_model,
     _overall,
@@ -242,7 +244,10 @@ class H3cBackend(VpipeBackend):
                 "MiniMax H3 only. Set the video engine to Automatic (MiniMax "
                 "H3) in Settings, or use an mflux engine for stills."
             )
-        spec = super().prepare(shot, project, paths)
+        transformer, reason = h3_inputs.route(shot, project)
+        spec = super().prepare(shot, project, paths, transformer=transformer)
+        if reason:
+            spec.summary += " · " + reason
         # Kept apart from vpipe's measurements of the same model id: the
         # runtime-plausible check compares against these, and the two engines
         # run at very different speeds.
@@ -257,6 +262,13 @@ class H3cBackend(VpipeBackend):
         job = json.loads(spec_path.read_text())
         turbo = self._turbo()
         use = bool(turbo and job.get("references") and spec.payload.get("draft"))
+        # Only resize after the reference list confirms the baked checkpoint
+        # will run. Sketch already has its own geometry and temporal sampling.
+        if use and not spec.payload["sketch"] and (project.get("defaults") or {}).get("halfTurbo"):
+            old_size = f"{job['width']}x{job['height']}"
+            for axis in ("width", "height"):
+                job[axis] = spec.payload[axis] = _align_up(job[axis] // 2, H3_SIZE_ALIGN)
+            spec.summary = spec.summary.replace(old_size, f"{job['width']}x{job['height']}")
         job["turbo"] = use
         spec_path.write_text(json.dumps(job, indent=2) + "\n")
         if use:
@@ -285,9 +297,12 @@ class H3cBackend(VpipeBackend):
         self._check_geometry(w, h, frames)
         anchors: dict[str, str] = {}
         for key, flag in (("startRef", "first"), ("endRef", "last")):
-            src = _ref_source(shot.get(key), paths)
-            if not src:
+            ref = shot.get(key)
+            if not ref:
                 continue
+            src = _ref_source(ref, paths)
+            if not src:
+                raise ValueError(f"Unresolved {flag} frame. Render its source first.")
             if sketch:
                 src = _sketchify_ref(src, paths.abs_dir / "sketch-refs")
             anchors[flag] = src
@@ -418,6 +433,10 @@ class H3cBackend(VpipeBackend):
         should_cancel: Callable[[], bool],
     ) -> RunResult:
         job = json.loads(Path(spec.payload["spec_path"]).read_text())
+        if job.get("firstFrame"):
+            # Native H3 stretches its first image. Cover and centre-crop
+            # instead, matching its last-frame preprocessing.
+            job["firstFrame"] = _fit_first_frame(job)
         argv = self.argv(job)
         result = RunResult(started_at=time.time())
         if job.get("framesDir"):
@@ -572,6 +591,21 @@ class H3cBackend(VpipeBackend):
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
+
+def _fit_first_frame(job: dict) -> str:
+    src = job["firstFrame"]
+    w, h = job["width"], job["height"]
+    dest = Path(job["output"]).with_name("shot.first-frame.png")
+    if Path(src).resolve() == dest.resolve():
+        return src
+    result = subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-i", src, "-frames:v", "1",
+        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1",
+        str(dest)], capture_output=True, text=True, timeout=60)
+    if result.returncode:
+        raise ValueError(f"Cannot fit the native start frame: {result.stderr.strip()}")
+    return str(dest)
+
 
 def _classify_ref(path: str) -> dict[str, str]:
     """The h3 flag that matches a reference's media type.

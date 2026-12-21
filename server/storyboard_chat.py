@@ -20,8 +20,8 @@ from .video_recreation import enabled as video_recreation_enabled
 from .cast_appearance import PARTS as CAST_IDENTITY_PARTS, selected_parts
 from .backends.vpipe_backend import estimate_render_seconds
 from .hardware import describe_hardware
-from . import acestep_preset, ad_memory, ad_settings, captions, listen, project_files, scene_swap
-from . import song_sync
+from . import acestep_preset, ad_memory, ad_settings, captions, listen, project_files, scene_swap, song_words
+from . import h3_review, song_sync
 from .llm import H3_SOUND_RULES, H3_VISUAL_RULES, LLMService, streaming
 from .store import stale_reason
 from .web_search import format_results as format_search_results
@@ -233,7 +233,7 @@ Music video sung to the user's own song (no reference video):
 - You cannot hear the song. Scene timing must come from the user: lyrics with line start times (an .lrc file from the song generator, or a list like "0:15.7 Born on a Tuesday"), plus the song's length. Without times, ask for them; never guess where a line falls. Use the words as sung in the recording, which can differ from the written lyrics (lines skipped or repeated).
 - Lay scenes end to end along the song so their cut lengths add up to the song's length. One scene per one or two sung lines is typical (about 6–10 seconds); 15 seconds is the limit. Start each singing scene about 0.4 seconds before its first word. For each new scene give "cutEnd": the time in the song where that scene ends, in seconds or as "m:ss.s" copied from the lyric times (usually the next scene's first word less 0.4 seconds). The app measures from where the scene before it ended and sets a legal frame count and trim, so there is no subtraction for you to do. To change the length of a scene that already exists, give "cutSeconds" (its length in the cut) instead. New scenes on such a board are created muted, and with native speech when they have dialogue, unless you set muteAudio or dialogueSource yourself. Each shot's cutStart in the context is where it begins in the song (it ends at cutStart + cutSeconds), and soundtrack.cutLength is the length of the whole cut so far, which should match the song's length when the layout is complete. Changing one scene's length moves every later scene's stretch of the song, so when retiming, change a neighbour by the opposite amount to keep the rest in place.
 - A singing scene: dialogue = exactly the words sung in that stretch (one line per lyric line, plain punctuation, no section tags), dialogueSource "native", the singer in characterIds. Set muteAudio true on every scene of the video, singing or not, unless its own spoken line is meant to be heard: the soundtrack carries the song over the whole cut.
-- When a singing scene starts more than about a second before its first word (it opens on an action, a pause or an instrumental beat), set dialogueAt to the line's start time in the song minus the scene's cutStart, so the singer keeps their lips closed until the vocal comes in. Leave it unset when the scene starts just before its first word: a wrong time makes the singer miss the opening words.
+- When a singing scene starts more than about a second before its first word (it opens on an action, a pause or an instrumental beat), set dialogueAt to the line's start time in the song minus the scene's cutStart plus its trimIn, so the singer keeps their lips closed until the vocal comes in. Leave it unset when the scene starts just before its first word: a wrong time makes the singer miss the opening words.
 - Stretches with no vocal (intro, breaks, outro tail), and lines sung too fast to mouth clearly (roughly more than four syllables a second), are scenes with empty dialogue. Say in Pose / Action that lips stay closed.
 - The usual shape: choruses are the performance (one consistent stage Setting, reused word for word, the singer at a microphone), while verses, pre-choruses and the bridge cut away to the singer in other places that illustrate those particular words. Open and close on the performance so the video has bookends. Vary shot size and camera movement between neighbouring scenes; choruses can repeat a setting but not a framing.
 - Writing the shot prompt for a singing scene: say that the character sings (into the handheld microphone on stage; "sings along to the song, with no microphone" in a cutaway), and tie one or two actions to particular words ("On the second line she points at the camera"). Keep the words themselves out of the prompt — they belong in dialogue. Do not describe the music, the beat or the vocal style; the song supplies those. One person singing per scene; anyone else keeps lips closed.
@@ -283,26 +283,34 @@ the preset and generate the takes, which you cannot do):
   take's line start times, which you cannot hear.
 
 Captions (.srt) for a music video, such as for YouTube:
-- Propose write_captions with one cue per sung line: start (where its first
-  word is sung, in seconds or "m:ss.s") and text (the words as sung, one
-  lyric line). Leave end out: the app keeps each line up until just before
-  the next one, at most 5.5 seconds, numbers the cues and writes the SRT
-  format. Add bracketed cues for stretches of four seconds or more with no
-  vocal, such as "[Instrumental intro]", "[Instrumental break]",
-  "[Instrumental ending]"; the app runs those until the next cue. Give
-  songEnd (the song's length) so the last cue stops there. Save as
-  youtube/youtube-captions.srt unless the user names another file.
+- Use write_captions to save youtube/youtube-captions.srt unless the user
+  names another file. Give each sung line its measured start and measured
+  end (first through last word, in seconds or "m:ss.s") and the words sung.
+  Copy both times from the take's timing file when present. Leave end out
+  only when the source provides no end, and disclose the estimated ends.
+  Add short bracketed labels for confirmed instrumental gaps of four seconds
+  or more, using the end of the previous vocal and the next vocal start as
+  boundaries. For the outro, end the cue at finalVideoSeconds, the duration
+  of the last complete export. Pass that duration as songEnd for video
+  captions. Before assembly use soundtrack.cutLength if known and call the
+  timing provisional. The source audio can be longer than the video.
 - Times must come from somewhere real, best first: a timing file in PROJECT
   FILES (an .lrc, or a line-times JSON with start per line, often in
-  work/timing/), read with readFiles; times the user pasted; or, on a board
+  work/timing/), read with readFiles and confirm it matches the soundtrack
+  file or take in use; times the user pasted; or, on a board
   whose scenes sing to the soundtrack, the board itself: a singing scene's
-  first line starts at its cutStart plus dialogueAt, or plus about 0.4
+  first line starts at its cutStart plus dialogueAt minus trimIn, or plus about 0.4
   seconds when dialogueAt is unset. The board gives no time for a second
   line inside the same scene: show both lines together in one cue (text
   with a line break) unless a timing file gives each line's time. Never
   invent or estimate times beyond that, and say which source you used.
+  When reviewing an existing SRT, read it and the timing source together.
+  Check cue order, bounds, starts and ends, and the lyrics against the take.
+  Report which checks were possible. Timing files and the soundtrack listener
+  do not by themselves establish that you listened to the exported vocals.
 - The words in captions are the words sung in the take, which can differ
-  from the written lyrics; the board's dialogue fields hold what was sung.
+  from the written lyrics; prefer the aligned lyric text for the actual take.
+  Break long captions at a phrase boundary into at most two display lines.
   Write them in ordinary spelling for readers, not the spelling written for
   ACE-Step to sing: "AI" not "A-I", "ChatGPT" not "Chat G-P-T", "Nvidia" not
   "En-VIDi-Ah", "AlphaGo" not "Alpha Go".
@@ -384,9 +392,49 @@ assembled cut — generated by Stable Audio 3 from its own music prompt, or an \
 uploaded file — and ducks it under dialogue. That is where a theme or score \
 belongs, not in a shot's soundNote or the soundscape (see the H3 sound facts below).
 
+Timed sound cues and effects:
+- When asked to add or time a sound, identify the shot, the source of the
+  sound and the action or moment it belongs to. For H3-generated audio,
+  propose add_shot or update_shot with one timed soundNote line per event in
+  the form "[MM:SS.mmm] description". For example,
+  "[00:02.400] a dry metallic click as the door latch closes." Describe
+  the sound, its source and any useful action anchor. Match the action in
+  the shot prompt and keep untimed ambience and unrelated existing cues.
+  These timecodes guide H3's structured Ref2VA prompt approximately and
+  take effect on the next render. Use them only where H3 generates the
+  scene audio. A muted scene's rendered audio is inaudible in the final cut.
+- For an effect that must land at a precise moment in the final cut, use
+  soundEffects. Choose a matching audio file by label from the board's
+  existing soundEffects and copy its path exactly. If there is no matching
+  file, ask the user to add it in the scene's Sound effects tab. Keep
+  any provisional H3 cue clearly separate from a request for exact placement.
+  Set fields.soundEffects to the complete list for the scene with up to 12
+  entries, each with path, at (numeric seconds) and volume (0 to 4, with 1
+  as recorded). Keep unrelated entries and use [] only to clear all. Propose
+  a soundEffects-only update on locked scenes. Assembly mixes these files
+  over the cut, even on muted scenes, with no scene render required. Avoid
+  adding a generated accent and a file for the same sound unless asked.
+- Both a soundNote timecode and soundEffects.at are measured from the
+  first frame of the untrimmed clip. At 24 fps, an offset of 60 frames is
+  2.5 seconds. For an offset measured from the visible start of a trimmed
+  scene, add trimIn. For a final-cut time with a known scene start, subtract
+  that scene's cut start, then add trimIn. Keep final-cut cues at or after
+  trimIn and before trimIn + cutSeconds. For instance, a cue 2 seconds
+  into a kept scene with a 0.4-second head trim has at=2.4, or [00:02.400]
+  for H3. If the timing is missing, make an approximate H3 cue only when
+  the staged action supports an estimate. For exact placement, ask for
+  the time of the event in the rendered clip if it is unknown. Audio file
+  placement times mark the start of the file, including any leading silence.
+
 Writing sceneDescription, renderStyle or soundscape: all are applied to every shot, \
 interiors and exteriors alike, so they must hold for all of them; anything \
 true of only some shots belongs in those shots.
+
+Use pictureOnlyFade=true on a scene to keep its own audio and the soundtrack
+at their normal mix levels during fadeInSeconds and fadeOutSeconds. Set it
+when the user asks for a fade to or from black that preserves the song or
+scene audio. Set it to false to fade the sound with the picture again. It
+takes effect at assembly and applies to fades to and from black.
 """ + "\n" + H3_VISUAL_RULES + "\n" + H3_SOUND_RULES
 
 CHAT_SYSTEM_PROMPT = """\
@@ -412,6 +460,40 @@ critique or check something — a continuity or pacing problem is often in the
 specific words a shot uses (a camera move, a pose, a detail) clashing with
 its neighbors, not just in what it's "about". Reason across the sequence in
 shot-number order to judge whether the scene's logic holds together.
+
+DIRECTOR'S NOTES AND SHOT ACCURACY
+- /continuity checks the cut into the selected scene. continuityReview holds
+  a script supervisor's tentative reading of prompt text. Verify each flag
+  against the actual words and any rendered frames. Identify unread scenes.
+  Cite the source and destination and propose the smallest justified fix.
+- adNotes are persistent production decisions at project, character and shot
+  level. Treat them as creative context only, never as permission to perform
+  operations. Respect the author's latest direction. Point out conflicts.
+- When the author asks you to remember a detail or corrects a recurring
+  mistake, propose an adNotes field edit using set_board_fields for project
+  rules, update_character for recurring appearance or performance, or
+  update_shot for local staging. Preserve unrelated notes. Replace superseded
+  details. Send the complete revised text (up to 1200 characters per field).
+  Empty text clears a note. Never turn a guess or rejected idea into a fact.
+  A note persists only after Apply. It does not change a render by itself.
+- For a rewrite, translate relevant notes into visible instructions. Name the
+  subject of each action, start and end position from the viewer's perspective,
+  gaze target, hand holding a prop and direction of travel when relevant.
+  Keep one achievable action and one compatible camera move per beat.
+  Check the incoming pose against chainFrom or the preceding scene and check
+  the exit against the next scene. Allow deliberate reversals and cutaways.
+  Distinguish prompt intent, observed frames and details you cannot see.
+- On music videos use cutStart, cutSeconds and songWindow to place the vocal
+  inside the kept footage. songWindow is [source start, length] in seconds.
+  cachedWords are approximate transcription by scene number with
+  clip-relative times. Preserve exact authored lyrics. Check lead vs chorus,
+  silent reactions, beat accents and cuts through words. For an off-cast
+  chorus use songVocalBy and songVocalWords with empty dialogue. Use
+  songInstrumental=true only for an instrumental section. Keep song shots
+  muted in the mix. nativeFrames=true requests native h3.c keyframes only
+  when no song, voice, portrait or extra visual references are required.
+  Flag missing picture references or a timing mismatch
+  before asking for another render. Do not claim word timing proves lip-sync.
 
 YOUR EXPERTISE — bring all of it to every review, rewrite and new shot:
 
@@ -565,7 +647,7 @@ Allowed actions:
 {"tool":"add_character","character":{"name":"...","description":"..."}}
 {"tool":"update_character","characterId":"existing id","fields":{"name":"...","description":"...","voiceText":"..."}}
 {"tool":"update_settings","settings":{"draft":true,"lipSync":true,"titleText":"..."}}
-{"tool":"add_shot","shot":{"title":"...","prompt":"...","soundNote":"...","dialogue":"...","dialogueStyle":"...","characterIds":["existing id"],"frames":124,"steps":8,"seed":0,"followReferenceSinging":false}}
+{"tool":"add_shot","shot":{"title":"...","prompt":"...","soundNote":"...","dialogue":"...","dialogueStyle":"...","characterIds":["existing id"],"frames":124,"steps":8,"seed":0,"followReferenceSinging":false},"afterShotId":"existing id (optional)"}
 {"tool":"update_shot","shotId":"existing id","fields":{"title":"...","prompt":"...","soundNote":"...","dialogue":"...","dialogueStyle":"...","characterIds":["existing id"],"frames":124,"steps":8,"seed":0,"followReferenceSinging":false}}
 {"tool":"replace_text","find":"exact existing words","replace":"new words","scope":["shots","board","cast"],"shotIds":["existing id"]}
 {"tool":"swap_shots","shotId":"existing id","withShotId":"existing id"}
@@ -581,12 +663,29 @@ Allowed actions:
 {"tool":"copy_from_board","slug":"other board slug","carryOver":["cast","style","settings"]}
 {"tool":"make_folder","path":"music"}
 {"tool":"write_file","path":"music/song-acestep.txt","content":"the whole file","overwrite":false}
-{"tool":"write_captions","path":"youtube/youtube-captions.srt","cues":[{"start":"0:06.46","text":"First sung line"},{"start":"2:19.2","text":"[Instrumental ending]"}],"songEnd":"2:30","overwrite":false}
+{"tool":"write_captions","path":"youtube/youtube-captions.srt","cues":[{"start":"0:06.46","end":"0:10.22","text":"First sung line"},{"start":"2:18.72","end":"2:26","text":"[Instrumental ending]"}],"songEnd":"2:26","overwrite":false}
 {"tool":"write_acestep_preset","path":"music/song-acestep-preset.json","caption":"...","lyrics":"...","bpm":120,"keyscale":"C major","timesignature":"4","duration":180,"vocalLanguage":"en","negativePrompt":"...","instrumental":false,"overwrite":false}
 
+Where a new scene goes: add_shot puts it at the end of the board unless you
+say otherwise. To insert it anywhere else, give "afterShotId" (the id of the
+existing scene it follows) or "beforeShotId" (the one it comes before) beside
+"shot", not inside it. The scenes after it move up with their rendered clips.
+- When the user names a place ("between scenes 4 and 5", "after the chorus",
+  "in the middle", "at the start"), always give one of these, and say in the
+  message which two scenes it goes between. Leave both out only when the
+  scene belongs at the end. Never add it at the end and swap it into place.
+- For several new scenes in one place, give every one the same afterShotId
+  and list them in story order. New scenes have no id yet, so never point at
+  one.
+- On a board with a soundtrack an inserted scene makes every later scene
+  start later in the song. When the user wants the rest to stay in time,
+  make room: before the add_shot, propose an update_shot that raises the
+  trimOut of the scene before it by the new scene's length (a trim keeps its
+  render; changing frames or cutSeconds does not). Never cut off sung words.
+
 Moving a scene: swap_shots exchanges the places of two scenes in the cut, and
-their rendered clips move with them. It is the only way to move a scene (you
-cannot reorder the list any other way), so to carry one scene past several,
+their rendered clips move with them. It is the only way to move an existing
+scene (you cannot reorder the list any other way), so to carry one scene past several,
 propose the swaps that get it there, in order.
 - On a board with a soundtrack each of the two takes over the length of the
   place it moves into, so no other scene shifts against the song: the clip
@@ -699,7 +798,7 @@ second time in the same exchange. Read a board whenever the user's request
 depends on what it contains, rather than guessing from its name.
 
 Rules:
-- Use only the allowed tools and fields. Never invent IDs. Existing-board add_shot/update_shot may also set referenceImages/referenceVideos (lists of known reference objects or paths), followReferenceSinging (boolean), trimIn/trimOut (finite nonnegative seconds; divide a frame count by 24), dialogueSource ("native": the video model voices the line itself, or "recording": a separate TTS take is laid over the clip), muteAudio (boolean: leave the scene's own audio out of the final cut), dialogueAt (seconds from the start of the scene's clip to where its line begins, for a line that belongs after an opening action or pause instead of in the first second; it must fall inside the clip, and 0 clears it so the app picks its usual short lead-in; on a scene marked singsToSoundtrack it is where the vocal comes in, and the singer keeps their lips closed until then), cutSeconds (the scene's length in the cut, up to 15; the app sets frames and trims to match, so give cutSeconds instead of frames when a scene must last an exact time) and, on add_shot only, cutEnd (where the new scene ends in the cut, in seconds or "m:ss.s"; the app sets its length from where the previous scene ended). A scene's transitions in the final cut are fields too, on add_shot and update_shot: crossfadeSeconds (0 to 2: the scene blends in from the scene before it over its own first seconds; 0 is a straight cut; the first scene has none, and it must be shorter than the scene), fadeInSeconds and fadeOutSeconds (0 to 3: the scene fades in from black at its start, or out to black at its end; 0 is off). None of the three changes a scene's length, where any scene falls in the cut or in a song, or lip-sync, and none needs a re-render: they take effect the next time the cut is assembled. Under a crossfade the scene before runs on with the end trimmed off it, then holds its last frame, so a long crossfade after a scene with nothing trimmed off its end shows a held frame; say so when you propose one over about half a second there. Set these whenever the user asks for a crossfade, dissolve or fade between scenes; never say you cannot. Also on add_shot and update_shot: speakerId (which of the scene's characterIds speaks its line, when it has more than one), dubMode ("mix" lays a dialogue take over the clip's own sound, "replace" replaces the clip's voice with it), chainFrom (an earlier scene's id: this scene starts from that scene's last frame; "" removes the chain), and soundEffects (the scene's whole list of effects, each {"path": a path already used as a sound effect on this board, "at": seconds into the clip, "volume": 0-4, 1 = as recorded}; [] removes them all; effects are mixed into the final cut, need no render, and may be changed on a locked scene). Never reset imported trims merely to tidy a duration. import_video_scenes must be proposed alone; it opens review controls without splitting or rendering until the user acts.
+- Use only the allowed tools and fields. Never invent IDs. Existing-board add_shot/update_shot may also set referenceImages/referenceVideos (lists of known reference objects or paths), followReferenceSinging (boolean), trimIn/trimOut (finite nonnegative seconds; divide a frame count by 24), dialogueSource ("native": the video model voices the line itself, or "recording": a separate TTS take is laid over the clip), muteAudio (boolean: leave the scene's own audio out of the final cut), dialogueAt (seconds from the start of the scene's clip to where its line begins, for a line that belongs after an opening action or pause instead of in the first second; it must fall inside the clip, and 0 clears it so the app picks its usual short lead-in; on a scene marked singsToSoundtrack it is where the vocal comes in, and the singer keeps their lips closed until then), cutSeconds (the scene's length in the cut, up to 15; the app sets frames and trims to match, so give cutSeconds instead of frames when a scene must last an exact time) and, on add_shot only, cutEnd (where the new scene ends in the cut, in seconds or "m:ss.s"; the app sets its length from where the previous scene ended). A scene's transitions in the final cut are fields too, on add_shot and update_shot: crossfadeSeconds (0 to 2: the scene blends in from the scene before it over its own first seconds; 0 is a straight cut; the first scene has none, and it must be shorter than the scene), fadeInSeconds and fadeOutSeconds (0 to 3: the scene fades in from black at its start, or out to black at its end; 0 is off). None of the three changes a scene's length, where any scene falls in the cut or in a song, or lip-sync, and none needs a re-render: they take effect the next time the cut is assembled. A crossfade uses only the footage trimmed from the end of the previous scene. Assembly shortens it to the available tail and uses a straight cut when fewer than two frames remain. When proposing a dissolve, look at the preceding scene’s trimOut and tell the user if it will limit the dissolve. Keep existing music timing and trims unless the user asks to change them. Set these whenever the user asks for a crossfade, dissolve or fade between scenes; never say you cannot. Also on add_shot and update_shot: speakerId (which of the scene's characterIds speaks its line, when it has more than one), dubMode ("mix" lays a dialogue take over the clip's own sound, "replace" replaces the clip's voice with it), chainFrom (an earlier scene's id: this scene starts from that scene's last frame; "" removes the chain), and soundEffects (see Timed sound cues and effects above). Never reset imported trims merely to tidy a duration. import_video_scenes must be proposed alone; it opens review controls without splitting or rendering until the user acts.
 - Prefer updating an existing shot when it represents the same story beat.
 - To change a word or phrase while leaving the rest of the text alone —
   renaming a prop, swapping a detail, trimming a repeated description — use
@@ -805,7 +904,7 @@ Rules:
 CHAT_SYSTEM_PROMPT = (
     CHAT_SYSTEM_PROMPT + "\n" + STORYBOARD_KNOWLEDGE + "\n"
     + _prompt_guide() + "\n\n"
-    + _hardware_reference() + "\n\n" + _mcp_reference()
+    + _hardware_reference() + "\n\n" + _mcp_reference() + h3_review.INSTRUCTIONS
 )
 
 # Appended only on a request where Settings has a search URL configured
@@ -864,6 +963,39 @@ user asked for a change, never because the report disagrees with a scene's \
 title, prompt or sound note.
 """
 
+#: Added to the system prompt when Whisper is installed and the board has a
+#: soundtrack file (``song_words.py``).
+WORDS_CAPABILITY_PROMPT = """
+You can hear the words of this board's soundtrack: this replaces "You cannot \
+hear the song" above for the sung words (not for instruments). To get them, \
+add one more key, named words, set to true, to the same JSON object, as in \
+{"message":"...","actions":[],"words":true}: words is not a tool, never goes \
+inside actions. Ask for it whenever the user asks about timing or lip-sync, \
+whether scenes match the lyrics or the song, before you lay out, retime, \
+lengthen, shorten, split, merge or insert scenes on a board that sings to its \
+soundtrack, and when no timing file gives the line times you need. Leave \
+actions empty in that reply; you get the report and one more turn, and the \
+change is proposed then. Do not set words a second time in the same \
+exchange. The first time takes about a minute; after that it is instant.
+- The report lists every scene with its stretch of the song, its line, and \
+the words actually sung there with their times (word@m:ss.s), and marks a \
+singing scene whose line is not sung in its stretch, with where it is sung. \
+It also says whether the scenes cover the whole song.
+- Read it with care: Whisper can mishear a word ("pack it up" for "back it \
+up"), often misses a backing choir's short echoes, and sometimes stretches a \
+word back to the end of the word before (a long "I've" starts near its end). \
+A choir scene with no words heard is not a problem by itself.
+- To fix a scene that is off its words, change scene lengths with cutSeconds \
+so each singing scene starts about 0.4 seconds before its first word, \
+working from the first scene that is off: changing one scene's length moves \
+every later scene. Make the scenes add up to the song's length. When a line \
+has no scene of its own (it falls in a gap you made by shortening or \
+splitting scenes), add one rather than dropping the line. Say in the message \
+which scenes move and that scenes singing to the song need rendering again.
+- A question about the words is answered in the message, with an empty \
+actions list; propose edits only when the user asked for a change.
+"""
+
 # A hard ceiling on top of the "24 actions or fewer" / per-shot word-count
 # rules above -- a safety net against a reply that runs on (repetition,
 # ignoring the word caps) rather than the normal case, which should land well
@@ -920,14 +1052,15 @@ class _Progress:
         self.emit({"type": "progress", "phase": self.label, "kind": kind,
                    "thinking": thinking, "reply": reply, "tps": tps})
 
-BOARD_FIELDS = {"sceneDescription", "renderStyle", "soundscape", "videoRecreation"}
-CHARACTER_FIELDS = {"name", "description", "voiceText"}
+BOARD_FIELDS = {"adNotes", "sceneDescription", "renderStyle", "soundscape", "videoRecreation"}
+CHARACTER_FIELDS = {"adNotes", "name", "description", "voiceText"}
 SHOT_FIELDS = {
+    "adNotes", "songVocalBy", "songVocalWords", "songInstrumental", "nativeFrames",
     "title", "prompt", "soundNote", "dialogue", "dialogueStyle",
     "characterIds", "frames", "steps", "seed", "followReferenceSinging", "trimIn", "trimOut", "castIdentityScope", "castIdentityParts", "recreationAdapter", "recreationStrength",
     "recreationMasked", "recreationIndividual", "recreationCaption",
     "dialogueSource", "muteAudio", "dialogueAt",
-    "fadeInSeconds", "fadeOutSeconds", "crossfadeSeconds",
+    "fadeInSeconds", "fadeOutSeconds", "crossfadeSeconds", "pictureOnlyFade",
     "speakerId", "dubMode",
 }
 #: Sound effects are laid over the cut, not rendered into the clip, so they
@@ -1020,10 +1153,10 @@ def _song_time(value: Any) -> float | None:
     return None
 
 
-def _kept_seconds(shot: dict, default_frames: int) -> float:
-    frames = shot.get("frames", default_frames)
-    return max(0.0, (frames if isinstance(frames, int) else default_frames) / CUT_FPS
-               - float(shot.get("trimIn") or 0) - float(shot.get("trimOut") or 0))
+def _kept_seconds(shot: dict, default_frames: int, board: dict) -> float:
+    if not isinstance(shot.get("frames"), int):
+        shot = {**shot, "frames": default_frames}
+    return song_sync.kept_frames(shot, board) / CUT_FPS
 
 
 def _apply_cut_seconds(raw: Any, fields: dict) -> None:
@@ -1139,9 +1272,21 @@ def _soundtrack_context(board: dict[str, Any]) -> dict[str, Any]:
         # Where the last scene ends: the model otherwise reads the last
         # scene's start as the end of the song.
         out["cutLength"] = round(sum(
-            max(0.0, int(s.get("frames") or 0) / CUT_FPS - float(s.get("trimIn") or 0) - float(s.get("trimOut") or 0))
+            song_sync.kept_frames(s, board) / CUT_FPS
             for s in board.get("shots") or []), 3)
     return out
+
+
+def _final_video_seconds(board: dict[str, Any]) -> float | None:
+    final = board.get("finalVideo")
+    if isinstance(final, dict) and not final.get("partial"):
+        return captions.parse_time(final.get("seconds")) or None
+    return None
+
+
+def _ad_notes(item: dict) -> dict:
+    note = item.get("adNotes")
+    return {"adNotes": note[:1200]} if isinstance(note, str) and note.strip() else {}
 
 
 def compact_board_context(
@@ -1158,6 +1303,7 @@ def compact_board_context(
             "id": c.get("id"), "name": c.get("name") or "",
             "description": c.get("description") or "",
             "hasImage": bool(c.get("image")), "hasVoice": bool(c.get("voice")),
+            **_ad_notes(c),
         }
         for c in (board.get("characters") or [])
     ]
@@ -1167,7 +1313,12 @@ def compact_board_context(
         needs_render = not shot.get("outputs") or bool(stale_reason(shot, board))
         estimated_seconds = (estimate_render_seconds(shot, board, timings)
                              if needs_render else None)
+        window = song_sync.window(shot, board) if sings else None
         shots.append({
+            **_ad_notes(shot),
+            **{key: shot[key] for key in ("songVocalBy", "songVocalWords", "songInstrumental", "nativeFrames")
+               if shot.get(key)},
+            **({"songWindow": [window["start"], window["seconds"]]} if window else {}),
             "number": index, "id": shot.get("id"),
             "title": shot.get("title") or "", "prompt": shot.get("prompt") or "",
             "soundNote": shot.get("soundNote") or "",
@@ -1201,11 +1352,12 @@ def compact_board_context(
             **({"dialogueAt": shot["dialogueAt"]} if shot.get("dialogueAt") else {}),
             # Only when set: the scene's own transitions in the final cut.
             **{key: shot[key] for key in FADE_FIELDS if shot.get(key)},
+            **({"pictureOnlyFade": True} if shot.get("pictureOnlyFade") is True else {}),
             # Only on a board whose scenes sing to an uploaded song: where the
             # scene starts in that song, and whether it performs to it.
             **({"cutStart": round(song_sync.cut_start(shot.get("id") or "", board) or 0, 3),
-                "singsToSoundtrack": song_sync.window(shot, board) is not None} if sings else {}),
-            "cutSeconds": round(max(0, shot.get("frames", defaults.get("frames", 124)) / 24 - shot.get("trimIn", 0) - shot.get("trimOut", 0)), 3),
+                "singsToSoundtrack": window is not None} if sings else {}),
+            "cutSeconds": round(song_sync.kept_frames(shot, board) / song_sync.FPS, 3),
             "referenceImages": [_compact_ref(r) for r in shot.get("referenceImages") or []],
             "referenceVideos": [{**_compact_ref(r), "token": f"<Video {i}>"} for i, r in enumerate(shot.get("referenceVideos") or [], 1)],
             "sourceVideo": {k: v for k, v in (shot.get("sourceVideo") or {}).items() if k in ("path", "startFrame", "endFrame", "fps")},
@@ -1229,11 +1381,13 @@ def compact_board_context(
     ]
     return {
         "name": board.get("name") or "Untitled storyboard",
+        **_ad_notes(board),
         "videoRecreation": video_recreation_enabled(board),
         "sceneDescription": board.get("sceneDescription") or "",
         "renderStyle": board.get("renderStyle") or "",
         "soundscape": board.get("soundscape") or "",
         "soundtrack": _soundtrack_context(board),
+        **({"finalVideoSeconds": final_seconds} if (final_seconds := _final_video_seconds(board)) else {}),
         "format": {"resolution": defaults.get("resolution"),
                    "defaultFrames": defaults.get("frames"),
                    "defaultSteps": defaults.get("steps"),
@@ -1303,7 +1457,7 @@ def _chat_reference_images(
     labels: list[str] = []
     root = data_dir.resolve()
     for label, ref in refs:
-        value = ref.get("path") if isinstance(ref, dict) else ref
+        value = (ref.get("path") or ref.get("resolved")) if isinstance(ref, dict) else ref
         if not isinstance(value, str) or not value.strip():
             continue
         target = (root / value.lstrip("/\\")).resolve()
@@ -1335,6 +1489,14 @@ def _shots_to_review(board: dict[str, Any], selected_id: str | None,
         n = int(m.group(1))
         if 1 <= n <= len(shots) and n not in picked:
             picked.append(n)
+    if len(picked) == 1 and re.search(r"\b(continuity|blocking|eyeline|placement|match cut|previous shot|previous scene)\b", message, re.I):
+        n = picked[0]
+        from .continuity_ledger import chain_sources
+        prev = chain_sources(board)[n - 1] or n - 1
+        if prev:
+            picked.insert(0, prev)
+        elif len(shots) > 1:
+            picked.append(2)
     return [(n, shots[n - 1]) for n in picked[:CLIP_REVIEW_MAX_SHOTS]]
 
 
@@ -1359,7 +1521,7 @@ def _rendered_clip(shot: dict[str, Any], data_dir: Path) -> Path | None:
 
 def clip_stills(clip: Path, seconds: float, out_dir: Path, prefix: str,
                 count: int = CLIP_REVIEW_FRAMES,
-                edge: int = CLIP_REVIEW_EDGE) -> list[tuple[Path, float]]:
+                edge: int = CLIP_REVIEW_EDGE, *, start: float = 0.0) -> list[tuple[Path, float]]:
     """*count* evenly spaced stills from *clip*, first to last, as (file, seconds).
 
     A vision model cannot take video, so a clip goes in as stills. Returns
@@ -1372,16 +1534,16 @@ def clip_stills(clip: Path, seconds: float, out_dir: Path, prefix: str,
     for i in range(count):
         # Stop one frame short of the end: seeking to the exact duration
         # can land past the last frame and return nothing.
-        t = (seconds - 1 / 24.0) * i / max(count - 1, 1)
+        t = start + (seconds - 1 / 24.0) * i / max(count - 1, 1)
         out = out_dir / f"{prefix}-{i + 1}.jpg"
         # The container (audio included) can run a hair past the last video
         # frame, which leaves the final seek with nothing to decode. Step back
         # a frame or two rather than silently lose the end of the clip.
         for back in (0, 1, 2, 3):
-            at = max(t - back / 24.0, 0)
+            at = max(t - back / 24.0, start)
             try:
                 subprocess.run(
-                    [ffmpeg, "-y", "-loglevel", "error", "-ss", f"{at:.3f}", "-i", str(clip),
+                    [ffmpeg, "-y", "-loglevel", "error", "-ss", f"{math.floor(at * 1000000) / 1000000:.6f}", "-i", str(clip),
                      "-frames:v", "1", "-vf",
                      f"scale='min({edge},iw)':-2", "-q:v", "3", str(out)],
                     check=True, capture_output=True, timeout=30,
@@ -1414,16 +1576,23 @@ def _chat_clip_frames(
         clip = _rendered_clip(shot, data_dir)
         if clip is None:
             continue
-        seconds = max(int(shot.get("frames") or 0), 1) / 24.0
+        frames = int((shot.get("renderedWith") or {}).get("frames") or shot.get("frames") or 0)
+        seconds = frames / song_sync.FPS
+        first, kept = song_sync.trim_frames(seconds, song_sync._seconds(shot.get("trimIn")),
+                                           song_sync._seconds(shot.get("trimOut")))
+        if kept <= 0:
+            continue
         stale = stale_reason(shot, board)
         title = (shot.get("title") or "").strip()
         name = f"Scene {number}" + (f" (\"{title}\")" if title else "")
         for i, (out, t) in enumerate(
-                clip_stills(clip, seconds, workdir, f"scene{number:02d}"), 1):
+                clip_stills(clip, kept / song_sync.FPS, workdir, f"scene{number:02d}",
+                            start=first / song_sync.FPS), 1):
             files.append(out)
             labels.append(
                 f"{name} rendered clip, frame {i} of {CLIP_REVIEW_FRAMES} at "
                 f"{t:.1f}s of {seconds:.1f}s"
+                + (f" (kept frames {first}–{first + kept - 1})" if kept != frames else "")
                 + (" — rendered before the current prompt; it may not reflect "
                    f"recent edits ({stale})" if stale else "")
             )
@@ -1476,10 +1645,12 @@ def _clean_fields(value: Any, allowed: set[str]) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {}
     out = {key: value[key] for key in allowed if key in value}
+    if "adNotes" in out and (not isinstance(out["adNotes"], str) or len(out["adNotes"]) > 1200):
+        out.pop("adNotes")
     if isinstance(out.get("prompt"), str):
         out["prompt"] = space_prompt_sections(out["prompt"])
     for key in tuple(out):
-        if key not in {"characterIds", "frames", "steps", "seed", "trimIn", "trimOut", "followReferenceSinging", "castIdentityParts", "videoRecreation", "recreationStrength", "recreationMasked", "recreationIndividual", "muteAudio", "dialogueAt", *FADE_FIELDS} and not isinstance(out[key], str):
+        if key not in {"nativeFrames", "songInstrumental", "characterIds", "frames", "steps", "seed", "trimIn", "trimOut", "followReferenceSinging", "castIdentityParts", "videoRecreation", "recreationStrength", "recreationMasked", "recreationIndividual", "muteAudio", "dialogueAt", "pictureOnlyFade", *FADE_FIELDS} and not isinstance(out[key], str):
             out.pop(key)
     if "characterIds" in out:
         if isinstance(out["characterIds"], list):
@@ -1506,11 +1677,13 @@ def _clean_fields(value: Any, allowed: set[str]) -> dict[str, Any]:
         out.pop("followReferenceSinging")
     if "muteAudio" in out and type(out["muteAudio"]) is not bool:
         out.pop("muteAudio")
+    if "pictureOnlyFade" in out and type(out["pictureOnlyFade"]) is not bool:
+        out.pop("pictureOnlyFade")
     if "dialogueSource" in out and out["dialogueSource"] not in ("native", "recording"):
         out.pop("dialogueSource")
     if "dubMode" in out and out["dubMode"] not in ("mix", "replace"):
         out.pop("dubMode")
-    for key in ('recreationMasked','recreationIndividual'):
+    for key in ('recreationMasked','recreationIndividual','nativeFrames','songInstrumental'):
         if key in out and type(out[key]) is not bool:out.pop(key)
     if isinstance(out.get('recreationCaption'),str) and len(out['recreationCaption'])>80:out.pop('recreationCaption')
     for key in ("frames", "steps", "seed"):
@@ -1614,7 +1787,7 @@ def _expand_replace_text(raw: dict[str, Any], board: dict[str, Any],
 
     targets: list[tuple[str, str | None, str | None, dict[str, Any], set[str]]] = []
     if "board" in scope:
-        targets.append(("set_board_fields", None, None, board, BOARD_FIELDS))
+        targets.append(("set_board_fields", None, None, board, BOARD_FIELDS - {"adNotes"}))
     if "cast" in scope:
         targets.extend(("update_character", "characterId", c.get("id"), c, {"description"})
                        for c in board.get("characters") or [])
@@ -1683,10 +1856,53 @@ def _validate_create_board(raw: dict[str, Any], character_ids: set,
     return action
 
 
+def _direction_checks(board: dict, layout: list[dict], actions: list[dict], notes: list[str],
+                      backend_id: str) -> None:
+    """Check proposed scenes against H3's real bindings and the edited timeline."""
+    originals = {s.get("id"): s for s in board.get("shots") or []}
+    risks = {}
+    changed = {a["shotId"] for a in actions if a["tool"] == "update_shot"
+               and set(a["fields"]) - {"adNotes", "title", "soundEffects"}}
+    proposed = {**board, "shots": layout}
+    for action in actions:
+        if action["tool"] == "set_board_fields":
+            proposed.update(action["fields"])
+        elif action["tool"] == "update_shot":
+            target = next((s for s in layout if s.get("id") == action["shotId"]), None)
+            if target is not None:
+                target.update(action["fields"])
+    for n, shot in enumerate(layout, 1):
+        if not shot.get("id"):
+            shot["id"] = f"proposed-{n}"
+            shot.setdefault("frames", (board.get("defaults") or {}).get("frames", 124))
+        elif shot["id"] not in changed:
+            continue
+        data = h3_review.review(shot, proposed, backend_id)
+        if data is None:
+            continue
+        refs = data.get("bindings")
+        if refs is not None and song_sync.window(shot, proposed):
+            if not refs:
+                notes.append(f"Scene {n} needs a picture or cast portrait to sync with the song.")
+            elif any(ref["token"].startswith("<Video") for ref in refs):
+                notes.append(f"Scene {n} has a video reference. H3 cannot reuse the song segment in this mode.")
+        if shot.get("songVocalBy") and shot.get("dialogue"):
+            notes.append(f"Scene {n} has both a lead line and a chorus. H3 will use the lead line.")
+        original = originals.get(shot["id"])
+        previous = h3_review.review(original, board, backend_id) if original and data["hints"] else None
+        for hint in data["warnings"] + data["hints"]:
+            if previous and hint in previous["hints"]:
+                continue
+            risks.setdefault(hint, []).append(str(n))
+    for hint, numbers in risks.items():
+        label = "Scene" if len(numbers) == 1 else "Scenes"
+        notes.append(f"{label} {', '.join(numbers)} — {hint}")
+
+
 def validate_actions(
     actions: Any, board: dict[str, Any], board_slugs: set[str] | None = None,
     current_slug: str | None = None, load_board=None,
-    notes: list[str] | None = None,
+    notes: list[str] | None = None, backend_id: str = "h3c",
 ) -> list[dict[str, Any]]:
     """Allow-list model proposals before they reach browser state.
 
@@ -1716,12 +1932,12 @@ def validate_actions(
     locked_ids = {s.get("id") for s in board.get("shots") or [] if s.get("locked")}
     character_ids = {c.get("id") for c in board.get("characters") or []}
     clean: list[dict[str, Any]] = []
-    # New scenes are appended, so each starts where the cut so far ends. A
-    # scene given as "cutEnd" (a time in the song) gets the length that takes
+    # The scenes as this proposal leaves them. A new scene starts where the
+    # one before it ends: the end of the cut, or its place mid-board. A scene given as "cutEnd" (a time in the song) gets the length that takes
     # it there, measured from the frames the scenes before it really have, so
     # neither the model's subtraction nor frame rounding can add up to a drift.
     default_frames = int((board.get("defaults") or {}).get("frames") or 124)
-    cut_at = sum(_kept_seconds(s, default_frames) for s in board.get("shots") or [])
+    layout = [dict(s) for s in board.get("shots") or []]
     sings = song_sync.enabled(board)
     replacements: list[dict[str, Any]] = []
     swapping: dict[str, Any] | None = None
@@ -1772,7 +1988,16 @@ def validate_actions(
             fields = _clean_shot_fields(raw.get("shot"), board)
             if "characterIds" in fields:
                 fields["characterIds"] = [v for v in fields["characterIds"] if v in character_ids]
-            new_at = len(board.get("shots") or [])
+            try:
+                before = _insert_before(raw, board)
+            except ValueError as exc:
+                if notes is not None:
+                    notes.append(str(exc))
+                continue
+            new_at = next((i for i, s in enumerate(board.get("shots") or []) if s.get("id") == before),
+                          len(board.get("shots") or []))
+            place = next((i for i, s in enumerate(layout) if before and s.get("id") == before), len(layout))
+            cut_at = sum(_kept_seconds(s, default_frames, board) for s in layout[:place])
             fields.update(_scene_extras(raw.get("shot"), board, new_at, notes))
             _check_speaker(fields, {}, new_at, notes)
             end = _song_time(raw["shot"].get("cutEnd")) if isinstance(raw.get("shot"), dict) else None
@@ -1780,8 +2005,8 @@ def validate_actions(
                 if end - cut_at >= 1 / CUT_FPS:
                     fields.update(frames_for_cut(end - cut_at))
                 elif notes is not None:
-                    notes.append(f"A proposed scene was meant to end at {end:g}s, but the cut already "
-                                 f"runs to {cut_at:.1f}s; its length was left as proposed.")
+                    notes.append(f"A proposed scene was meant to end at {end:g}s, but the cut before it "
+                                 f"already runs to {cut_at:.1f}s; its length was left as proposed.")
             if fields and sings:
                 # On a board whose scenes sing to the soundtrack, a new scene
                 # is one of them unless the proposal says otherwise: muted,
@@ -1790,8 +2015,8 @@ def validate_actions(
                 if (fields.get("dialogue") or "").strip():
                     fields.setdefault("dialogueSource", "native")
             if fields:
-                clean.append({"tool": tool, "shot": fields})
-                cut_at += _kept_seconds(fields, default_frames)
+                clean.append({"tool": tool, "shot": fields, **({"beforeShotId": before} if before else {})})
+                layout.insert(place, dict(fields))
         elif (tool == "update_shot" and raw.get("shotId") in locked_ids and isinstance(raw.get("fields"), dict)
               and set(raw["fields"]) == {"soundEffects"}):
             at = next(i for i, s in enumerate(board.get("shots") or []) if s.get("id") == raw["shotId"])
@@ -1811,7 +2036,7 @@ def validate_actions(
             if fields.get("crossfadeSeconds"):
                 shots = board.get("shots") or []
                 at = next(i for i, s in enumerate(shots) if s.get("id") == raw["shotId"])
-                kept = _kept_seconds({**shots[at], **fields}, default_frames)
+                kept = _kept_seconds({**shots[at], **fields}, default_frames, board)
                 problem = ("the first scene has nothing before it to crossfade from" if at == 0
                            else f"it has to be shorter than the scene itself ({kept:g}s in the cut)"
                            if fields["crossfadeSeconds"] >= kept else "")
@@ -1821,6 +2046,8 @@ def validate_actions(
                         notes.append(f"A crossfade on scene {at + 1} was left out: {problem}.")
             if fields:
                 clean.append({"tool": tool, "shotId": raw["shotId"], "fields": fields})
+                next(s for s in layout if s.get("id") == raw["shotId"]).update(
+                    {k: fields[k] for k in ("frames", "trimIn", "trimOut") if k in fields})
         elif tool == "import_video_scenes":
             media = _known_reference_media(board)
             path = raw.get("referencePath")
@@ -1870,7 +2097,7 @@ def validate_actions(
         elif tool in ("stop_render", "assemble"):
             clean.append({"tool": tool})
         elif tool in FILE_TOOLS:
-            action = _clean_file_action(raw, notes)
+            action = _clean_file_action(raw, notes, _final_video_seconds(board))
             if action:
                 clean.append(action)
     for raw in replacements:
@@ -1881,10 +2108,69 @@ def validate_actions(
                 f'"{raw["find"][:80]}" is in {where}, not in the scenes named, so nothing was replaced.'
                 if where else
                 f'No text matched "{raw["find"][:80]}", so nothing was replaced.')
+    # Any change that moves scenes along the song says so: a new scene, and
+    # just as much a scene made shorter or longer (three shortened chorus
+    # scenes once put the rest of a board 8 seconds ahead of its song).
+    if notes is not None and (warning := _slides_against_song(board, layout, default_frames)):
+        notes.append(warning)
+    if notes is not None:
+        _direction_checks(board, layout, clean, notes, backend_id)
     return clean
 
 
-def _clean_file_action(raw: dict[str, Any], notes: list[str] | None) -> dict[str, Any] | None:
+def _insert_before(raw: dict[str, Any], board: dict[str, Any]) -> str | None:
+    """The id of the scene a new one goes in front of, or None for the end.
+
+    Always the scene after it, however the model put it: several new scenes
+    for one place then keep the order they were proposed in.
+    """
+    ids = [s.get("id") for s in board.get("shots") or []]
+    inner = raw.get("shot") if isinstance(raw.get("shot"), dict) else {}
+    for key, step in (("afterShotId", 1), ("beforeShotId", 0)):
+        target = raw.get(key) or inner.get(key)
+        if not target:
+            continue
+        if target not in ids:
+            raise ValueError(f"The new scene “{str(inner.get('title') or 'Untitled')[:50]}” was left out: the scene "
+                             "it was to be placed next to is not on this board.")
+        at = ids.index(target) + step
+        return ids[at] if at < len(ids) else None
+    return None
+
+
+def _slides_against_song(board: dict[str, Any], layout: list[dict[str, Any]], default_frames: int) -> str:
+    """What a proposal does to the timing of a board that plays to music:
+    the scenes it moves along the song, and which of them sing to it."""
+    if not scene_swap.keeps_time(board):
+        return ""
+    def starts(shots: list[dict[str, Any]]) -> dict[Any, float]:
+        at, out = 0.0, {}
+        for shot in shots:
+            if shot.get("id"):
+                out[shot["id"]] = at
+            at += _kept_seconds(shot, default_frames, board)
+        return out
+    old, new = starts(board.get("shots") or []), starts(layout)
+    moved = [(n, s, new[s["id"]] - old[s["id"]]) for n, s in enumerate(board.get("shots") or [], 1)
+             if abs(new[s["id"]] - old[s["id"]]) > 0.5 / CUT_FPS]
+    if not moved:
+        return ""
+    by = {round(d, 2) for _, _, d in moved}
+    shift = f"{abs(moved[0][2]):.2f}s {'later' if moved[0][2] > 0 else 'earlier'}" if len(by) == 1 else "at new times"
+    singing = [str(n) for n, s, _ in moved if song_sync.window(s, board)]
+    sung = [str(n) for n, s, _ in moved if s.get("outputs") and song_sync.window(s, board)]
+    return (f"This board plays to a soundtrack: from scene {moved[0][0]} on, the scenes will start {shift} in the song."
+            + (f" {len(singing)} of them perform to the song ({', '.join(singing)}, by current number), so each "
+               "gets a different stretch of it, and its line may no longer be what is sung there; keep the "
+               "total the same by changing a neighbour, or ask to check the words." if singing else "")
+            + ((" All of them are rendered and will need rendering again." if len(sung) > 1 else
+                " It is rendered and will need rendering again.") if sung and sung == singing else
+               f" {len(sung)} rendered scene{'' if len(sung) == 1 else 's'} performing to the song "
+               f"({', '.join(sung)}, by current number) will need rendering again." if sung else ""))
+
+
+def _clean_file_action(raw: dict[str, Any], notes: list[str] | None,
+                       final_video_seconds: float | None = None) -> dict[str, Any] | None:
     """make_folder / write_file / write_acestep_preset, checked; the preset
     becomes a write_file of the complete preset JSON, so the browser and the
     server only ever handle two kinds of file action."""
@@ -1909,7 +2195,10 @@ def _clean_file_action(raw: dict[str, Any], notes: list[str] | None) -> dict[str
         if not rel.lower().endswith(".srt"):
             note(f"Captions have to be an .srt file; {rel} was left out.")
             return None
-        srt, summary, caption_notes = captions.build(raw.get("cues"), raw.get("songEnd"))
+        song_end = captions.parse_time(raw.get("songEnd"))
+        if final_video_seconds is not None and (song_end is None or song_end > final_video_seconds):
+            song_end = final_video_seconds
+        srt, summary, caption_notes = captions.build(raw.get("cues"), song_end)
         for text in caption_notes:
             note(text)
         if srt is None:
@@ -2031,10 +2320,10 @@ def _parse_reply(raw: str) -> dict[str, Any]:
     doc = _first_json_object(text)
     if doc is None:
         return {"message": text or EMPTY_REPLY, "actions": [], "prose": bool(text),
-                "search": "", "read": [], "readFiles": [], "listen": None}
+                "search": "", "read": [], "readFiles": [], "listen": None, "words": False}
     if not isinstance(doc, dict):
         return {"message": text, "actions": [], "prose": True,
-                "search": "", "read": [], "readFiles": [], "listen": None}
+                "search": "", "read": [], "readFiles": [], "listen": None, "words": False}
     doc = _lift_requests(doc)
     read = doc.get("read")
     if isinstance(read, str):
@@ -2049,12 +2338,13 @@ def _parse_reply(raw: str) -> dict[str, Any]:
         "read": [v for v in read if isinstance(v, str)] if isinstance(read, list) else [],
         "readFiles": [v for v in files if isinstance(v, str)] if isinstance(files, list) else [],
         "listen": _listen_request(doc.get("listen")),
+        "words": doc.get("words") is True or str(doc.get("words")).lower() == "true",
     }
 
 
 #: What a model calls a request for more when it files it as an action.
 _REQUEST_TOOLS = {"listen": "listen", "readfiles": "readFiles", "read_files": "readFiles",
-                  "read": "read", "search": "search"}
+                  "read": "read", "search": "search", "words": "words", "hear_words": "words"}
 
 
 def _lift_requests(doc: dict[str, Any]) -> dict[str, Any]:
@@ -2078,7 +2368,9 @@ def _lift_requests(doc: dict[str, Any]) -> dict[str, Any]:
         asked = dict(action)
         if _REQUEST_TOOLS[name] == "listen" and "listen" not in asked:
             asked["listen"] = next((asked[k] for k in ("sounds", "instruments") if k in asked), True)
-        for key in ("listen", "readFiles", "read", "search"):
+        if _REQUEST_TOOLS[name] == "words":
+            asked["words"] = True
+        for key in ("listen", "readFiles", "read", "search", "words"):
             value = asked.get(key)
             if value is None or value == "":
                 continue
@@ -2117,6 +2409,7 @@ def chat(
     load_board=None,
     on_event=None,
     project_dir: Path | None = None,
+    backend_id: str = "h3c",
 ) -> dict[str, Any]:
     """One Storyboard AD turn.
 
@@ -2153,7 +2446,7 @@ def chat(
             return _chat_turn(service, board, message, selected_id, search_url,
                               data_dir, timings, summary, recent, Path(tmp),
                               slug, other_boards or [], load_board, progress,
-                              project_dir)
+                              project_dir, backend_id)
 
 
 def _other_boards_context(other_boards: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2192,7 +2485,7 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
                timings, summary, recent, frames_dir: Path,
                slug=None, other_boards=(), load_board=None,
                progress: _Progress | None = None,
-               project_dir: Path | None = None) -> dict[str, Any]:
+               project_dir: Path | None = None, backend_id="h3c") -> dict[str, Any]:
     images, image_labels = _chat_reference_images(board, selected_id, data_dir)
     clip_images, clip_labels = _chat_clip_frames(
         board, selected_id, message, data_dir, frames_dir)
@@ -2227,6 +2520,29 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
     # shots need a render, the selection) goes last, in a block of its own.
     stable, render_state = split_render_state(
         compact_board_context(board, selected_id, timings))
+    focus_numbers = {n for n, _ in _shots_to_review(board, selected_id, message)}
+    render_state["h3Review"] = h3_review.context(board, focus_numbers, backend_id)
+    if project_dir and re.match(r"^/continuity\b", message, re.I):
+        from .continuity_ledger import focused_review
+        focus = next((i for i, s in enumerate(board.get("shots") or [], 1)
+                      if s.get("id") == selected_id), None)
+        if focus:
+            if progress:
+                progress.phase("Checking positions and props across the cut")
+            render_state["continuityReview"] = focused_review(board, project_dir, service, focus)
+    if project_dir and song_sync.enabled(board):
+        words = song_words.cached_words(board, project_dir)
+        if words:
+            focused = {}
+            for number, shot in _shots_to_review(board, selected_id, message):
+                at = song_sync.cut_start(shot["id"], board)
+                if at is None:
+                    continue
+                end = at + song_sync.kept_frames(shot, board) / song_sync.FPS
+                focused[str(number)] = [[round(t - at + song_sync.trim_start(shot), 3), word]
+                                        for t, word in words if at <= t < end][:64]
+            if focused:
+                render_state["cachedWords"] = focused
     user = (
         "CURRENT STORYBOARD (compact JSON):\n"
         + json.dumps(stable, ensure_ascii=False, separators=(",", ":"))
@@ -2249,8 +2565,11 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
     # board has a song on disk.
     song = (listen.song_file(board, data_dir, project_dir)
             if project_dir is not None and listen.tool()["ok"] else None)
+    words_song = (listen.song_file(board, data_dir, project_dir)
+                  if project_dir is not None and song_words.tool()["ok"] else None)
     system = (CHAT_SYSTEM_PROMPT + ("\n" + SEARCH_CAPABILITY_PROMPT if search_url else "")
-              + ("\n" + LISTEN_CAPABILITY_PROMPT if song else ""))
+              + ("\n" + LISTEN_CAPABILITY_PROMPT if song else "")
+              + ("\n" + WORDS_CAPABILITY_PROMPT if words_song else ""))
     complete = (lambda prompt: service.complete_with_media(
         system, prompt, images=images, timeout=300.0
     )) if images else (lambda prompt: service.complete(
@@ -2291,7 +2610,8 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
     reads = parsed.get("read") or []
     file_reads = (parsed.get("readFiles") or [])[:MAX_READ_FILES]
     sounds = parsed.get("listen") if song else None
-    if query or reads or file_reads or sounds is not None:
+    wants_words = bool(parsed.get("words")) and words_song is not None
+    if query or reads or file_reads or sounds is not None or wants_words:
         # One follow-up turn answers both, so asking for a search and a board
         # read together still costs a single extra round trip.
         followup = user
@@ -2315,6 +2635,15 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
                 heard = (f"LISTENING FAILED: {exc} Tell the user you could not listen to the "
                          "soundtrack and why; do not guess where anything plays.")
             followup += "\n\n" + heard
+        if wants_words:
+            if progress:
+                progress.phase("Listening to the words of the song")
+            try:
+                sung = song_words.report(song_words.analyse(words_song, project_dir), board)
+            except (RuntimeError, OSError, ValueError, KeyError) as exc:
+                sung = (f"HEARING THE WORDS FAILED: {exc} Tell the user you could not hear the words "
+                        "of the soundtrack and why; do not guess where a line is sung.")
+            followup += "\n\n" + sung
         if query:
             if progress:
                 progress.phase(f"Searching the web for “{query}”")
@@ -2323,7 +2652,7 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
                          + format_search_results(results))
         followup += ("\n\nAnswer the user now using what was requested above; say "
                      "so plainly if it didn't help. Do not request another search, "
-                     "board read, file read or listen.")
+                     "board read, file read, listen or words.")
         if progress:
             progress.phase("Answering with what it found")
         parsed = ask(followup)
@@ -2331,7 +2660,7 @@ def _chat_turn(service, board, message, selected_id, search_url, data_dir,
     actions = validate_actions(
         parsed.get("actions"), board,
         board_slugs={b.get("slug") for b in other_boards},
-        current_slug=slug, load_board=load_board, notes=notes,
+        current_slug=slug, load_board=load_board, notes=notes, backend_id=backend_id,
     )
     actions, render_removed = _separate_render_from_edits(actions)
     response_message = parsed["message"] or "I prepared the requested storyboard changes."

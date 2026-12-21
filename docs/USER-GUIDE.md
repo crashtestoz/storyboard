@@ -81,6 +81,8 @@ Click **Render this shot**. The card in the strip shows progress. The first rend
 
 Repeat steps 3 and 4 for each new shot, then click **▶ Render all**. When every shot is done, open the **Final Video** tab and click **Download**.
 
+Open **Final Video → Details → Video summary for sharing** to copy the render statistics. Storyboard saves this text in `storyboard.json` each time it successfully assembles a cut. It follows the project through archive and restore. A partial cut counts only the clips it contains. Moving the MP4 alone leaves the summary in the project.
+
 ![The Final Video tab with Re-Assemble and Download](images/user-guide/output-final-video.png)
 
 That's the whole loop. The rest of this guide is about making each step better.
@@ -93,7 +95,7 @@ That's the whole loop. The rest of this guide is about making each step better.
 
 | # | What it is | What you do there |
 | --- | --- | --- |
-| 1 | **Storyboard strip** | Your shots in order. Click one to edit it. Drag to reorder. |
+| 1 | **Storyboard strip** | Your shots in order. Click one to edit it. Drag to reorder: rendered clips move with their shots. A deleted shot's clip is kept in the project's `work/deleted-scenes/` folder. You can't move or delete shots while the project is rendering. |
 | 2 | **Project settings column** | Scene description, render style, background sound, cast and style references. These apply to every shot. |
 | 3 | **Shot editor** | Everything about the selected shot: its words, characters, pictures and controls. |
 | 4 | **Output panel** | The picture, the clip and the finished video, plus how the render is going. |
@@ -247,6 +249,8 @@ Open the **Dialogue** tab to give a character a spoken line.
 
 If a shot has more than one character, pick who is speaking from the list.
 
+H3 rounds custom lengths up to a supported frame count. The prompt preview and dialogue cues use that generated duration. Check the resolved prompt for warnings when a cue falls outside the clip, lands in trimmed footage or leaves too little time for speech.
+
 > **A line that comes late.** If something has to happen first (a character walks in, then speaks), set **Line starts at** to the second where the line should begin, for example `4`. The character keeps their lips closed until then. The time has to fall inside the clip. Changing it means the shot needs rendering again.
 
 ### Two ways to make speech
@@ -281,6 +285,8 @@ There are three layers of sound. Think of them as a mix.
 
 For sound accents, say *what* makes the sound and *when*. For example, "a sharp metallic click as the door locks, then a short echo". Don't put speech here.
 
+For approximate timing in H3's structured Ref2VA prompt, put each timed accent on its own line, for example `[00:02.400] A distant siren passes outside.` Measure from the start of the untrimmed clip. Storyboard puts these cues in the shot description and leaves untimed notes in the soundscape. If a time falls outside the clip, Storyboard keeps the sound description as an untimed note.
+
 ### Sound effects over the soundtrack
 
 Sound accents are words H3 turns into sound while it renders, so their timing is H3's guess, and in a music video the shot's own audio is usually muted anyway. For a sound that must land on an exact moment, use the shot's **Sound effects** tab:
@@ -309,6 +315,8 @@ Under **Mix** you can set the music volume and switch on **Duck the music under 
 > **Mute a shot's own audio.** If a shot's built-in sound clashes with your music, open that shot's trim settings and switch on **Mute this shot's audio in the final cut** ([section 12](#12-shot-controls-length-quality-and-seeds)).
 
 ### Music videos: singing to your song
+
+Song timing follows the frames kept in the final cut. For example, H3 generates 39 frames for a request of 30. Trim 9 frames (0.375 seconds) from the end to keep exactly 30. If you trim the beginning, count **Line starts at** from the original clip start, including the trimmed time.
 
 With **Use my own audio file**, switch on **Scenes with a line sing to this soundtrack (lip-sync)**. Each scene that has lyrics in Dialogue with **H3 native speech**, and has **Mute this shot's audio in the final cut** switched on, is then rendered against its own part of the song, so the singer's lips follow the real vocal instead of a tune H3 makes up.
 
@@ -380,6 +388,23 @@ Choose which AI does the rewriting under **⚙ Settings → General → Prompt r
 
 The **Storyboard AD** (assistant director) is a chat assistant that knows your whole project. Open it with the **STORYBOARD AD** tab on the right edge.
 
+### Director’s notes and continuity
+
+Open **Director’s notes** in the AD panel. Pick the project, the selected scene or a cast member. Write up to 1,200 characters per entry. These notes survive **New chat**. They are saved with the board and leave existing renders current. You can also ask the AD to remember something, inspect its proposed change, then choose **Apply**. To put that direction on screen, ask for a prompt revision.
+
+- **Project** — “Keep the camera on the audience side of the stage. The choir answers from screen right.”
+- **Cast** — “Gwen holds the microphone in her right hand. Her left hand is free to gesture.”
+- **Scene** — “Open on Gwen looking screen right. Hold the last beat for the choir response.”
+
+The AD automatically checks MiniMax H3 prompts on each chat turn. Select a scene or mention it by number to give the AD its assembled render prompt, reference roles and kept time range. It scans the rest of the board for common gaps and checks proposed edits again. Portraits identify performers. An opening frame can also establish their positions.
+
+Try “What could H3 get wrong in this scene? Show the smallest fix.” The AD checks framing, movement, camera direction, continuity and vocal timing. A warning is a reason to inspect the shot. Only playback can confirm the result.
+
+Select a scene and send `/continuity` to check the incoming cut. The AD reads the selected prompt and its source, following a chained start frame across cutaways. It checks position, facing, pose, wardrobe and props. The first check may take two extra model calls. Later checks reuse unchanged readings. A vision model can also compare stills from the kept portions of both clips.
+
+For music videos, ask “Check the vocal entrance against the kept frames and flag any cut through a lyric.” When a matching word analysis exists, the AD receives approximate clip-relative word times for the scenes under review. Ask the AD to analyse the song first if needed. Check the actual mouth movements in playback.
+
+
 ### What you can ask the AD
 
 The AD also knows the image/video library, **Add viewpoint**, scene import and reference singing. For example: “Use the Christmas video to replace the woman with Edyta and the man with Peter, and follow the reference singing and lip-sync.” It can propose the prompt, Cast selection, known reference attachments and singing setting for review.
@@ -393,8 +418,15 @@ The AD also knows the image/video library, **Add viewpoint**, scene import and r
 - "What's wrong with shot 7?"
 - "Add a half-second crossfade into shots 4 and 6, and fade the last shot out to black."
 - "Listen to the soundtrack. Where does the trumpet play, and are my instrument close-ups on the right parts of the song?"
+- "Check the lip-sync: is every singing scene on its own words?"
 
 **Listening to the soundtrack.** With the optional listener add-on (`setup/add.sh listener`, about 470 MB), the AD can hear the board's soundtrack instead of guessing from the lyric sheet. It splits the song into vocals, drums, bass, guitar, piano and one track for every other instrument together, then reports where each sound you asked about plays, where it is loudest, where it plays with no singing over it, and how much of each scene it covers. The first listen to a song takes about a minute; after that the result is kept in the project's `work/listen/` folder. Two limits: an instrument with no track of its own (a trumpet, a saxophone, strings) is timed by the shared track, so the AD cannot tell a trumpet from a saxophone by ear and takes the name from the song's description; and piano comping is often filed under guitar. The AD can tell you which scenes sit on the wrong part of the song, change what a scene shows, or swap two scenes' places (below).
+
+**Hearing the words.** On a board that sings to its soundtrack, the AD can hear which words are sung where. Ask it to check the timing or the lip-sync, or ask it to retime, split or add scenes, and it writes the song's words down with their times, using Whisper, which Storyboard already installs. It then sets them against the board: for each scene, the line it was given and the words actually sung in its stretch. It marks any singing scene whose line is not sung there and says where that line is sung, and it says whether the scenes cover the whole song. The first time takes about a minute (on the CPU, so it can run during a render); after that the words are kept in the project's `work/listen/` folder. Whisper can mishear a word ("pack it up" for "back it up") and often misses a backing choir's short echoes, so a choir scene with no words heard is not by itself a problem. The AD can't watch your rendered clips: this checks the layout, not the lips in a clip.
+
+**When scenes slide against the song.** On a board that sings to its soundtrack, any change the AD proposes that moves later scenes along the song says so on the Apply card: from which scene on, by how much, which of those scenes perform to the song, and which already rendered ones will need rendering again. That covers a scene made shorter or longer as well as an added one. To change one scene without moving the rest, change a neighbour by the opposite amount, or add a scene to fill the gap.
+
+**Inserting a scene.** Say where a new scene goes ("add a scene between 4 and 5", "insert two scenes after the chorus") and the AD proposes it there; the Apply card names the two scenes it goes between. Without a place, it goes at the end. The scenes after it move up one number and their clips, takes and frames move with them, locked scenes included, so nothing is rendered again just because it moved. On a board with a soundtrack every later scene then starts later in the song: the AD tells you before you apply it, and rendered scenes that sing or play to the song are marked for rendering again. To keep the rest in time, ask the AD to make room by trimming the scene before. Scenes can't be inserted while something is rendering. The board as it was before is kept in the project's `work/board-backups/` folder.
 
 **Swapping two scenes.** Ask the AD to move a rendered scene and it proposes a swap: the two scenes change places in the cut and their clips, takes and frames move with them, so nothing is rendered again just because it moved. On a board with a soundtrack each scene takes the length of the place it moves into (its trims are reset to fit), so no other scene moves against the song; without a soundtrack the two keep their own lengths. A swap is refused, with the reason, when either scene is locked, when either is part of a chain (a scene that starts from the previous scene's last frame), or when a clip is shorter than the place it would have to fill. A scene that sings or plays to the song was performed for its old stretch, so after a swap it is marked for rendering again; silent cutaways are not. The final video is marked out of date, and the board as it was before the swap is kept in the project's `work/board-backups/` folder. Swapping the same two scenes again puts them back, though trims the swap reset are not restored.
 
@@ -459,7 +491,8 @@ Pictures keep your film looking consistent. They live in the shot editor, below 
 
 | Control | What it does |
 | --- | --- |
-| **Start frame** and **End frame** | Pictures the shot should open from and aim towards. They guide the shot softly and aren't pinned exactly. |
+| **Start frame** and **End frame** | Pictures the shot should open from and aim towards. By default, H3 uses them as visual guidance. |
+| **Use native H3 frames for continuity** | With h3.c, turn this on for a continuous action with only a start or end frame, or both. FL2VA takes the images directly, centre-cropped to the canvas. Inspect the cut for framing and motion. Extra pictures, tagged anchors, video, cloned voices and soundtrack sync keep Ref2VA active. |
 | **Chain start frame from…** | Starts this shot from the last picture of an earlier shot, which keeps the action continuous. |
 | **Reference images** | Extra pictures for props, locations or costumes. |
 | **Style references** (left column) | A library of pictures for the overall look. Add one to a shot to include it in that shot's render. |
@@ -538,6 +571,16 @@ Scroll down the shot editor for the finer controls.
 | **Seed** | A number that decides the random "roll of the dice". The same seed with the same words gives the same result. |
 | **Length check** → **Estimate length** | Checks that the action and dialogue fit in the time you've given. |
 
+### Versions: trying other settings without losing a clip
+
+When you change only *how* a scene is rendered and render it again, the clip it had is kept. That covers the frame size, steps, seed, draft mode and video engine. Set it back, say from 20 steps to 16, and the 16-step clip returns at once, with no render. Changing the project's frame size back does the same for every scene that has a clip at that size, and **Render all** skips those scenes.
+
+A scene with kept clips has a **Versions** button under its clip. It plays them side by side, each labelled with its size, steps and seed. **Use this version** makes one the scene's clip and sets its steps and seed. A clip in another frame size can be played there, but to use it, switch the project back to that size. **Delete** removes one for good.
+
+Changing *what* is in the scene is different: the prompt, dialogue, cast, references, length, or the part of the song it performs to. The kept clips are then out of date, and they are deleted once a render of the new content finishes. Until then, undoing the change brings the clip back. If a render fails or you stop it, the scene gets the clip it had before.
+
+The upscaled copy of a clip is kept with it. Archiving a project deletes its kept versions.
+
 ### Compare seeds
 
 If a shot looks wrong, ask whether the *prompt* is the problem or you just had a bad roll.
@@ -558,9 +601,31 @@ Each shot also has its own fades, in seconds (0 means off):
 | --- | --- |
 | **Fade in from black** | The shot starts black and fades up. Its sound fades up with it. |
 | **Fade out to black** | The shot fades down to black at its end. Its sound fades with it. |
-| **Crossfade from the previous shot** | The shot blends in from the one before it over its own first seconds. The final video keeps its length and every shot keeps its place, so lip-sync to a song is not affected. The shot before runs on underneath: the end you trimmed off it plays if there is any, then its last frame is held. The first shot doesn't have it. |
+| **Crossfade from the previous shot** | The shot blends in from the one before it over its first seconds, using the footage trimmed from the end of the previous shot. The dissolve shortens to fit that footage. With fewer than two spare frames, Storyboard uses a straight cut. Every scene keeps its place in the song. |
 
-Put a fade in on your first shot and a fade out on your last for a classic open and close. The soundtrack dips with each shot's fades too. These settings only change the final video, so you can adjust them and click **Re-Assemble** without rendering again.
+Put a fade in on your first shot and a fade out on your last for a classic open and close. Enable **Fade picture only** on a shot to keep its audio and the soundtrack playing through its fades to and from black. These settings only change the final video, so you can adjust them and click **Re-Assemble** without rendering again.
+
+### Assembly filters
+
+Open **Settings → Video → Assembly filter** to choose a picture effect for the whole cut. **Old TV Grain & Scratches** adds grain, intermittent vertical scratches, and brief dust specks of varying sizes up to 5 pixels across while retaining the clip's colour grade. Adjust **Grain & wear** to set the strength, or set it to zero to turn off the texture. Choose a rendered scene and click **Generate test clip** to preview the same filter as a short video. The preview is saved as `work/filter-preview.mp4` in the project. **Re-Assemble** applies the selected filter after any AI upscaling, final resize, and title overlay. The grain and speck sizes are measured in final output pixels.
+
+To make a filter plugin, copy [the Old TV Grain & Scratches recipe](../server/video_filter_plugins/old-tv.json) into `_video_filters` in your Storyboard projects folder, give the JSON file a lowercase name with hyphens such as `soft-monochrome.json`, and edit its label and stages. Reopen Project Settings to see it in the picker. The filename without `.json` is the filter ID. Use a unique ID, since built-in filters take precedence.
+
+Recipes use `"schema": 1`, a `label`, and up to eight FFmpeg stages in order. The optional `amount` object gives the slider a label and a default integer from 0 to 100. A stage has a `filter` and an `options` object. A stage can set `amountScale` from 0 to 1 to scale `$amount` before rounding to a whole number. Set `amountExponent` from 1 to 4 to make low slider settings gentler relative to high settings. The default of 1 gives a linear response. These picture operations preserve the cut's length and audio.
+
+| Stage | Supported options |
+| --- | --- |
+| `eq` | `brightness` from −1 to 1, `contrast` and `saturation` from 0 to 3, `gamma` from 0.1 to 3 |
+| `gblur` | `sigma` from 0 to 4 |
+| `unsharp` | `luma_amount` from −2 to 2 |
+| `noise` | `c0s` from 0 to 100 (integer luminance grain or `"$amount"`), `c0f` chosen from `t`, `u`, `t+u`, `a+t`, `p+t` |
+| `film_wear` | `strength` from 0 to 100 (integer scratch and dust intensity or `"$amount"`) |
+
+### Publishing
+
+Open **Settings → Publishing → Title overlay** to add a channel title and choose its position. The 1080p export option appears here for supported frame sizes.
+
+Turn on **Settings → Publishing → YouTube export → Create YouTube copy** to save `final-youtube.mp4` alongside `final.mp4` after a complete assembly. **Download YouTube copy** appears below the assembled video. The copy uses the same resolution, frame rate, effects and soundtrack, with a capped H.264 bitrate and an MP4 formatted for upload.
 
 ### Lock a shot
 
@@ -582,7 +647,7 @@ There is one lock button. It reads **Lock Scene** or **Unlock Scene** depending 
 
 A shot takes from a few minutes to well over half an hour, depending on its length and your Mac. Close big apps, use **Render drafts** while you experiment, and keep the Mac plugged in.
 
-**Batch Render** lets you tick several projects and render them one after another. Each uses its own saved settings.
+**Batch Render** lets you tick several projects and render them one after another, from the top of the list down. Drag a project up or down to change the order. Each uses its own saved settings.
 
 ![Batch Render](images/user-guide/batch-render.png)
 
@@ -645,7 +710,9 @@ Open **⚙ Settings**. These settings affect the whole project, except where not
 | **Upscale the final video** | Appears when the frame size is 768p. Makes the finished video bigger and sharper: 1080p, 2K or 4K. **AI upscale** (Real-ESRGAN) adds detail but works one frame at a time, so fine detail can shimmer (a 3-minute video takes about 3½ hours more). **AI video upscale (SeedVR2)** looks at whole runs of frames together, so detail holds still; it goes up to 2K, runs when you assemble, takes about 6 seconds a frame (roughly 7½ hours the first time for a 3-minute video) and needs a Mac with 128 GB of memory. Install it with `setup/add.sh seedvr2`; once installed it is the method a new board starts with. **Simple resize** is quick but only makes it bigger. |
 | **Mix in the raw render** | Appears with **AI video upscale (SeedVR2)**. SeedVR2 can leave faces looking painted, as if under heavy matte make-up, so this mixes some of each scene's own render back into its upscaled clip: 50% unless you choose otherwise (25–75%, or **None** for SeedVR2 alone). It takes seconds a scene when you assemble, and changing the amount needs no new upscale or render. |
 | **Default steps** | Starting quality for new shots. |
-| **Render drafts** | Fast and rough, keeping the same movement as the final. Switch off for your final pass. |
+| **Render drafts** | Preview motion and sound. Switch off for your final pass. |
+| **Text-only and native frame drafts** | h3.c uses the stock FL2VA model at the scene’s step count, capped at a 384 px long edge. Duration, seed and audio stay enabled. |
+| **Half-size Turbo drafts** | With h3.c Turbo enabled, halve both dimensions of drafts with visual references, rounded up to multiples of 32. A 1344×768 project previews at 672×384. Duration, audio inputs, seed and Turbo steps stay the same. Use full size to judge faces and framing. |
 
 ### Audio
 

@@ -392,7 +392,7 @@ function renderMenu() {
   $("mBatch").disabled = busy;
   $("mStop").disabled = !busy || !!(s && s.cancelRequested);
   const video = $("mVideo");
-  const url = state.board && state.board.finalVideo && state.board.finalVideo.url;
+  const url = finalVideoUrl(state.board?.finalVideo);
   if (url) {
     video.href = url;
     video.download = fileName(url);
@@ -404,14 +404,14 @@ function renderMenu() {
 }
 
 function renderPlay() {
-  const url = state.board && state.board.finalVideo && state.board.finalVideo.url;
+  const url = finalVideoUrl(state.board?.finalVideo);
   $("btnPlay").hidden = !url;
 }
 
 /* The full-screen player: the assembled video by default, or any clip's URL. */
 function openPlayer(url, title) {
   if (typeof url !== "string") {
-    url = state.board && state.board.finalVideo && state.board.finalVideo.url;
+    url = finalVideoUrl(state.board?.finalVideo);
     title = boardName(state.slug);
   }
   if (!url) return;

@@ -240,8 +240,7 @@ def scenes_of(board: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     for i, shot in enumerate(board.get("shots") or [], 1):
         start = song_sync.cut_start(shot.get("id") or "", board) or 0.0
-        kept = max(0.0, int(shot.get("frames") or 0) / song_sync.FPS
-                   - float(shot.get("trimIn") or 0) - float(shot.get("trimOut") or 0))
+        kept = song_sync.kept_frames(shot, board) / song_sync.FPS
         out.append({"number": i, "start": start, "end": start + kept,
                     "title": " ".join(str(shot.get("title") or "").split())[:60]})
     return out

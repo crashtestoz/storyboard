@@ -39,6 +39,9 @@ Routes
 ``POST /api/stills``            one opening-frame preview still ``{slug, shotId}``
 ``POST /api/render-seeds``      render one shot at several seeds, into takes
                                 beside it ``{slug, shotId, count | seeds}``
+``GET  /api/boards/<slug>/shots/<id>/versions``  its clips kept from other settings
+``POST /api/boards/<slug>/shots/<id>/versions/<key>/use``  make one the scene's clip
+``DELETE /api/boards/<slug>/shots/<id>/versions/<key>``  delete one of them
 ``GET  /api/boards/<slug>/shots/<id>/seed-takes``  that shot's seed takes
 ``DELETE /api/boards/<slug>/shots/<id>/seed-takes``  delete them
 ``POST /api/boards/<slug>/shots/<id>/seed-takes/<seed>/adopt``  make a take
@@ -88,7 +91,7 @@ from typing import Any
 from . import assemble as assembly
 from . import upscale as upscaling
 from . import archive as archiving
-from . import project_files
+from . import project_files, scene_versions, video_filters
 from .backends.base import Backend
 from .orchestrator import Orchestrator
 from .render_record import ensure_render_record
@@ -137,7 +140,7 @@ SERVER_CONFIG_NAME = "server-config.json"
 SERVER_RENDER_FIELDS = (
     "status", "reason", "progress", "runtimeSeconds", "outputs", "validation",
     "thumb", "logUrl", "renderedAs", "renderFingerprint", "renderedDialogueSource", "renderedWith",
-    "stills", "recreationMask", "upscaled",
+    "stills", "recreationMask", "upscaled", "renderedOptions", "heldVersion", "clipStatus",
 )
 
 
@@ -152,6 +155,8 @@ def _keep_server_render_state(board: dict, current: dict) -> None:
     from the page; a shot the server has never seen (just added) keeps what
     the page sent, which is its empty starting state.
     """
+    # A page opened before assembly can autosave an older cut or no cut.
+    board["finalVideo"] = current.get("finalVideo")
     known = {s.get("id"): s for s in current.get("shots") or [] if s.get("id")}
     for shot in board.get("shots") or []:
         server = known.get(shot.get("id"))
@@ -309,6 +314,9 @@ class Context:
         # Set by the /restart endpoint; main() checks this after the server
         # loop exits to decide whether to exec a fresh process or just stop.
         self.restart_requested = False
+        self.chat_lock = threading.Lock()
+        self.active_chats = 0
+        self.filter_preview_lock = threading.Lock()
 
     # tts-services.json and llm-services.json are the "linked, not
     # installed" configs this app explicitly documents as editable without
@@ -600,12 +608,19 @@ class Handler(BaseHTTPRequestHandler):
         if not m:
             return self._err(404, "not found")
         try:
-            saved = self._save_from_page(m.group(1), self._read_json())
+            sent = self._read_json()
+            with scene_versions.LOCK:
+                saved = self._save_from_page(m.group(1), sent)
+                saved, switched = self._sync_versions(m.group(1), saved)
             return self._send_json(
                 {
                     "slug": m.group(1),
                     "board": saved,
                     "stale": self._staleness(m.group(1), saved),
+                    # Scenes that got another clip because of this save. The
+                    # page keeps its own copy of the board, so it is told.
+                    "switched": {s["id"]: {k: s.get(k) for k in scene_versions.FIELDS}
+                                 for s in saved["shots"] if s["id"] in switched},
                 }
             )
         except BoardRevisionConflict as exc:
@@ -635,6 +650,16 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 return self._err(400, f"{type(exc).__name__}: {exc}")
 
+        m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/versions/([^/]+)", path)
+        if m:
+            try:
+                scene_versions.delete(self.ctx.store, *m.groups())
+                return self._send_json({"ok": True})
+            except FileNotFoundError as exc:
+                return self._err(404, str(exc))
+            except Exception as exc:  # noqa: BLE001
+                return self._err(400, str(exc))
+
         m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/seed-takes", path)
         if m:
             try:
@@ -659,6 +684,17 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             return self._err(400, str(exc))
 
+    def _sync_versions(self, slug: str, board: dict) -> tuple[dict, list[str]]:
+        """Bring back kept clips that match the board now (scene_versions.py).
+        Not while it renders: the batch does it when it ends."""
+        orch = self.ctx.orch
+        if orch.uses(slug):
+            return board, []
+        board, switched = scene_versions.sync(self.ctx.store, slug, board)
+        if switched:
+            orch.forget_runs(slug, switched)
+        return board, switched
+
     def _save_from_page(self, slug: str, board: dict) -> dict:
         """Save the page's copy of a board, keeping what only the server owns."""
         # A stale browser tab must not recreate a deleted storyboard.
@@ -670,6 +706,14 @@ class Handler(BaseHTTPRequestHandler):
         board["soundtrackRender"] = current.get("soundtrackRender")
         _keep_server_render_state(board, current)
         _keep_locked_shots(board, current)
+        from .scene_arrange import detached_by
+        detached = detached_by(self.ctx.store, slug, current, board)
+        if detached:
+            # Clips are filed by position. Moving and deleting scenes goes
+            # through arrange-shots, which takes the files along.
+            raise BoardRevisionConflict(
+                f"{detached} has rendered files, and saving this would move or delete the scene without them. "
+                "Refresh the Storyboard page, then drag or delete the scene there.")
         return self.ctx.store.save(slug, board)
 
     # -- API: GET -------------------------------------------------------- #
@@ -688,7 +732,7 @@ class Handler(BaseHTTPRequestHandler):
                                 "healthy": ok, "message": msg,
                                 # h3.c only: a baked Turbo LoRA is in use.
                                 # Drafts of H3 Ref2VA shots use a Turbo LoRA
-                                # and keep the project's frame size.
+                                # at the selected Turbo draft size.
                                 "turbo": bool(getattr(ctx.backend, "draft_turbo", lambda: 0)()),
                                 "turboSteps": int(getattr(ctx.backend, "draft_turbo", lambda: 0)())},
                     "hardware": describe_hardware(),
@@ -733,6 +777,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/boards":
             return self._send_json({"boards": ctx.store.list_boards()})
 
+        if path == "/api/video-filters":
+            return self._send_json({"filters": video_filters.catalog(ctx.data_dir)})
+
         m = re.fullmatch(r"/api/boards/([^/]+)/refs", path)
         if m:
             if not ctx.store.board_path(m.group(1)).exists():
@@ -742,7 +789,8 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/boards/([^/]+)", path)
         if m:
             try:
-                board = ctx.store.load(m.group(1))
+                with scene_versions.LOCK:
+                    board, _ = self._sync_versions(m.group(1), ctx.store.load(m.group(1)))
             except FileNotFoundError:
                 return self._err(404, "no such storyboard")
             return self._send_json(
@@ -760,6 +808,16 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/refine", path)
         if m:
             return self._send_json({"run": self.ctx.orch.refine_result(m.group(1), m.group(2))})
+
+        m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/versions", path)
+        if m:
+            board = ctx.store.load(m.group(1))
+            shot = next((s for s in board.get("shots") or [] if s["id"] == m.group(2)), None)
+            if shot is None:
+                return self._err(404, "no such shot")
+            return self._send_json({"versions": scene_versions.versions(ctx.store, m.group(1), board, shot),
+                                    "current": scene_versions.rendered_options(shot, board)
+                                    if shot.get("outputs") else None})
 
         m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/seed-takes", path)
         if m:
@@ -971,6 +1029,14 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self._swap_shots(m.group(1), self._read_json() or {})
 
+        m = re.fullmatch(r"/api/boards/([^/]+)/arrange-shots", path)
+        if m:
+            return self._arrange_shots(m.group(1), self._read_json() or {})
+
+        m = re.fullmatch(r"/api/boards/([^/]+)/insert-shots", path)
+        if m:
+            return self._insert_shots(m.group(1), self._read_json() or {})
+
         m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/accept", path)
         if m:
             return self._accept_take(m.group(1), m.group(2))
@@ -983,16 +1049,25 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/render-preview":
             from .backends.vpipe_backend import (
-                SKETCH_STYLE_PREFIX, _clones_voice, _effective_video_model,
+                SKETCH_STYLE_PREFIX, _clones_voice, _effective_video_model, dialogue_warning,
                 _reference_bindings, _resolved_prompt, _speaks_line_aloud,
             )
             payload = self._read_json() or {}
             board, shot = payload["board"], payload["shot"]
             model, automatic_reason = _effective_video_model(shot, board)
-            refs = _reference_bindings(shot, board, model)
+            from . import h3_inputs
+            transformer, fallback = model, ""
+            if getattr(ctx.backend, "id", "") == "h3c" and model == "ref2va":
+                transformer, fallback = h3_inputs.route(shot, board)
+            prompt_shot = h3_inputs.prompt_inputs(shot, transformer)
+            refs = _reference_bindings(prompt_shot, board, model)
             cap = ctx.backend.capability(model)
             audio = bool(cap and cap.supports_audio and not ((board.get("defaults") or {}).get("draft") and (board.get("defaults") or {}).get("sketch")))
             warnings = []
+            if fallback:
+                warnings.append(fallback)
+            if audio and (warning := dialogue_warning(shot, board, model)):
+                warnings.append(warning)
             if automatic_reason:
                 warnings.append(automatic_reason[0].upper() + automatic_reason[1:] + ".")
             clones = audio and _clones_voice(shot, board, model)
@@ -1007,13 +1082,17 @@ class Handler(BaseHTTPRequestHandler):
                 source = "No generated audio"
             else:
                 source = "Dialogue-window recording"
-            prompt = _resolved_prompt(shot, board, with_audio=audio, model=model)
+            prompt = _resolved_prompt(prompt_shot, board, with_audio=audio, model=model)
             if (board.get("defaults") or {}).get("draft") and (board.get("defaults") or {}).get("sketch"):
                 prompt = f"{SKETCH_STYLE_PREFIX} {prompt}"
             return self._send_json({"prompt": prompt,
-                "model": model, "dialogueSource": source,
+                "model": transformer, "dialogueSource": source,
                 "references": [{k: v for k, v in r.items() if k != "ref"} for r in refs],
                 "warnings": warnings})
+
+        m = re.fullmatch(r"/api/boards/([^/]+)/filter-preview", path)
+        if m:
+            return self._filter_preview(m.group(1))
 
         if path == "/api/length-estimate":
             from .backends.vpipe_backend import _effective_video_model
@@ -1031,6 +1110,8 @@ class Handler(BaseHTTPRequestHandler):
             for key in ("prompt", "dialogue", "dialogueStyle"):
                 if isinstance(payload.get(key), str):
                     shot[key] = payload[key]
+            if "dialogueAt" in payload:
+                shot["dialogueAt"] = payload["dialogueAt"]
             service = ctx.llm(payload.get("service") or board.get("defaults", {}).get("llm"))
             ok, why = service.health()
             if not ok:
@@ -1310,7 +1391,7 @@ class Handler(BaseHTTPRequestHandler):
                         checks = refining.draft_checklist(
                             service, ctx.data_dir,
                             next(s for s in board["shots"] if s["id"] == refine["shotId"]),
-                            board, refine["requirement"], on_event)
+                            board, refine["requirement"], on_event, getattr(ctx.backend, "id", "h3c"))
                     return {**refining.refine_reply(refine, board, checks),
                             "service": service.label, "model": service.model}
                 return storyboard_chat(
@@ -1328,10 +1409,21 @@ class Handler(BaseHTTPRequestHandler):
                     load_board=ctx.store.load,
                     on_event=on_event,
                     project_dir=ctx.store.project_dir(slug),
+                    backend_id=getattr(ctx.backend, "id", "h3c"),
                 )
-            if payload.get("stream"):
-                return self._send_events(run)
-            return self._send_json(run())
+            # Keep chat registered through its final response write. A restart
+            # can otherwise cut off a streamed reply while the model is thinking.
+            with ctx.chat_lock:
+                if ctx.restart_requested:
+                    return self._err(503, "Storyboard is restarting. Try the chat again in a moment.")
+                ctx.active_chats += 1
+            try:
+                if payload.get("stream"):
+                    return self._send_events(run)
+                return self._send_json(run())
+            finally:
+                with ctx.chat_lock:
+                    ctx.active_chats -= 1
 
         if path == "/api/describe-character":
             payload = self._read_json() or {}
@@ -1420,7 +1512,7 @@ class Handler(BaseHTTPRequestHandler):
             service = copy.copy(service)
             service.thinking = thinking
             reviewer = refining.Reviewer(service, ctx.data_dir,
-                                         str(payload.get("requirement") or "")[:1500])
+                                         str(payload.get("requirement") or "")[:1500], getattr(ctx.backend, "id", "h3c"))
             return self._send_json(ctx.orch.start_refine(
                 slug, shot_id, reviewer,
                 requirement=reviewer.requirement,
@@ -1438,6 +1530,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._save_from_page(slug, payload["board"])
             return self._send_json(ctx.orch.start_seed_sweep(
                 slug, shot_id, int(payload.get("count") or 4), payload.get("seeds")))
+
+        m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/versions/([^/]+)/use", path)
+        if m:
+            slug, shot_id, key = m.groups()
+            if ctx.orch.uses(slug):
+                return self._err(409, "Wait for the current render to finish.")
+            board = scene_versions.use(ctx.store, slug, shot_id, key)
+            # A scene linked to this one may have a version for its new last frame.
+            board, switched = scene_versions.sync(ctx.store, slug, board)
+            ctx.orch.forget_runs(slug, [shot_id, *switched])
+            return self._send_json({
+                "slug": slug, "board": board, "stale": self._staleness(slug, board),
+                "switched": {s["id"]: {k: s.get(k) for k in (*scene_versions.FIELDS, *(
+                                 ("steps", "seed", "model") if s["id"] == shot_id else ()))}
+                             for s in board["shots"] if s["id"] == shot_id or s["id"] in switched}})
 
         m = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/seed-takes/(\d+)/adopt", path)
         if m:
@@ -1787,7 +1894,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(
                     409, "a render is running — stop it before restarting the server"
                 )
-            ctx.restart_requested = True
+            with ctx.chat_lock:
+                if ctx.active_chats:
+                    return self._err(409, "Wait for the Storyboard AD reply to finish before restarting.")
+                if ctx.restart_requested:
+                    return self._send_json({"ok": True})
+                ctx.restart_requested = True
             self._send_json({"ok": True})
             server = self.server
 
@@ -1819,11 +1931,17 @@ class Handler(BaseHTTPRequestHandler):
                 if (reason := stale_reason(shot, board))
             },
             "final": assembly.final_stale_reason(
-                board, self.ctx.store.project_dir(slug)
+                board, self.ctx.store.project_dir(slug), self.ctx.data_dir
+            ),
+            # Kept final-<size>-<method>.mp4 files the board has moved on
+            # from, by file name: the Final panel marks them out of date.
+            "finalVersions": assembly.version_stale_reasons(
+                board, self.ctx.store.project_dir(slug), self.ctx.data_dir
             ),
             "dialogue": assembly.unmixed_dialogue(
                 board, self.ctx.store.project_dir(slug)
             ),
+            "versions": scene_versions.counts(self.ctx.store, slug, board),
         }
 
     def _set_locked(self, slug: str, shot_id: str, locked: bool) -> None:
@@ -1852,6 +1970,27 @@ class Handler(BaseHTTPRequestHandler):
                                "before swapping scenes: their clips move with them.")
         from . import scene_swap
         done = scene_swap.swap(ctx.store, slug, str(payload.get("a") or ""), str(payload.get("b") or ""))
+        return self._send_json({"slug": slug, "board": done["board"], "summary": done["summary"],
+                                "stale": self._staleness(slug, done["board"])})
+
+    def _arrange_shots(self, slug: str, payload: dict) -> None:
+        """Reorder scenes, or delete those left out, clips included (scene_arrange.py)."""
+        ctx = self.ctx
+        if ctx.orch.uses(slug):
+            raise RuntimeError("This storyboard is rendering. Wait for it to finish, or stop it, "
+                               "before moving or deleting a scene: the clips move with the scenes.")
+        from . import scene_arrange
+        board = scene_arrange.arrange(ctx.store, slug, payload.get("order"))
+        return self._send_json({"slug": slug, "board": board, "stale": self._staleness(slug, board)})
+
+    def _insert_shots(self, slug: str, payload: dict) -> None:
+        """Put new scenes mid-board, moving later clips along (scene_insert.py)."""
+        ctx = self.ctx
+        if ctx.orch.busy or ctx.orch.stills_busy:
+            raise RuntimeError("A render or the final cut is running. Wait for it to finish, or stop it, "
+                               "before inserting a scene: the clips of the scenes after it move.")
+        from . import scene_insert
+        done = scene_insert.insert(ctx.store, slug, payload.get("shots"))
         return self._send_json({"slug": slug, "board": done["board"], "summary": done["summary"],
                                 "stale": self._staleness(slug, done["board"])})
 
@@ -1970,9 +2109,9 @@ class Handler(BaseHTTPRequestHandler):
         for i, shot in enumerate(board.get("shots", []), 1):
             if (ctx.store.project_dir(slug) / "shots" / f"{i:02d}" / "clip.mp4").exists():
                 prepare_recording(ctx, slug, shot["id"], generate_missing=False)
-        if upscaling.settings(ctx.store.load(slug)):
-            # Upscaling (and a 1080p-4K export) can take far longer than a
-            # request should wait; the render queue runs it, with progress.
+        board = ctx.store.load(slug)
+        if upscaling.settings(board) or (board.get("assembly") or {}).get("youtubeCopy") is True:
+            # Upscaling and encoding a second copy can outlast the request.
             try:
                 return self._send_json({"started": True, "status": ctx.orch.start_assembly(slug)}, 202)
             except RuntimeError as exc:
@@ -2003,7 +2142,7 @@ class Handler(BaseHTTPRequestHandler):
         url = "/media/" + str(
             result.path.relative_to(ctx.data_dir)
         ).replace("\\", "/")
-        board["finalVideo"] = result.to_json(url)
+        board["finalVideo"] = result.final_record(board, url)
         board["finalVideo"].update(upscaling.final_extras(board, project_dir, url))
         board["finalVideo"]["soundtrack"] = music
         ctx.store.save(slug, board)
@@ -2014,6 +2153,56 @@ class Handler(BaseHTTPRequestHandler):
                 "stale": self._staleness(slug, board),
             }
         )
+
+    def _filter_preview(self, slug: str) -> None:
+        """Apply the export filter to one previously rendered scene."""
+        ctx = self.ctx
+        payload = self._read_json() or {}
+        picture_filter = video_filters.resolve(payload.get("filter"), ctx.data_dir)
+        if not picture_filter:
+            raise ValueError("Choose a filter to preview")
+        board = ctx.store.load(slug)
+        project = ctx.store.project_dir(slug)
+        number, shot = next(((i, s) for i, s in enumerate(board.get("shots") or [], 1)
+                             if s["id"] == payload.get("shotId")), (0, {}))
+        if not number:
+            raise ValueError("Choose a scene to preview")
+        if shot.get("status") == "running":
+            raise RuntimeError("Wait for this scene to finish rendering")
+        clip = assembly.shot_clip(project / "shots" / f"{number:02d}", shot)
+        if clip is None:
+            raise ValueError("Render this scene before previewing the filter")
+        label = f"{number:02d} {shot.get('title') or 'Scene'}"
+        parts = [(label, clip)]
+        width, height = assembly.frame_size((board.get("defaults") or {}).get("resolution"))
+        cut = board.get("assembly") or {}
+        options = {key: cut[key] for key in ("upscale1080", "textOverlay") if key in cut}
+        options.update(pictureFilterChain=picture_filter,
+                       trims={str(clip): [shot.get("trimIn", 0), shot.get("trimOut", 0)]})
+        if shot.get("muteAudio"):
+            options["muted"] = [str(clip)]
+        export = upscaling.settings(board)
+        if export:
+            options["exportShort"] = export["short"]
+            inputs, joined_width, joined_height, problem = upscaling.assembly_inputs(board, parts, width, height)
+            if not problem:
+                options["inputs"] = inputs
+                width, height = joined_width, joined_height
+
+        out = project / "work" / "filter-preview.mp4"
+        if not ctx.filter_preview_lock.acquire(blocking=False):
+            raise RuntimeError("A filter preview is already rendering")
+        try:
+            result = assembly.assemble(parts, out, width, height, options=options)
+            if not result.ok:
+                return self._send_json({"error": result.error, "log": result.log}, 409)
+            rel = out.relative_to(ctx.data_dir).as_posix()
+            return self._send_json({"url": f"/media/{rel}?t={out.stat().st_mtime_ns}", "seconds": result.seconds})
+        finally:
+            try:
+                out.with_name("filter-preview.assembling.mp4").unlink(missing_ok=True)
+            finally:
+                ctx.filter_preview_lock.release()
 
     def _soundtrack_status(self, slug: str) -> dict[str, Any]:
         ctx = self.ctx

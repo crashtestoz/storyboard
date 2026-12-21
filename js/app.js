@@ -7,8 +7,8 @@
    actually watching the process.
 
    Frame-count rules and available model capabilities come from /api/info.
-   Video shots always route to Ref2VA (unless an explicit engine is
-   requested); Start/End frame anchors are sent to it as ordered references.
+   Automatic H3 routing uses ordered references by default. Native h3.c
+   frames and text-only shots use FL2VA.
    ========================================================================== */
 
 "use strict";
@@ -35,6 +35,7 @@ const state = {
   speechLog: {},
   saveTimer: null,
   pendingSaves: new Set(),
+  finishedSeen: new Set(),  // renders whose result the page has taken over
   deletingBoard: false,
   // Set when we start a batch, cleared when its end has been reported. A
   // whole-board run with nothing to render still has work to do — it
@@ -118,13 +119,7 @@ function chainProblem(shot, i, list = shots()) {
   return null;
 }
 const modelCap = (id) => state.models.find((m) => m.id === id) || null;
-// Video shots always render through Ref2VA now: Start/End frame images
-// (manually chosen or chained from the previous shot's last rendered frame)
-// are sent as ordered references, never a hard-pinned keyframe, so
-// character/style/reference media and native voice cloning are always
-// available regardless of whether a shot has one set. Krea-2 is still used
-// by the separate Create Stills preview job via its synthetic shot copy, but
-// is not a user-selectable shot model.
+// Logical H3 model. h3.c selects its actual transformer from the inputs.
 const STORYBOARD_MODEL = "ref2va";
 // Mirrors server/backends/vpipe_backend.py's _effective_video_model: an
 // explicitly chosen engine (per-shot, else the project's "Video engine"
@@ -693,6 +688,11 @@ async function saveNow() {
       state.board.updatedAt = board.updatedAt;
       state.dirty = false;
       $("#saveState").textContent = "saved";
+      const back = takeSwitched(res.switched);
+      if (back.length) {
+        render();
+        toast(switchedNote(back), "info");
+      }
     } else {
       // The board was swapped out under us (opened another one, renamed).
       // That save landed; this one is no longer ours to report on.
@@ -861,11 +861,26 @@ function chatTurns() {
   return state.chats[state.slug];
 }
 
+const tabletLayout = window.matchMedia("(pointer: coarse) and (min-width: 501px) and (max-width: 1400px)");
+
 function positionAssistantBlade() {
   const strip = document.querySelector(".strip-wrap");
   if (!strip) return;
-  const bottom = Math.max(0, Math.min(window.innerHeight - 180, strip.getBoundingClientRect().bottom));
-  document.documentElement.style.setProperty("--blade-top", `${Math.round(bottom)}px`);
+  const style = document.documentElement.style;
+  const stripBottom = strip.getBoundingClientRect().bottom;
+  if (tabletLayout.matches) {
+    // Safari can pan the visual viewport as well as shrink it for the keyboard.
+    // Keep the composer inside it even when the strip would leave too little room.
+    const viewport = window.visualViewport;
+    const top = viewport?.offsetTop ?? 0;
+    const height = viewport?.height ?? window.innerHeight;
+    const inset = Math.max(0, Math.min(stripBottom - top, height - 560));
+    style.setProperty("--blade-top", `${top + inset}px`);
+    style.setProperty("--blade-height", `${height - inset}px`);
+    return;
+  }
+  const bottom = Math.max(0, Math.min(window.innerHeight - 180, stripBottom));
+  style.setProperty("--blade-top", `${Math.round(bottom)}px`);
 }
 
 function setBladeOpen(open) {
@@ -879,14 +894,49 @@ function setBladeOpen(open) {
   if (state.bladeOpen) {
     positionAssistantBlade();
     renderAssistantChat();
-    setTimeout(() => $("#bladeInput").focus(), 190);
+    // Let tablet users read the chat before summoning the keyboard.
+    if (!tabletLayout.matches) setTimeout(() => {
+      if (state.bladeOpen) $("#bladeInput").focus();
+    }, 190);
   }
+}
+
+function paintDirectorNotes(raw) {
+  const scope = $("#adNotesScope"), text = $("#adNotesText");
+  if (!scope || !text) return;
+  const choices = [["board", "Project", state.board]];
+  if (raw) choices.push(["shot:" + raw.id, "Scene · " + (raw.title || "Untitled"), raw]);
+  for (const c of state.board.characters || []) choices.push(["cast:" + c.id, "Cast · " + c.name, c]);
+  const current = scope.dataset.slug === state.slug ? scope.value : "board";
+  scope.dataset.slug = state.slug;
+  scope.replaceChildren(...choices.map(([id, label, item]) =>
+    new Option(label + (item.adNotes ? " •" : ""), id)));
+  scope.value = choices.some(([id]) => id === current) ? current
+    : current.startsWith("shot:") && raw ? "shot:" + raw.id : "board";
+  function showNote() {
+    const id = scope.value;
+    const item = choices.find(([key]) => key === id)[2];
+    if (text.value !== (item.adNotes || "")) text.value = item.adNotes || "";
+    text.readOnly = id.startsWith("shot:") && !!item.locked;
+    text.oninput = () => {
+      if (text.readOnly || state.slug !== scope.dataset.slug) return;
+      const target = id === "board" ? state.board : id.startsWith("shot:") ? shotById(id.slice(5))
+        : state.board.characters.find(c => c.id === id.slice(5));
+      if (!target || (id.startsWith("shot:") && target.locked)) return;
+      if (text.value.trim()) target.adNotes = text.value;
+      else delete target.adNotes;
+      markDirty();
+    };
+  }
+  scope.onchange = showNote;
+  showNote();
 }
 
 function paintBladeContext() {
   const box = $("#bladeContext");
   if (!box || !state.board) return;
   const raw = selectedShot();
+  paintDirectorNotes(raw);
   box.textContent = `${state.board.name} · ${shots().length} shot${shots().length === 1 ? "" : "s"}` +
     (raw ? ` · focused on ${raw.title || "selected shot"}` : " · whole board");
   const svc = currentLLM();
@@ -962,7 +1012,8 @@ function proposalSummary(action) {
     return `${action.overwrite ? "Replace" : "Write"} ${action.path} in this project${what}`;
   }
   if (action.tool === "import_video_scenes") return "Open video scene import for review";
-  if (action.tool === "set_board_fields") return "Update project scene, render style or sound";
+  if (action.tool === "set_board_fields") return action.fields.adNotes !== undefined
+    ? "Update project director’s notes" : "Update project scene, render style or sound";
   if (action.tool === "update_settings") {
     const what = Object.entries(action.settings || {}).map(([k, v]) =>
       `${k} ${typeof v === "boolean" ? (v ? "on" : "off") : typeof v === "string" && v.length > 40 ? "(new text)" : v}`);
@@ -975,7 +1026,15 @@ function proposalSummary(action) {
     const c = (state.board.characters || []).find((x) => x.id === action.characterId);
     return `Update cast member “${c ? c.name : action.characterId}”`;
   }
-  if (action.tool === "add_shot") return `Add shot “${action.shot.title || "Untitled shot"}”`;
+  if (action.tool === "add_shot") {
+    const title = `“${action.shot.title || "Untitled shot"}”`;
+    if (!action.beforeShotId) return `Add shot ${title} at the end`;
+    const at = shotIndex(action.beforeShotId);
+    if (at < 0) return `Insert shot ${title}`;
+    return at === 0 ? `Insert shot ${title} at the start`
+      : `Insert shot ${title} between scene ${at} “${shots()[at - 1].title || "Untitled"}” ` +
+        `and scene ${at + 1} “${shots()[at].title || "Untitled"}”`;
+  }
   if (action.tool === "update_shot") {
     const s = shotById(action.shotId);
     return `Update shot “${s ? s.title : action.shotId}”`;
@@ -1023,7 +1082,7 @@ function renderAssistantChat() {
     const empty = el("div", "chat-empty");
     empty.append(
       el("strong", null, "Your board is already in context."),
-      el("span", null, "Ask for a continuity review, explore a change, or describe a sequence to build. Edits arrive as proposals you can inspect before applying.")
+      el("span", null, "Select a scene and type /continuity to check the incoming cut. Ask me to remember a production detail or edit Director’s notes above. Review proposed changes before applying them.")
     );
     host.appendChild(empty);
   }
@@ -1276,6 +1335,7 @@ async function runAssistantOperation(action) {
   }
   if (action.tool === "assemble") {
     const res = await runAssembleNow();
+    if (res.started) return "Assembly started. Follow progress under Final video.";
     const f = res.finalVideo;
     return f.partial
       ? `Assembled ${f.parts.length} clip(s), but ${f.missing.length} shot(s) are not rendered.`
@@ -1400,7 +1460,24 @@ async function applyAssistantActions(actions) {
     const { message, movedTo } = await runBoardAction(boardAction);
     return { messages: message ? [message] : [], movedTo };
   }
-  const editActions = actions.filter((a) => !OPERATION_TOOLS.has(a.tool));
+  // A scene going in mid-board moves the clips of every scene after it, so
+  // the server does it. First, and all at once: if it is refused (a render is
+  // running), nothing else in the proposal has been applied yet.
+  const isInsert = (a) => a.tool === "add_shot" && a.beforeShotId;
+  const inserts = actions.filter(isInsert);
+  const messages = [];
+  if (inserts.length) {
+    await saveNow();
+    if (state.dirty) throw new Error("the board could not be saved first, so no scene was inserted");
+    const selected = state.selectedId;
+    const r = await API.insertShots(state.slug, inserts.map((a) => ({
+      shot: assistantShot(a.shot), beforeShotId: a.beforeShotId,
+    })));
+    setBoard(r.slug, r.board, r.stale);
+    if (selected && shotById(selected)) { state.selectedId = selected; render(); }
+    messages.push(r.summary);
+  }
+  const editActions = actions.filter((a) => !OPERATION_TOOLS.has(a.tool) && !isInsert(a));
   const opActions = actions.filter((a) => OPERATION_TOOLS.has(a.tool));
   applyBoardEditActions(editActions);
   if (editActions.length) await saveNow();
@@ -1408,7 +1485,6 @@ async function applyAssistantActions(actions) {
       Object.keys(a.set || {}).some((p) => p.startsWith("soundtrack.") || p === "assembly.backgroundVolume"))) {
     refreshSoundtrackStatus();
   }
-  const messages = [];
   for (const action of opActions) {
     messages.push(await runAssistantOperation(action));
   }
@@ -1578,6 +1654,12 @@ function wireAssistantBlade() {
       sendAssistantMessage();
     }
   });
+  tabletLayout.addEventListener("change", positionAssistantBlade);
+  const syncTabletBlade = () => {
+    if (tabletLayout.matches) positionAssistantBlade();
+  };
+  window.visualViewport?.addEventListener("resize", syncTabletBlade);
+  window.visualViewport?.addEventListener("scroll", syncTabletBlade);
   window.addEventListener("resize", positionAssistantBlade);
   window.addEventListener("scroll", positionAssistantBlade, {passive: true});
   document.addEventListener("keydown", (event) => {
@@ -1820,7 +1902,7 @@ function wireChrome() {
       const res = await runAssembleNow();
       if (res.started) {
         toast(upscaleAI() || upscaleSeedVR2() ? "Upscaling any scenes not done yet, then assembling — progress is under Final video."
-                          : "Assembling and resizing in the background — progress is under Final video.");
+                          : "Assembling in the background. Follow progress under Final video.");
         return;
       }
       const f = res.finalVideo;
@@ -1888,6 +1970,7 @@ function wireChrome() {
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !$("#settings").hidden) $("#settings").hidden = true;
+    if (e.key === "Escape" && !$("#versionsDialog").hidden) closeVersionsDialog();
     if (e.key === "Escape" && !$("#helpDialog").hidden) $("#helpDialog").hidden = true;
     if (e.key === "Escape" && !$("#troubleDialog").hidden && $("#seedDialog").hidden) closeTroubleshooting();
   });
@@ -1980,6 +2063,18 @@ function wireChrome() {
   $("#troubleDialog").addEventListener("click", (e) => {
     if (e.target === $("#troubleDialog")) closeTroubleshooting();
   });
+  $("#versionsClose").addEventListener("click", closeVersionsDialog);
+  $("#versionsDialog").addEventListener("click", (e) => {
+    if (e.target === $("#versionsDialog")) closeVersionsDialog();
+  });
+  $("#versionsPlayAll").addEventListener("click", () => {
+    const vids = [...$("#versionsGrid").querySelectorAll("video")];
+    vids.forEach((v) => { v.pause(); v.currentTime = 0; });
+    vids.forEach((v) => v.play().catch(() => {}));
+  });
+  $("#versionsPauseAll").addEventListener("click", () => {
+    $("#versionsGrid").querySelectorAll("video").forEach((v) => v.pause());
+  });
   $("#seedClose").addEventListener("click", closeSeedDialog);
   $("#seedDialog").addEventListener("click", (e) => {
     if (e.target === $("#seedDialog")) closeSeedDialog();
@@ -2036,6 +2131,7 @@ function wireChrome() {
   });
 
   $("#btnBatchRender").addEventListener("click", openBatchDialog);
+  wireBatchDragDialog();
   $("#batchClose").addEventListener("click", () => ($("#batchDialog").hidden = true));
   $("#batchDialog").addEventListener("click", (e) => {
     if (e.target === $("#batchDialog")) $("#batchDialog").hidden = true;
@@ -2110,6 +2206,13 @@ function wireChrome() {
   $("#draftToggle").addEventListener("change", (e) => {
     if (!needBoard()) return;
     state.board.defaults.draft = e.target.checked;
+    markDirty();
+    render();
+  });
+
+  $("#halfTurbo").addEventListener("change", (e) => {
+    if (!needBoard()) return;
+    state.board.defaults.halfTurbo = e.target.checked;
     markDirty();
     render();
   });
@@ -2352,7 +2455,6 @@ function paintBatchList() {
     host.appendChild(el("div", "empty-state", "No storyboards yet — use New."));
     return;
   }
-  wireBatchDragList(host);
   const bySlug = new Map(state.boards.map((b) => [b.slug, b]));
   state.batchOrder.forEach((slug, i) => {
     const b = bySlug.get(slug);
@@ -2386,108 +2488,62 @@ function paintBatchList() {
     );
     row.appendChild(main);
     row.addEventListener("click", (e) => {
-      if (e.target === cb) return;
+      // The label ticks the box by itself; doing it here too undid it.
+      if (e.target.closest("label")) return;
       cb.checked = !cb.checked;
       cb.dispatchEvent(new Event("change"));
     });
-    wireBatchDrag(row, b.slug);
+    wireBatchDrag(row);
     host.appendChild(row);
   });
 }
 
-const BATCH_DRAG_TYPE = "application/x-storyboard-batch-project";
-let activeBatchDragSlug = null;
+/* Dragging a project moves its row as you go, so the list always shows the
+   order a drop would give. Handled for the whole dialog rather than per row:
+   the gaps between rows, and the space above and below them, count too. */
+let batchDragRow = null;
 
-function moveBatchRow(dragSlug, targetSlug = null, after = false) {
-  if (!dragSlug || !Array.isArray(state.batchOrder)) return false;
-  const from = state.batchOrder.indexOf(dragSlug);
-  if (from < 0) return false;
-
-  let to = targetSlug ? state.batchOrder.indexOf(targetSlug) : state.batchOrder.length;
-  if (to < 0) return false;
-  if (targetSlug && after) to += 1;
-  if (from < to) to -= 1;
-  if (from === to) return false;
-
-  const [moved] = state.batchOrder.splice(from, 1);
-  state.batchOrder.splice(to, 0, moved);
-  paintBatchList();
-  return true;
+function numberBatchRows() {
+  $("#batchList").querySelectorAll(".batch-num").forEach((n, i) => (n.textContent = String(i + 1)));
 }
 
-function draggedBatchSlug(e) {
-  return (
-    e.dataTransfer.getData(BATCH_DRAG_TYPE) ||
-    e.dataTransfer.getData("text/plain") ||
-    activeBatchDragSlug
-  );
-}
-
-function hasBatchDrag(e) {
-  return (
-    !!activeBatchDragSlug ||
-    Array.from(e.dataTransfer.types || []).includes(BATCH_DRAG_TYPE)
-  );
-}
-
-function wireBatchDrag(node, slug) {
-  node.addEventListener("dragstart", (e) => {
-    activeBatchDragSlug = slug;
-    node.classList.add("dragging");
+function wireBatchDrag(row) {
+  row.addEventListener("dragstart", (e) => {
+    batchDragRow = row;
     e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData(BATCH_DRAG_TYPE, slug);
-    e.dataTransfer.setData("text/plain", slug);
+    e.dataTransfer.setData("text/plain", row.dataset.slug);
+    // After the browser has taken its picture of the row to drag.
+    setTimeout(() => { if (batchDragRow === row) row.classList.add("dragging"); }, 0);
   });
-  node.addEventListener("dragend", () => {
-    activeBatchDragSlug = null;
-    clearDropClasses($("#batchList"));
-  });
-  node.addEventListener("dragover", (e) => {
-    if (!hasBatchDrag(e)) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    const after = dropAfter(node, "y", e);
-    node.classList.add("drop-target");
-    node.classList.toggle("drop-before", !after);
-    node.classList.toggle("drop-after", after);
-  });
-  node.addEventListener("dragleave", () => {
-    node.classList.remove("drop-target", "drop-before", "drop-after");
-  });
-  node.addEventListener("drop", (e) => {
-    if (!hasBatchDrag(e)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const dragSlug = draggedBatchSlug(e);
-    const after = dropAfter(node, "y", e);
-    activeBatchDragSlug = null;
-    clearDropClasses($("#batchList"));
-    if (!dragSlug || dragSlug === slug) return;
-    moveBatchRow(dragSlug, slug, after);
+  row.addEventListener("dragend", () => {
+    row.classList.remove("dragging");
+    // Still set: it was not dropped here (Escape, or let go outside).
+    if (batchDragRow) paintBatchList();
+    batchDragRow = null;
   });
 }
 
-function wireBatchDragList(list) {
-  if (list.dataset.dragListWired === "1") return;
-  list.dataset.dragListWired = "1";
-  list.addEventListener("dragover", (e) => {
-    if (!hasBatchDrag(e)) return;
-    if (e.target.closest(".batch-row")) return;
+function wireBatchDragDialog() {
+  const dialog = $("#batchDialog");
+  const list = $("#batchList");
+  dialog.addEventListener("dragover", (e) => {
+    if (!batchDragRow) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
-    list.classList.add("dropping");
+    const box = list.getBoundingClientRect();
+    if (e.clientY < box.top + 32) list.scrollTop -= 12;
+    else if (e.clientY > box.bottom - 32) list.scrollTop += 12;
+    const next = [...list.querySelectorAll(".batch-row")]
+      .find((row) => row !== batchDragRow && !dropAfter(row, "y", e)) || null;
+    if (batchDragRow.nextElementSibling === next) return;
+    list.insertBefore(batchDragRow, next);
+    numberBatchRows();
   });
-  list.addEventListener("dragleave", (e) => {
-    if (!list.contains(e.relatedTarget)) list.classList.remove("dropping");
-  });
-  list.addEventListener("drop", (e) => {
-    if (!hasBatchDrag(e)) return;
-    if (e.target.closest(".batch-row")) return;
+  dialog.addEventListener("drop", (e) => {
+    if (!batchDragRow) return;
     e.preventDefault();
-    const dragSlug = draggedBatchSlug(e);
-    activeBatchDragSlug = null;
-    clearDropClasses(list);
-    moveBatchRow(dragSlug);
+    batchDragRow = null;
+    state.batchOrder = [...list.querySelectorAll(".batch-row")].map((row) => row.dataset.slug);
   });
 }
 
@@ -2556,6 +2612,8 @@ function openSettings() {
   renderSoundtrackSettings();
   refreshSoundtrackStatus();
   renderTitleOverlaySettings();
+  renderVideoFilterSettings();
+  renderYouTubeExportSettings();
   $("#settings").hidden = false;
   // Downloads finish while the app is open, so re-read what mflux has cached.
   API.info().then((i) => {
@@ -2570,7 +2628,8 @@ function initializeSettingsTabs() {
   body.querySelectorAll("section").forEach((section) => {
     const title = (section.querySelector(".card-heading-title")?.textContent || "").trim();
     let tab = "general";
-    if (/Clip settings|Draft mode|Title overlay/i.test(title)) tab = "video";
+    if (/Clip settings|Draft mode|Assembly filter/i.test(title)) tab = "video";
+    if (/Title overlay|YouTube export/i.test(title)) tab = "publishing";
     if (/Audio settings/i.test(title)) tab = "audio";
     if (/Create Image/i.test(title)) tab = "image";
     if (/^Soundtrack$/i.test(title)) tab = "soundtrack";
@@ -4185,6 +4244,44 @@ function stopPolling() {
   state.poll = null;
 }
 
+/* What a render leaves on a scene. Only the server writes these (see
+   SERVER_RENDER_FIELDS in server/app.py), so taking them over never touches
+   anything being edited on the page. */
+const RENDER_FIELDS = [
+  "status", "reason", "progress", "runtimeSeconds", "outputs", "validation",
+  "thumb", "logUrl", "renderedAs", "renderFingerprint", "renderedDialogueSource", "renderedWith",
+  "stills", "recreationMask", "upscaled", "renderedOptions", "heldVersion", "clipStatus",
+];
+
+/* A scene that finishes mid-batch looks as it would after a refresh: its
+   CHANGED mark goes and its new picture shows, without waiting for the batch
+   to end. The page keeps its own board object, as edits may be under way. */
+async function takeFinishedScenes(s) {
+  if (s.slug !== state.slug || !state.board) return;
+  const key = (id) => `${s.slug}:${id}:${s.runs[id].startedAt}`;
+  const fresh = Object.keys(s.runs || {}).filter((id) =>
+    shotById(id) && !["queued", "running"].includes(s.runs[id].status) && !state.finishedSeen.has(key(id)));
+  // An answer to a save still under way may predate the finished scene and
+  // would put the mark back, so look again on the next tick.
+  if (!fresh.length || state.pendingSaves.size) return;
+  const res = await API.getBoard(s.slug);
+  if (s.slug !== state.slug || state.pendingSaves.size) return;
+  takeStale(res);
+  fresh.forEach((id) => {
+    const from = res.board.shots.find((x) => x.id === id);
+    const to = shotById(id);
+    // The run reads finished a moment before its clip is on the board.
+    const landed = from && from.status === s.runs[id].status;
+    if (landed && to) {
+      RENDER_FIELDS.forEach((f) => {
+        if (f in from) to[f] = from[f];
+        else delete to[f];
+      });
+    }
+    if (landed || s.currentShotId !== id) state.finishedSeen.add(key(id));
+  });
+}
+
 async function refreshStatus() {
   try {
     const s = await API.status();
@@ -4244,6 +4341,7 @@ async function refreshStatus() {
         if (doneNow) await reloadSeedTakes(s.seedSweep.shotId).catch(() => {});
       }
     }
+    if (s.busy) await takeFinishedScenes(s);
     paintSeedDialog(false);
     if (wasStillsBusy && !stillsBusy) {
       if (!s.busy) stopPolling();
@@ -4302,7 +4400,7 @@ function structuralSig() {
     // nothing else does — without it the final panel would sit on "Joining
     // the clips" until something unrelated forced a rebuild.
     a ? [a.state, (a.message || "").replace(/: frame .*$/, ""), a.url] : null,
-    (state.board.finalVideo || {}).url || "",
+    finalVideoUrl(state.board.finalVideo) || "",
     finalWhy(),
     shots().map((raw) => {
       const v = view(raw);
@@ -4749,10 +4847,16 @@ function renderRail() {
   const cap = modelCap(effectiveShotModel(selectedShot())) || state.models[0] || null;
   const [dw, dh] = draftGeometry(cw, ch, cap ? cap.sizeAlign : 16);
   const turboOn = !!(state.info && state.info.backend && state.info.backend.turbo);
+  const h3Turbo = turboOn && state.info.backend.id === "h3c";
+  const half = h3Turbo && !!state.board.defaults.halfTurbo;
+  $("#halfTurboWrap").hidden = !h3Turbo || !draftOn || !!state.board.defaults.sketch;
+  $("#halfTurbo").checked = half;
+  const [tw, th] = half ? halfTurboGeometry(cw, ch) : [cw, ch];
   $("#draftNote").textContent = turboOn
-    ? (draftOn ? "Rendering drafts" : "Drafts render") + ` at the full ${cw}×${ch} ` +
-      `on the Turbo LoRA (${state.info.backend.turboSteps} steps) — fast but flatter than a final. Final ` +
-      `renders use each scene's own step count on the full model.`
+    ? `Turbo drafts use ${tw}×${th} at ${state.info.backend.turboSteps} steps. ` +
+      (h3Turbo ? `Text-only and native frame drafts use ${dw}×${dh} at the scene’s own steps. ` : "") +
+      (half ? "Clip length and audio inputs stay the same. Use full size to check faces and framing. " : "") +
+      "Final renders use the project size and each scene's own step count."
     : draftOn
     ? `Rendering at ${dw}×${dh}, at each scene's own step count, dialogue and ` +
       `sound effects included. Clip length and seed are unchanged, so the ` +
@@ -5451,7 +5555,101 @@ function paintSoundtrackStatus() {
   box.appendChild(acts);
 }
 
-/* --- Settings → Video → Title overlay ------------------------------------ */
+async function renderVideoFilterSettings() {
+  const host = $("#videoFilterSettings");
+  const slug = state.slug;
+  const loading = el("div", "field-note", "Loading filters…");
+  host.replaceChildren(loading);
+  let filters;
+  try {
+    ({ filters } = await API.videoFilters());
+  } catch (err) {
+    loading.textContent = err.message;
+    return;
+  }
+  if (state.slug !== slug || !host.contains(loading)) return;
+
+  const paint = () => {
+    const cut = () => (state.board.assembly ||= {});
+    const current = state.board.assembly?.pictureFilter;
+    const plugin = filters.find(f => f.id === current?.id);
+    const choices = [["", "None"], ...filters.map(f => [f.id, f.label])];
+    if (current && !plugin) choices.push([current.id, `${current.id} (unavailable)`]);
+    const picker = select(choices, current?.id || "", (id) => {
+      if (state.slug !== slug) return;
+      if (!id) delete cut().pictureFilter;
+      else {
+        const next = filters.find(f => f.id === id);
+        if (!next) return;
+        cut().pictureFilter = next.amount ? {id, amount: next.amount.default} : {id};
+      }
+      markDirty();
+      paint();
+    });
+    picker.setAttribute("aria-label", "Assembly filter");
+    host.replaceChildren(field("Filter", picker, "applied to the whole picture at assembly"));
+    if (!plugin) return;
+
+    const result = el("div", "filter-preview");
+    result.setAttribute("aria-live", "polite");
+    let amount = null;
+    if (plugin.amount) {
+      amount = el("input");
+      amount.type = "range";
+      amount.min = "0";
+      amount.max = "100";
+      amount.step = "1";
+      amount.value = String(current.amount ?? plugin.amount.default);
+      amount.setAttribute("aria-label", plugin.amount.label);
+      const readout = el("output", "field-note", amount.value);
+      amount.addEventListener("input", () => {
+        if (state.slug !== slug) return;
+        cut().pictureFilter.amount = Number(amount.value);
+        readout.textContent = amount.value;
+        result.replaceChildren();
+        markDirty();
+      });
+      const group = el("div");
+      group.append(amount, readout);
+      host.appendChild(field(plugin.amount.label, group));
+    }
+
+    const clips = shots().map((shot, i) => ({ shot, i }))
+      .filter(({ shot }) => (shot.outputs || []).some(url => hasExt(url, "mp4")));
+    if (!clips.length) {
+      host.appendChild(el("div", "field-note", "Render a scene to preview the filter."));
+      return;
+    }
+    const selected = clips.find(entry => entry.shot.id === state.selectedId) || clips[0];
+    const scenes = select(clips.map(({ shot, i }) => [shot.id, `${i + 1} · ${shot.title || "Scene"}`]),
+      selected.shot.id, () => result.replaceChildren());
+    scenes.setAttribute("aria-label", "Preview scene");
+    const test = el("button", "btn btn-sm", "Generate test clip");
+    test.type = "button";
+    test.onclick = async () => {
+      if (state.slug !== slug) return;
+      const controls = [picker, amount, scenes, test].filter(Boolean);
+      for (const control of controls) control.disabled = true;
+      result.replaceChildren(el("div", "field-note", "Generating test clip…"));
+      try {
+        const preview = await API.previewVideoFilter(slug, scenes.value, cut().pictureFilter);
+        const video = el("video");
+        video.controls = true;
+        video.preload = "metadata";
+        video.src = preview.url;
+        result.replaceChildren(video);
+      } catch (err) {
+        result.replaceChildren(el("div", "field-warn", err.message));
+      } finally {
+        for (const control of controls) control.disabled = false;
+      }
+    };
+    host.append(field("Preview scene", scenes), test, result);
+  };
+  paint();
+}
+
+/* --- Settings → Publishing → Title overlay ------------------------------------ */
 
 /* A channel tag such as "Hey it's Gwen" burned into final.mp4 when it is
    assembled, and the cut's export size (server/title_overlay.py). Both live in
@@ -5510,9 +5708,30 @@ function renderTitleOverlaySettings() {
     cut().upscale1080 = v; changed();
   }));
   host.appendChild(el("div", "field-note", upscaleEligible()
-    ? "At 768p, use Settings → Frame size → Upscale instead, which also offers 2K, 4K and AI upscaling."
+    ? "At 768p, use Settings → Video → Frame size → Upscale instead, which also offers 2K, 4K and AI upscaling."
     : "For YouTube: a 544×960 render is exported at 1080×1920 (and 960×544 at 1920×1080), so the title is sharp. " +
-      "Scenes still render at the frame size above; only the assembled file is scaled."));
+      "Scenes keep the frame size set in Video. Only the assembled file is scaled."));
+}
+
+function renderYouTubeExportSettings() {
+  const host = $("#youtubeExportSettings");
+  if (!host || !state.board) return;
+  const toggle = (text, checked, change) => {
+    const label = el("label", "toggle");
+    const input = el("input"); input.type = "checkbox"; input.checked = !!checked;
+    input.addEventListener("change", () => change(input.checked));
+    label.append(input, el("span", "toggle-track"), el("span", null, text));
+    return label;
+  };
+  host.replaceChildren(
+    toggle("Create YouTube copy", state.board.assembly?.youtubeCopy === true, (enabled) => {
+      const cut = (state.board.assembly ||= {});
+      if (enabled) cut.youtubeCopy = true;
+      else delete cut.youtubeCopy;
+      markDirty();
+    }),
+    el("div", "field-note", "Save a bitrate-capped final-youtube.mp4 alongside the master after a complete assembly.")
+  );
 }
 
 /* --- the assembled cut --------------------------------------------------- */
@@ -5607,7 +5826,7 @@ function estimatedFinalStats() {
 
 function finalLiveText(live) {
   const m = live.message || "";
-  return /^AI upscaling/.test(m) ? m : `Joining the clips — ${m}`;
+  return /^(AI upscaling|Encoding the YouTube copy)/.test(m) ? m : `Joining the clips — ${m}`;
 }
 
 function renderFinal(host = $("#preview .final-video-content")) {
@@ -5616,6 +5835,7 @@ function renderFinal(host = $("#preview .final-video-content")) {
   if (prev) prev.remove();     // detached, so innerHTML does not destroy it
   host.innerHTML = "";
   const f = state.board.finalVideo;
+  const url = finalVideoUrl(f);
   const live = state.status && state.status.assembly;
   const busy = !!(state.status && state.status.busy);
   const why = finalWhy();
@@ -5628,12 +5848,12 @@ function renderFinal(host = $("#preview .final-video-content")) {
     host.appendChild(el("div", "final-err", `Not assembled — ${live.message}`));
   }
 
-  if (f && f.url) {
+  if (url) {
     // Carried across rather than rebuilt when the source has not moved: this
     // panel is repainted on every save that changes a badge, and a fresh
     // <video> reloads the file and drops the playhead each time.
-    const v = prev && prev.getAttribute("src") === f.url ? prev : el("video");
-    v.src = f.url;
+    const v = prev && prev.getAttribute("src") === url ? prev : el("video");
+    if (v !== prev) v.src = url;
     v.controls = true;
     v.preload = "metadata";
     v.muted = outputMuted();
@@ -5651,14 +5871,20 @@ function renderFinal(host = $("#preview .final-video-content")) {
       );
     }
     if (why) host.appendChild(el("div", "final-warn", `Out of date — ${why}.`));
+    if (f.youtubeError) host.appendChild(el("div", "final-warn", f.youtubeError));
     if (f.exportSize) host.appendChild(el("div", "final-meta", `Exported at ${f.exportSize}.`));
     if (f.versions && f.versions.length) {
       const kept = el("div", "final-meta", "Kept to compare: ");
+      const old = (state.stale && state.stale.finalVersions) || {};
       f.versions.forEach((v, i) => {
         if (i) kept.appendChild(document.createTextNode(" · "));
         const a = el("a", null, `${v.label} ${v.methodLabel}`);
         a.href = v.url; a.target = "_blank";
         kept.appendChild(a);
+        if (old[v.file]) {
+          a.title = `Out of date — ${old[v.file]}`;
+          kept.appendChild(el("span", "final-version-stale", ` (out of date — ${old[v.file]})`));
+        }
       });
       host.appendChild(kept);
     }
@@ -5680,7 +5906,7 @@ function renderFinal(host = $("#preview .final-video-content")) {
     );
   }
 
-  if (!(f && f.url)) {
+  if (!url) {
     host.appendChild(
       el("div", "final-empty",
          "Not built yet. “Render all” assembles it after the last shot, or " +
@@ -5697,14 +5923,14 @@ function renderFinal(host = $("#preview .final-video-content")) {
 
   renderCutSettings(host, busy);
   const acts = el("div", "final-actions");
-  const btn = el("button", "btn btn-sm", f && f.url ? "Re-Assemble" : "Assemble now");
+  const btn = el("button", "btn btn-sm", url ? "Re-Assemble" : "Assemble now");
   btn.disabled = busy;
   if (busy) btn.title = "A render is running — the clips are still being written.";
   btn.addEventListener("click", () => $("#btnAssemble").click());
   acts.appendChild(btn);
-  if (f && f.url) {
+  if (url) {
     const download = el("a", "btn btn-sm btn-primary", "Download");
-    download.href = f.url;
+    download.href = url;
     download.download = downloadFileName(
       state.board.name || state.slug || "Project",
       extensionFromUrl(f.url)
@@ -5712,8 +5938,15 @@ function renderFinal(host = $("#preview .final-video-content")) {
     download.title = "Download the assembled video";
     acts.appendChild(download);
 
+    if (f.youtubeUrl) {
+      const youtube = el("a", "btn btn-sm", "Download YouTube copy");
+      youtube.href = f.youtubeUrl;
+      youtube.download = downloadFileName(`${state.board.name || state.slug || "Project"} - YouTube`, "mp4");
+      acts.appendChild(youtube);
+    }
+
     const open = el("a", "btn btn-sm btn-ghost", "Open");
-    open.href = f.url;
+    open.href = url;
     open.target = "_blank";
     acts.appendChild(open);
   }
@@ -6244,7 +6477,7 @@ function renderStrip() {
       ? `${frozen.width}×${frozen.height}` +
         (raw.renderedAs === "draft" ? ` (${frozen.turbo ? "Turbo draft" : "draft"})` : "")
       : draftOn
-      ? `${(turbo ? [rw, rh] : draftGeometry(rw, rh, cap ? cap.sizeAlign : 16)).join("×")} (${sketchOn ? "sketch" : turbo ? "Turbo draft" : "draft"})`
+      ? `${previewGeometry(raw, rw, rh, cap).join("×")} (${sketchOn ? "sketch" : turbo ? "Turbo draft" : "draft"})`
       : projectResolution();
     const stepsLabel = frozen ? frozen.steps
       : turbo ? `${state.info.backend.turboSteps} (Turbo draft)` : raw.steps;
@@ -6440,6 +6673,24 @@ async function setShotLocked(id, locked) {
   render();
 }
 
+/* Put the scenes in a new order, or delete those left out of *next*. Rendered
+   clips are filed by scene number, so the server moves the files along and
+   sends the board back. Returns whether it happened. */
+async function arrangeShots(next, selectedId) {
+  const order = next.map((s) => s.id);
+  try {
+    await saveNow();
+    if (state.dirty) throw new Error("The board could not be saved first, so nothing was moved.");
+    const r = await API.arrangeShots(state.slug, order);
+    setBoard(r.slug, r.board, r.stale);
+    if (selectedId && shotById(selectedId)) { state.selectedId = selectedId; render(); }
+    return true;
+  } catch (err) {
+    toast(err.message, "error");
+    return false;
+  }
+}
+
 async function moveShot(dragId, targetId = null, after = false) {
   if (!dragId || !state.board || !Array.isArray(state.board.shots)) return false;
   const from = shotIndex(dragId);
@@ -6466,10 +6717,7 @@ async function moveShot(dragId, targetId = null, after = false) {
     // The board may have been reloaded or changed while the question was up.
     if (!yes || !state.board || state.board.shots !== was) return false;
   }
-  state.board.shots = next;
-  markDirty();
-  render();
-  return true;
+  return arrangeShots(next, state.selectedId);
 }
 
 function draggedShotId(e) {
@@ -7078,13 +7326,12 @@ function renderEditorBody() {
   head.appendChild(stillsBtn);
 
   const del = el("button", "btn btn-ghost btn-sm", "Delete");
-  del.addEventListener("click", () => {
+  del.addEventListener("click", async () => {
     const next = state.board.shots.filter((s) => s.id !== raw.id);
     if (refuseLockedShift(next)) return;
-    state.board.shots = next;
-    state.selectedId = shots().length ? shots()[0].id : null;
-    markDirty();
-    render();
+    del.disabled = true;
+    await arrangeShots(next);
+    del.disabled = false;
   });
   head.appendChild(del);
   head.appendChild(lock);
@@ -7341,8 +7588,8 @@ function renderEditorBody() {
     const sa = el("textarea", "ta-tall");
     sa.value = raw.soundNote || "";
     sa.placeholder =
-      "Additional scene-background sounds for THIS clip — not the general Background sound effects.\n" +
-      "Use local environmental details such as a nearby bird, distant siren, or passing vehicle.";
+      "Low electrical hum throughout the shot.\n" +
+      "[00:02.400] a distant siren passes outside.";
     sa.addEventListener("input", () => {
       live().soundNote = sa.value;
       markDirty();
@@ -7352,7 +7599,8 @@ function renderEditorBody() {
     sa.dataset.fkey = "sound-accents";
 
     const sp2 = el("div");
-    const saHead = paneHint("Additional local background sound only", "do not repeat the general Background sound effects");
+    const saHead = paneHint("Local background sounds",
+      "For approximate H3 timing, start a line with [MM:SS.mmm] measured from the start of the untrimmed clip.");
     saHead.appendChild(el("div", "header-spacer"));
     saHead.appendChild(
       wandButton({
@@ -7531,12 +7779,15 @@ function renderEditorBody() {
     refPanel.style.marginTop = "var(--sp-3)";
     const modelNow = effectiveShotModel(raw);
     const anchorMode = modelNow === "wan-i2v";
+    const h3c = modelNow === STORYBOARD_MODEL && state.info?.backend?.id === "h3c";
+    const native = h3c && raw.nativeFrames && (raw.startRef || raw.endRef) && !nativeFrameConflict(raw);
     refPanel.appendChild(paneHint(
       "Start & end references",
       modelNow === "wan-i2v"
         ? "Wan 2.2 requires a Start frame; End frame is not sent"
         : modelNow === "ltx-2.5"
         ? "sent to LTX-2.5 as hard-pinned anchors, not ordered references — the frame IS that picture"
+        : native ? "native H3 first and last frames"
         : "described to H3 as the clip's first and last frame"
     ));
 
@@ -7544,6 +7795,25 @@ function renderEditorBody() {
     slots.appendChild(refSlot("Start frame", raw, "startRef"));
     slots.appendChild(refSlot("End frame", raw, "endRef"));
     refPanel.appendChild(slots);
+    if (h3c && (raw.startRef || raw.endRef || raw.nativeFrames)) {
+      const label = el("label", "toggle");
+      const input = el("input");
+      input.type = "checkbox";
+      input.checked = !!raw.nativeFrames;
+      input.addEventListener("change", () => {
+        if (input.checked) live().nativeFrames = true;
+        else delete live().nativeFrames;
+        markDirty();
+        render();
+      });
+      label.append(input, el("span", "toggle-track"), el("span", null, "Use native H3 frames for continuity"));
+      refPanel.appendChild(label);
+      if (raw.nativeFrames && !native) {
+        refPanel.appendChild(el("div", "field-note warn", nativeFrameConflict(raw)
+          ? "Using Ref2VA to keep the additional picture, video, voice or song references."
+          : "Choose a start or end frame to use this setting."));
+      }
+    }
 
     if (idx > 0) {
       const wrap = el("div");
@@ -7590,6 +7860,7 @@ function renderEditorBody() {
       wrap.appendChild(el("div", "field-note",
         modelNow === "wan-i2v" || modelNow === "ltx-2.5"
           ? `Sent to ${modelNow === "wan-i2v" ? "Wan 2.2" : "LTX-2.5"} as a hard-pinned anchor — the opening frame IS that picture, not guidance. Upload a still above instead for a hand-picked opening image.`
+          : native ? "The last visible frame of the linked scene becomes the native opening frame."
           : "Sent to Ref2VA as an ordered reference — guides the opening (identity, environment, lighting, direction of motion) without pinning an exact frame. Upload a still above instead for a hand-picked opening image."));
       refPanel.appendChild(wrap);
     }
@@ -7601,6 +7872,7 @@ function renderEditorBody() {
           ? "Wan 2.2 wires Start frame directly to the model's image-to-video input, and requires one — this checkpoint has no text-only mode, and rendering without a Start frame set will fail. End frame is not sent — Wan has no port for one. Separate Cast, style and shot-reference images are not sent either."
           : modelNow === "ltx-2.5"
           ? "LTX-2.5 has a genuine text-only mode, so Start/End frame are optional here — but when set, each is wired straight to the model as a hard anchor (the opening/closing frame IS that picture), not a soft reference. Separate Cast, style and shot-reference images are not sent — describe appearance in the prompt instead."
+          : native ? "FL2VA uses the selected frames directly. Images are centre-cropped to fit. Drafts use a smaller canvas and the scene’s own steps. Check motion at the join."
           : "The Start frame is described to H3 as the clip's first frame and the End frame as its last. The clip opens (or ends) close to that picture when the prompt describes a composition that agrees with it. Cast portraits and shot references set identity and look for the whole clip."
       )
     );
@@ -7624,8 +7896,8 @@ function renderEditorBody() {
       });
       label.appendChild(input); trimFields.appendChild(label);
     }
-    // Fades belong to the shot they happen in. A fade goes to or from black over
-    // the shot itself, sound included; a crossfade plays over the start of this
+    // Fades to or from black belong to the shot they happen in.
+    // A crossfade plays over the start of this
     // shot while the one before runs on underneath, so nothing moves in the cut
     // (and the first shot has none).
     const fadeFields = [
@@ -7645,10 +7917,22 @@ function renderEditorBody() {
       });
       label.appendChild(input); trimFields.appendChild(label);
     }
+    const pictureOnlyToggle = el("label", "toggle");
+    const pictureOnlyBox = el("input");
+    pictureOnlyBox.type = "checkbox";
+    pictureOnlyBox.checked = raw.pictureOnlyFade === true;
+    pictureOnlyBox.addEventListener("change", () => {
+      if (pictureOnlyBox.checked) live().pictureOnlyFade = true;
+      else delete live().pictureOnlyFade;
+      markDirty();
+    });
+    pictureOnlyToggle.append(pictureOnlyBox, el("span", "toggle-track"),
+                             el("span", null, "Fade picture only"));
+    trim.appendChild(pictureOnlyToggle);
     trim.appendChild(el("div", "field-note",
-      "0 = off. A fade goes to or from black over this shot (the soundtrack dips with it) and never adds time. " +
-      "A crossfade blends in from the previous shot over the start of this one and never changes the cut's timing or lip-sync: " +
-      "the previous shot runs on underneath, using the end you trimmed off it, then holding its last frame."));
+      "0 = off. Fade picture only keeps the shot audio and soundtrack playing through fades to and from black. " +
+      "A crossfade blends in from the previous shot over the start of this one and never changes the cut's timing or lip-sync. " +
+      "The dissolve shortens to fit the previous shot’s remaining footage. With fewer than two spare frames it becomes a straight cut."));
     trim.appendChild(el("div", "field-note", "Trims and fades affect assembly only. Continuity references use the original final rendered frame."));
     // H3 always generates sound, even for a title card with nothing to hear.
     // Muting drops the clip's own audio (and any dub on it) from the cut; the
@@ -8051,6 +8335,7 @@ function lengthVerdict(est, frames) {
 function lengthEstimateStale(est, shot) {
   const basis = est.basis || {};
   return (basis.prompt || "") !== (shot.prompt || "").trim()
+    || (basis.dialogueAt || 0) !== (shot.dialogueAt || 0)
     || (basis.dialogue || "") !== (shot.dialogue || "").trim();
 }
 
@@ -8106,6 +8391,7 @@ function lengthCheck(raw, cap, live) {
     paint();
     try {
       const result = await API.lengthEstimate(state.slug, id, {
+        dialogueAt: shot.dialogueAt || 0,
         prompt: shot.prompt || "", dialogue: shot.dialogue || "", dialogueStyle: shot.dialogueStyle || "",
       });
       const target = shotById(id);
@@ -8294,13 +8580,51 @@ function lockedRecord(raw) {
   return r && r.width && r.height ? r : null;
 }
 
-/* A Turbo draft: draft on (not sketch), an H3 Ref2VA shot, and the server's
-   engine has a Turbo LoRA for drafts. It renders at the project's full frame
-   size and at the Turbo step count -- see the backend's prepare(). */
+// Mirror server/h3_inputs.py for the next-render labels.
+function nativeFrameConflict(raw) {
+  const s = state.board.soundtrack;
+  const line = !!raw.dialogue?.trim();
+  const song = raw.muteAudio && s?.enabled && s.lipSync && s.source === "upload" &&
+    state.board.assembly?.backgroundAudio?.path &&
+    (line ? raw.dialogueSource !== "recording" : raw.songInstrumental || raw.songVocalBy?.trim());
+  const speaker = state.board.characters?.find(c => c.id === raw.speakerId);
+  const voice = line && raw.dialogueSource !== "recording" && (speaker ? speaker.voice?.path : shotClonesVoice(raw));
+  return !!(song || voice || raw.startRef?.tag || raw.endRef?.tag || raw.referenceImages?.length ||
+    (videoRecreationEnabled() && (raw.referenceVideos?.length || raw.recreationAdapter)) ||
+    state.board.characters?.some(c => c.image && raw.characterIds?.includes(c.id)));
+}
+
+function hasVisualReference(raw) {
+  return !!(raw.startRef || raw.endRef || raw.referenceImages?.length ||
+    (videoRecreationEnabled() && raw.referenceVideos?.length) ||
+    state.board.characters?.some(c => c.image && raw.characterIds?.includes(c.id)));
+}
+
+function h3Transformer(raw) {
+  if (state.info?.backend?.id !== "h3c" || effectiveShotModel(raw) !== STORYBOARD_MODEL)
+    return effectiveShotModel(raw);
+  return !hasVisualReference(raw) || (raw.nativeFrames && !nativeFrameConflict(raw)) ? "fl2va" : "ref2va";
+}
+
 function turboDraft(raw) {
   const d = state.board.defaults || {};
-  return !!d.draft && !d.sketch && effectiveShotModel(raw) === STORYBOARD_MODEL &&
-    !!(state.info && state.info.backend && state.info.backend.turbo);
+  const backend = state.info?.backend;
+  return !!d.draft && !d.sketch && h3Transformer(raw) === STORYBOARD_MODEL && !!backend?.turbo;
+}
+
+function halfTurboGeometry(w, h) {
+  return [alignUp(w / 2, 32), alignUp(h / 2, 32)];
+}
+
+function previewGeometry(raw, w, h, cap) {
+  const h3Turbo = state.info?.backend?.id === "h3c" && state.info.backend.turbo &&
+    h3Transformer(raw) === STORYBOARD_MODEL && !state.board.defaults.sketch;
+  if (h3Turbo) {
+    const half = state.board.defaults.halfTurbo && hasVisualReference(raw) &&
+      !(videoRecreationEnabled() && raw.recreationAdapter);
+    return half ? halfTurboGeometry(w, h) : [w, h];
+  }
+  return turboDraft(raw) ? [w, h] : draftGeometry(w, h, cap ? cap.sizeAlign : 16);
 }
 
 function draftGeometry(w, h, align = 16) {
@@ -8666,6 +8990,14 @@ function renderPreview() {
       download.download = sceneClipDownloadName(raw, video);
       download.title = "Download this scene clip";
       actions.appendChild(download);
+      const kept = ((state.stale || {}).versions || {})[raw.id] || 0;
+      if (kept) {
+        const versions = el("button", "btn btn-sm", `Versions (${kept + 1})`);
+        versions.type = "button";
+        versions.title = "Compare this clip with the ones kept from other render settings";
+        versions.addEventListener("click", () => openVersionsDialog(raw.id));
+        actions.appendChild(versions);
+      }
       outputCard.appendChild(actions);
     }
   }
@@ -8727,9 +9059,9 @@ function renderPreview() {
   };
   (activeMainTab === "final" ? finalStatRows() : [
     ["Status", STATUS_LABELS[shot.status] || shot.status],
-    ["Model", (modelCap(effectiveShotModel(raw)) || {}).label || effectiveShotModel(raw)],
+    ["Model", modelCap(raw.renderedWith?.model || h3Transformer(raw))?.label || effectiveShotModel(raw)],
     ["Runtime", dur(shot.runtimeSeconds)],
-    ["Rendered", raw.renderedAs === "draft" ? "draft (384px long edge)"
+    ["Rendered", raw.renderedAs === "draft" ? "draft (" + clipRenderSpec(raw).res + ")"
                  : raw.renderedAs === "final" ? "final" : "—"],
     ["Outputs", (shot.outputs || []).length
       ? (shot.outputs || []).map((u) => u.split("/").pop()).join(", ")
@@ -8843,16 +9175,13 @@ function renderPreview() {
    project says now; an unrendered one follows the current draft toggle, the
    same way the shot card's subtitle does. */
 function clipRenderSpec(raw) {
-  const cap = modelCap(effectiveShotModel(raw));
+  const cap = modelCap(raw.renderedWith?.model || h3Transformer(raw));
   const d = state.board.defaults || {};
   const draft = raw.renderedAs ? raw.renderedAs === "draft" : !!d.draft;
   const [w, h] = projectResolution().split("x").map(Number);
-  // A Turbo draft (H3 Ref2VA, Turbo on) keeps the full frame; see the
-  // backend's turbo_draft_full_size.
-  const fullDraft = draft && !raw.renderedAs && turboDraft(raw);
-  const frozen = lockedRecord(raw);
-  const [rw, rh] = frozen ? [frozen.width, frozen.height]
-    : draft && !fullDraft ? draftGeometry(w, h, cap ? cap.sizeAlign : 16) : [w, h];
+  const made = raw.renderedAs && raw.renderedWith;
+  const [rw, rh] = made?.width && made.height ? [made.width, made.height]
+    : draft ? previewGeometry(raw, w, h, cap) : [w, h];
   // A rendered clip reports the engine and step count that actually ran
   // (recorded by the orchestrator); the current label and the shot's own
   // steps describe the next render, which may differ.
@@ -8869,7 +9198,7 @@ function clipRenderSpec(raw) {
     still: !!cap && cap.kind === "image",
     res: `${rw}×${rh}`,
     mode: draft ? (d.sketch && !raw.renderedAs ? "sketch" : "draft") : "",
-    steps: done && done.steps ? done.steps : raw.steps,
+    steps: done?.steps || (turboDraft(raw) ? state.info.backend.turboSteps : raw.steps),
   };
 }
 
@@ -8877,6 +9206,8 @@ function clipRenderSpec(raw) {
    people compare renders by — for one clip, or (shot = null) for the whole
    cut. */
 function forumSummaryText(shot) {
+  const saved = state.board.finalVideo?.sharingSummary;
+  if (!shot && saved) return saved;
   const hw = (state.info && state.info.hardware) || {};
   const hwLine = [
     hw.chip,
@@ -9079,6 +9410,44 @@ function closeSeedDialog() {
   state.seedDialogShot = null;
 }
 
+/* One clip in a comparison grid (seed takes, scene versions), and its player. */
+function takeTile(title, status) {
+  const t = el("div", "seed-tile");
+  const head = el("div", "seed-tile-head");
+  head.appendChild(el("span", null, title));
+  if (status) {
+    const chip = el("span", "chip", STATUS_LABELS[status] || status);
+    chip.dataset.status = status;
+    head.appendChild(chip);
+  }
+  t.appendChild(head);
+  return t;
+}
+
+function takePlayer(grid, t, url, poster) {
+  const v = el("video");
+  v.src = url;
+  if (poster) v.poster = poster;
+  v.controls = true;
+  v.loop = true;
+  v.muted = true;
+  v.playsInline = true;
+  v.preload = "metadata";
+  t.appendChild(v);
+  const listen = el("button", "btn btn-sm btn-ghost", "🔈 Listen");
+  listen.title = "Hear this take; every other take is muted";
+  listen.addEventListener("click", () => {
+    grid.querySelectorAll(".seed-tile").forEach((other) => {
+      const ov = other.querySelector("video");
+      const on = other === t && (ov.muted || other.dataset.listening !== "true");
+      if (ov) ov.muted = !on;
+      other.dataset.listening = String(on);
+    });
+    if (!v.muted && v.paused) v.play().catch(() => {});
+  });
+  return listen;
+}
+
 /* Rebuild the grid when the set of takes or a take's status moved; otherwise
    only the progress text changes, so a playing video is left alone. */
 function paintSeedDialog(force) {
@@ -9117,41 +9486,8 @@ function paintSeedDialog(force) {
   grid.textContent = "";
   const busy = !!(state.status && state.status.busy);
 
-  const tile = (title, status) => {
-    const t = el("div", "seed-tile");
-    const head = el("div", "seed-tile-head");
-    head.appendChild(el("span", null, title));
-    if (status) {
-      const chip = el("span", "chip", STATUS_LABELS[status] || status);
-      chip.dataset.status = status;
-      head.appendChild(chip);
-    }
-    t.appendChild(head);
-    return t;
-  };
-  const player = (t, url, poster) => {
-    const v = el("video");
-    v.src = url;
-    if (poster) v.poster = poster;
-    v.controls = true;
-    v.loop = true;
-    v.muted = true;
-    v.playsInline = true;
-    v.preload = "metadata";
-    t.appendChild(v);
-    const listen = el("button", "btn btn-sm btn-ghost", "🔈 Listen");
-    listen.title = "Hear this take; every other take is muted";
-    listen.addEventListener("click", () => {
-      grid.querySelectorAll(".seed-tile").forEach((other) => {
-        const ov = other.querySelector("video");
-        const on = other === t && (ov.muted || other.dataset.listening !== "true");
-        if (ov) ov.muted = !on;
-        other.dataset.listening = String(on);
-      });
-      if (!v.muted && v.paused) v.play().catch(() => {});
-    });
-    return listen;
-  };
+  const tile = takeTile;
+  const player = (t, url, poster) => takePlayer(grid, t, url, poster);
 
   const currentVideo = (raw.renderedDialogueSource !== "native" && raw.dubUrl) ||
     (raw.outputs || []).find((u) => hasExt(u, "mp4"));
@@ -9235,6 +9571,143 @@ async function deleteSeedTakes() {
     paintSeedDialog(true);
     renderEditor();
   } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+/* --- scene versions ------------------------------------------------------ */
+
+/* Scenes the server gave another clip, as part of a save or "Use this version".
+   The page keeps its own board object, so only those fields are taken. */
+function takeSwitched(switched) {
+  const ids = Object.keys(switched || {}).filter((id) => shotById(id));
+  ids.forEach((id) => {
+    Object.assign(shotById(id), switched[id]);
+    // The last batch's result no longer describes this scene's clip.
+    if (state.status && state.status.runs && !state.status.busy) delete state.status.runs[id];
+  });
+  return ids;
+}
+
+const versionSize = (made, options) =>
+  (made && made.width ? `${made.width}×${made.height}` : String((options || {}).resolution || "").replace("x", "×"));
+
+function clipVersionLabel(made, options, renderedAs) {
+  const o = options || {};
+  const steps = o.steps || (made || {}).steps;
+  return [versionSize(made, o), steps ? `${steps} steps` : "", made && made.turbo ? "Turbo" : "", renderedAs === "draft" ? (o.sketch ? "sketch" : "draft") : "",
+    o.seed != null ? `seed ${o.seed}` : ""].filter(Boolean).join(" · ") || "Earlier clip";
+}
+
+function switchedNote(ids) {
+  if (ids.length === 1) {
+    const raw = shotById(ids[0]);
+    return `Scene ${shotIndex(raw.id) + 1}: brought back the clip for these settings (${clipVersionLabel(raw.renderedWith, raw.renderedOptions, raw.renderedAs)}). No render needed.`;
+  }
+  return `Brought back the clips of ${ids.length} scenes for these settings. No render needed.`;
+}
+
+async function openVersionsDialog(shotId) {
+  state.versionsShot = shotId;
+  $("#versionsGrid").textContent = "";
+  $("#versionsDialog").hidden = false;
+  await paintVersionsDialog();
+}
+
+function closeVersionsDialog() {
+  $("#versionsDialog").hidden = true;
+  $("#versionsGrid").querySelectorAll("video").forEach((v) => v.pause());
+  state.versionsShot = null;
+}
+
+async function paintVersionsDialog() {
+  const shotId = state.versionsShot;
+  const raw = shotById(shotId);
+  if (!raw) return closeVersionsDialog();
+  let res;
+  try {
+    res = await API.sceneVersions(state.slug, shotId);
+  } catch (err) {
+    closeVersionsDialog();
+    return toast(err.message, "error");
+  }
+  if (state.versionsShot !== shotId) return;
+  const grid = $("#versionsGrid");
+  grid.querySelectorAll("video").forEach((v) => v.pause());
+  grid.textContent = "";
+  $("#versionsTitle").textContent = `Versions — Scene ${shotIndex(shotId) + 1}${raw.title ? `: ${raw.title}` : ""}`;
+  const busy = !!(state.status && state.status.busy);
+
+  const now = (raw.renderedDialogueSource !== "native" && raw.dubUrl) || (raw.outputs || []).find((u) => hasExt(u, "mp4"));
+  if (now) {
+    const t = takeTile(clipVersionLabel(raw.renderedWith, res.current, raw.renderedAs), raw.status);
+    const actions = el("div", "seed-tile-actions");
+    actions.append(takePlayer(grid, t, now, raw.thumb), el("span", "field-note", "in use now"));
+    t.appendChild(actions);
+    grid.appendChild(t);
+  }
+  res.versions.forEach((v) => {
+    const t = takeTile(clipVersionLabel(v.renderedWith, v.options, v.renderedAs), v.status);
+    const actions = el("div", "seed-tile-actions");
+    if (v.clipUrl) actions.appendChild(takePlayer(grid, t, v.clipUrl, v.thumbUrl));
+    else t.appendChild(el("div", "seed-placeholder", "The clip file is missing"));
+    const needs = [
+      v.needs.resolution ? `frame size ${v.needs.resolution.replace("x", "×")}` : "",
+      v.needs.draft != null ? `draft mode ${v.needs.draft ? "on" : "off"}` : "",
+      v.needs.halfTurbo != null && v.needs.draft !== false ? `half-size Turbo ${v.needs.halfTurbo ? "on" : "off"}` : "",
+      v.needs.sketch != null && v.needs.draft == null ? `sketch ${v.needs.sketch ? "on" : "off"}` : "",
+    ].filter(Boolean).join(" and ");
+    const why = !v.sameContent ? "From before this scene's prompt, cast, references or length changed. Undo that change to use it."
+      : needs ? `To use it, set the project back to ${needs}.`
+      : v.otherStartFrame ? "Starts from another last frame of the scene it is linked to. It comes back when that scene's clip does."
+      : raw.locked ? "This scene is locked." : "";
+    if (!why) {
+      const use = el("button", "btn btn-sm btn-primary", "Use this version");
+      use.disabled = busy || !v.clipUrl;
+      use.title = busy ? "Wait for the render to finish" : "Make this the scene's clip, with its steps and seed. Nothing is rendered.";
+      use.addEventListener("click", () => useSceneVersion(shotId, v.key, use));
+      actions.appendChild(use);
+    }
+    const del = el("button", "btn btn-sm btn-ghost", `Delete (${Math.max(1, Math.round(v.bytes / 1e6))} MB)`);
+    del.disabled = busy;
+    del.addEventListener("click", () => deleteSceneVersion(shotId, v.key, del));
+    actions.appendChild(del);
+    t.appendChild(actions);
+    if (why) t.appendChild(el("div", "seed-tile-note", why));
+    grid.appendChild(t);
+  });
+  if (!res.versions.length) {
+    grid.appendChild(el("div", "field-note", "No other versions. Change the steps, seed, frame size or draft mode and render, and this clip is kept here."));
+  }
+}
+
+async function useSceneVersion(shotId, key, button) {
+  button.disabled = true;
+  try {
+    await Promise.allSettled([...state.pendingSaves]);
+    await saveNow();
+    const res = await API.useSceneVersion(state.slug, shotId, key);
+    takeStale(res);
+    takeSwitched(res.switched);
+    render();
+    await paintVersionsDialog();
+  } catch (err) {
+    button.disabled = false;
+    toast(err.message, "error");
+  }
+}
+
+async function deleteSceneVersion(shotId, key, button) {
+  if (!window.confirm("Delete this version? Getting it back would take another render.")) return;
+  button.disabled = true;
+  try {
+    await API.deleteSceneVersion(state.slug, shotId, key);
+    const left = (state.stale.versions || {})[shotId] - 1;
+    if (state.stale.versions) state.stale.versions[shotId] = left;
+    renderPreview();
+    await paintVersionsDialog();
+  } catch (err) {
+    button.disabled = false;
     toast(err.message, "error");
   }
 }

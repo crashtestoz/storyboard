@@ -27,7 +27,7 @@ TEXT_SUFFIXES = {".txt", ".md", ".json", ".lrc", ".srt"}
 MAX_BYTES = 256 * 1024
 MAX_DEPTH = 4
 #: Top-level folders the app writes itself.
-RESERVED_TOP = {"shots", "frames"}
+RESERVED_TOP = {"shots", "frames", "scene-versions"}
 BACKUP_DIR = "work/file-backups"
 _PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.()+-]*")
 #: Listing for the AD's context: how many entries, and folders not worth listing.
@@ -35,7 +35,7 @@ LIST_LIMIT = 120
 LIST_DEPTH = 3
 #: How much of one file the AD reads in a turn (``readFiles``).
 READ_MAX_BYTES = 64 * 1024
-LIST_SKIP = {"shots", "frames", "file-backups", "__pycache__"}
+LIST_SKIP = {"shots", "frames", "scene-versions", "file-backups", "__pycache__"}
 
 
 def clean_rel_path(rel: Any, *, folder: bool = False) -> str | None:

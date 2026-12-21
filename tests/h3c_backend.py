@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -132,6 +133,80 @@ def main() -> int:
         check("prompt carries <Picture N> bindings",
               "<Picture 1>" in job["prompt"] and "<Picture 2>" in job["prompt"])
         check("timings kept apart from vpipe's", spec.payload["timingModel"] == "h3c:ref2va")
+
+        turbo = H3cBackend(binary, models, tmp, {"turbo": {"modelDir": str(models), "steps": 4}})
+
+        def prepare_preview(resolution="1344x768", scene=shot, draft=True, **settings):
+            defaults = dict(resolution=resolution, draft=draft, **settings)
+            preview = turbo.prepare(scene, {**board, "defaults": defaults, "shots": [scene]}, paths)
+            return preview, json.loads(Path(preview.payload["spec_path"]).read_text())
+
+        timed = {**shot, "dialogueAt": 1.4, "soundNote": "[00:01.4] Footstep."}
+        timed_spec, timed_job = prepare_preview(scene=timed)
+        check("late cue and sound effect survive snapping 30 to 39 frames",
+              timed_job["prompt"].count("At about 00:01.400") == 2 and timed["frames"] == 30)
+        check("short dialogue window warns without moving the cue",
+              "0.225s remain" in timed_spec.payload["dialogueWarning"])
+        _, full = prepare_preview()
+        half_spec, half = prepare_preview(halfTurbo=True)
+        check("half-size Turbo changes only the canvas",
+              full == {**half, "width": 1344, "height": 768}
+              and (half["width"], half["height"]) == (672, 384)
+              and half["withAudio"] and half["turbo"] and half["references"] == job["references"])
+        args = turbo.argv(half)
+        check("command, summary and timing agree on half-size Turbo",
+              [args[args.index(k) + 1] for k in ("--width", "--height", "--steps")] == ["672", "384", "4"]
+              and "672x384" in half_spec.summary
+              and [half_spec.payload[k] for k in ("width", "height", "steps")] == [672, 384, 4])
+        _, portrait = prepare_preview("544x960", halfTurbo=True)
+        check("portrait dimensions round up to the H3 grid",
+              (portrait["width"], portrait["height"]) == (288, 480))
+        _, final = prepare_preview(draft=False, halfTurbo=True)
+        check("final ignores half-size Turbo", not final["turbo"] and final["width"] == 1344
+              and final["steps"] == shot["steps"])
+        text = {"id": "plain", "prompt": "A tree.", "frames": 107, "seed": 8, "steps": 16}
+        plain_spec, plain = prepare_preview(scene=text, halfTurbo=True)
+        check("text-only drafts use the small stock canvas and FL2VA timings",
+              not plain["turbo"] and (plain["width"], plain["height"]) == (384, 224)
+              and plain_spec.payload["timingModel"] == "h3c:fl2va" and plain["withAudio"]
+              and (plain["steps"], plain["frames"], plain["seed"]) == (16, 107, 8))
+        _, plain_final = prepare_preview(scene=text, draft=False)
+        check("text-only finals keep the full canvas",
+              (plain_final["width"], plain_final["height"]) == (1344, 768))
+
+        anchor = {**text, "nativeFrames": True, "startRef": {"kind": "chain", "from": "prior",
+                  "resolved": "refs/anchor.png"}, "endRef": {"path": "refs/corridor.jpg"}}
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=100x200",
+                        "-frames:v", "1", str(refs / "anchor.png")], check=True)
+        native_spec, native = prepare_preview(scene=anchor)
+        args = turbo.argv(native)
+        check("native frames use both keyframe flags without picture bindings",
+              "--first-frame" in args and "--last-frame" in args and not native["references"]
+              and "Picture" not in native["prompt"] and native_spec.payload["model"] == "fl2va"
+              and not native["turbo"] and native["width"] == 384)
+        turbo.run(native_spec, lambda event: None, lambda: False)
+        fitted = paths.abs_dir / "shot.first-frame.png"
+        check("first frame fitted to the native canvas",
+              subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "stream=width,height",
+                  "-of", "csv=p=0", str(fitted)], text=True).strip() == "384,224")
+        _, end_only = prepare_preview(scene={**anchor, "startRef": None}, draft=False)
+        check("end-only final uses stock native mode at full size",
+              end_only["lastFrame"] and not end_only["firstFrame"] and end_only["width"] == 1344)
+        _, soft = prepare_preview(scene={**anchor, "nativeFrames": False})
+        check("ordered references remain the default", soft["turbo"] and len(soft["references"]) == 2)
+        for reason, extra in [("portrait", {"characterIds": ["c1"]}),
+                              ("voice", {"speakerId": "c1", "dialogue": "Hello."}),
+                              ("picture", {"referenceImages": [{"path": "refs/kira.png"}]}),
+                              ("video", {"referenceVideos": [{"path": "refs/motion.mp4"}]})]:
+            fallback, guided = prepare_preview(scene={**anchor, **extra})
+            check(f"{reason} keeps ordered references and explains fallback",
+                  guided["turbo"] and guided["references"] and not guided["firstFrame"]
+                  and "reference mode" in fallback.summary)
+        try:
+            prepare_preview(scene={**anchor, "startRef": {"kind": "chain", "from": "missing"}})
+            check("unresolved native chain refused", False)
+        except ValueError as exc:
+            check("unresolved native chain refused", "source" in str(exc))
 
         # A motion clip travels beside stills and the native voice reference.
         (refs / "motion.mp4").write_bytes(b"stand-in reference video")

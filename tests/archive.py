@@ -9,6 +9,8 @@ from __future__ import annotations
 import errno
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -192,6 +194,59 @@ class Archiving(Project):
         with self.assertRaises(archive.ArchiveError):
             archive.check_folder(Path("relative/archive"), self.data)
         self.assertEqual(archive.check_folder(self.store, self.data), self.store)
+
+
+class SharingSummary(Project):
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+    def test_full_cut_survives_stale_autosave_archive_move_and_restore(self):
+        from server.app import _keep_server_render_state
+        from server.orchestrator import Orchestrator
+        from server.store import default_shot
+        store = Store(self.data)
+        slug, board = store.create("Demo")
+        project = store.project_dir(slug)
+        board["defaults"]["resolution"] = "320x176"
+        shot = default_shot(board["defaults"])
+        shot.update(status="done", runtimeSeconds=123, renderedAs="final",
+                    renderedWith=dict(model="ref2va", engine="h3c", steps=30, width=320, height=176))
+        board["shots"] = [shot]
+        store.save(slug, board)
+        clip = project / "shots/01/clip.mp4"
+        clip.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=320x176:r=24",
+                        "-t", "1", "-c:v", "libx264", str(clip)], check=True)
+        with mock.patch("server.hardware.describe_hardware", return_value={"chip": "Original Mac"}):
+            Orchestrator(None, store, self.data)._assemble(slug)
+        current = store.load(slug)
+        summary = current["finalVideo"]["sharingSummary"]
+        for expected in ("Original Mac", "Ref2VA", "h3.c", "320×176", "Clips: 1", "Frames: 24",
+                         "Diffusion steps per clip: 30", "Total render time: 2m 03s"):
+            self.assertIn(expected, summary)
+        _keep_server_render_state(board, current)
+        board["defaults"]["resolution"] = "640x352"
+        store.save(slug, board)
+        archive.archive(project, self.store)
+        moved = self.store.with_name("moved")
+        self.store.rename(moved)
+        archived = json.loads((moved / slug / "storyboard.json").read_text())
+        self.assertEqual(archived["finalVideo"]["sharingSummary"], summary)
+        archive.restore(moved, slug, self.data)
+        self.assertEqual(store.load(slug)["finalVideo"]["sharingSummary"], summary)
+        self.assertTrue((project / "final.mp4").is_file())
+
+    def test_legacy_partial_cut_uses_only_included_scenes_before_reset(self):
+        self.board["shots"][0]["runtimeSeconds"] = 100
+        self.board["shots"][1]["runtimeSeconds"] = 8
+        self.board["finalVideo"] = {"seconds": 1, "parts": [{"shot": "02 Second"}]}
+        (self.p / "storyboard.json").write_text(json.dumps(self.board))
+        archive.archive(self.p, self.store)
+        archive.restore(self.store, "song", self.data)
+        board = json.loads((self.p / "storyboard.json").read_text())
+        self.assertIsNone(board["shots"][1]["runtimeSeconds"])
+        summary = board["finalVideo"]["sharingSummary"]
+        self.assertIn("Total render time: 8s", summary)
+        self.assertIn("Hardware: unknown", summary)
+        self.assertIn("Reconstructed", summary)
 
 
 class Restoring(Project):

@@ -26,6 +26,7 @@ again; a silent cutaway is still current.
 
 from __future__ import annotations
 
+import copy
 import re
 import shutil
 import time
@@ -33,7 +34,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import song_sync
+from . import scene_versions, song_sync
 from .store import Store, artifact_filename, render_fingerprint, slugify
 
 FPS = song_sync.FPS
@@ -128,6 +129,16 @@ def _rewrite(node: Any, fix) -> Any:
     return node
 
 
+def renumber_files(folder: Path, name: str, old: int, new: int) -> None:
+    """Rename the files in *folder* that are named for scene *old* to *new*."""
+    if not folder.is_dir():
+        return
+    was, now = artifact_filename(name, old, "", ""), artifact_filename(name, new, "", "")
+    for path in list(folder.rglob("*")):
+        if path.is_file() and path.name.startswith(was):
+            path.rename(path.with_name(now + path.name[len(was):]))
+
+
 def _move_folders(shots_dir: Path, i: int, j: int, name: str) -> None:
     """Exchange ``shots/II`` and ``shots/JJ`` (either may not exist yet), and
     renumber the scene-named copies of stills and clips inside them."""
@@ -150,13 +161,7 @@ def _move_folders(shots_dir: Path, i: int, j: int, name: str) -> None:
                 dst.rename(src)
         raise
     for folder, old, new in ((first, j, i), (second, i, j)):
-        if not folder.is_dir():
-            continue
-        was = artifact_filename(name, old + 1, "", "")
-        now = artifact_filename(name, new + 1, "", "")
-        for path in list(folder.rglob("*")):
-            if path.is_file() and path.name.startswith(was):
-                path.rename(path.with_name(now + path.name[len(was):]))
+        renumber_files(folder, name, old + 1, new + 1)
 
 
 def swap(store: Store, slug: str, a_id: str, b_id: str) -> dict[str, Any]:
@@ -214,6 +219,7 @@ def _finish(store: Store, slug: str, board: dict[str, Any], shots: list, i: int,
         return (text.replace(f"/shots/{b}/{named[a]}", f"/shots/{b}/{named[b]}")
                     .replace(f"/shots/{a}/{named[b]}", f"/shots/{a}/{named[a]}"))
 
+    as_moved = copy.deepcopy({**board, "shots": shots})
     board["shots"] = _rewrite(shots, fix)
     for key in ("styleRefs", "characters"):
         if key in board:
@@ -229,7 +235,10 @@ def _finish(store: Store, slug: str, board: dict[str, Any], shots: list, i: int,
         final["settingsFingerprint"] = ""     # joined in the old order: out of date
     # An open tab holds the old order: make it reload before it can save.
     board["externalEditRevision"] = uuid.uuid4().hex
-    return store.save(slug, board)
+    saved = store.save(slug, board)
+    for old, new in zip(as_moved["shots"], board["shots"]):
+        scene_versions.restamp(store, slug, old, as_moved, new, board, fix)
+    return saved
 
 
 def _result(board: dict[str, Any], todo: dict[str, Any], first: dict, second: dict,

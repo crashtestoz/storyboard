@@ -553,6 +553,8 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
   padding: var(--sp-3) var(--sp-4) var(--sp-4);
 }
 .cut-settings-group { display: flex; flex-direction: column; gap: var(--sp-2); }
+.filter-preview:not(:empty) { margin-top: var(--sp-2); }
+.filter-preview video { display: block; width: 100%; max-height: 42vh; }
 .cut-settings-actions {
   display: flex;
   flex-wrap: wrap;
@@ -801,6 +803,8 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
   color: var(--text-dim);
 }
 
+#halfTurboWrap[hidden] { display: none; }
+#halfTurboWrap { margin-top: var(--sp-2); }
 .toggle input { display: none; }
 
 .toggle-track {
@@ -1272,6 +1276,16 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
   background: var(--bg-sunken);
 }
 
+#adNotesPanel { max-height: 32vh; overflow: auto; }
+#adNotesPanel summary { cursor: pointer; font-size: var(--fs-sm); }
+#adNotesPanel select, #adNotesPanel textarea {
+  display: block;
+  width: 100%;
+  margin-top: var(--sp-2);
+  font-size: var(--fs-sm);
+}
+#adNotesPanel textarea { resize: vertical; }
+
 .blade-messages {
   min-height: 0;
   overflow-y: auto;
@@ -1366,13 +1380,14 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
 .blade-composer textarea { min-height: 72px; resize: vertical; }
 .blade-compose-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
   margin-top: var(--sp-2);
 }
 #bladeStop[hidden] { display: none; } /* .btn's display: inline-flex beats [hidden] */
 .blade-compose-hint { flex: 1; min-width: 0; color: var(--text-faint); font-size: var(--fs-xs); }
-#bladeThinking { max-width: 11em; font-size: var(--fs-xs); }
+#bladeThinking { flex-shrink: 0; width: auto; max-width: 100%; font-size: var(--fs-xs); }
 
 @media (max-width: 720px) {
   .assistant-blade { width: 88vw; min-width: 0; max-width: none; }
@@ -2014,6 +2029,7 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
 
 .settings-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--sp-2);
   padding: var(--sp-2) var(--sp-4) 0;
   border-bottom: 1px solid var(--border);
@@ -2640,13 +2656,9 @@ textarea.ta-compact {
 .batch-row-label input[type="checkbox"] { flex: none; }
 .batch-row-label .open-name { margin-bottom: 0; }
 
-/* Batch rows are draggable to set render order — grab anywhere on the row
-   except the checkbox/label, which still toggles selection. */
+/* Batch rows are draggable to set render order — grab anywhere on the row. */
 .batch-row { cursor: grab; }
-.batch-row.dragging { opacity: 0.4; cursor: grabbing; }
-.batch-row.drop-target { border-color: var(--accent); }
-.batch-row.drop-before { box-shadow: 0 -3px 0 var(--accent), var(--shadow-lg); }
-.batch-row.drop-after { box-shadow: 0 3px 0 var(--accent), var(--shadow-lg); }
+.batch-row.dragging { opacity: 0.5; border: 1px dashed var(--accent); cursor: grabbing; }
 
 .batch-num {
   font-size: var(--fs-xs);
@@ -2656,12 +2668,6 @@ textarea.ta-compact {
   flex: none;
   text-align: center;
 }
-
-#batchList.dropping {
-  outline: 1px dashed var(--accent);
-  outline-offset: 3px;
-}
-
 
 /* --- speak this line ------------------------------------------------------ */
 
@@ -2809,6 +2815,10 @@ textarea.ta-compact {
   font-size: var(--fs-xs);
   color: var(--warn);
   line-height: 1.45;
+}
+
+.final-version-stale {
+  color: var(--warn);
 }
 
 .final-err {
@@ -3080,3 +3090,61 @@ textarea.ta-compact {
 .archive-progress .progress-track { height: 6px; }
 .archive-access { display: flex; flex-direction: column; gap: var(--sp-2); font-size: 0.9em; }
 .archive-access-steps { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: var(--sp-1); }
+
+/* Touch tablets use the stacked editor. Keep the header and AD inside the
+   visible screen while the storyboard strip scrolls independently. */
+@media (pointer: coarse) and (min-width: 501px) and (max-width: 1400px) {
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto minmax(420px, auto) minmax(420px, auto);
+  }
+  .header {
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    padding-block: var(--sp-2);
+  }
+  .header .header-spacer { display: none; }
+  .project-switcher { flex: 1 1 max(210px, 100% - 500px); }
+  .board-picker { max-width: 100%; }
+  .project-meta { max-width: 100%; overflow-wrap: anywhere; }
+  .backend-badge { margin-right: auto; }
+
+  .assistant-blade {
+    width: clamp(400px, 48vw, 520px);
+    height: var(--blade-height, 100dvh);
+    bottom: auto;
+    container: assistant / size;
+  }
+  .blade-panel {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  }
+  .blade-panel > * { min-width: 0; }
+  #bladeContext { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #adNotesPanel { max-height: 32cqh; overflow-wrap: anywhere; }
+  .blade-messages { overscroll-behavior: contain; }
+  .blade-composer { padding-bottom: max(var(--sp-3), env(safe-area-inset-bottom)); }
+  .blade-compose-hint { display: none; }
+  .blade-compose-row { flex-wrap: nowrap; }
+  #bladeInput, #bladeThinking, #adNotesText, #adNotesScope { font-size: 16px; }
+  #bladeInput { display: block; width: 100%; resize: none; }
+  #bladeThinking { flex: 1; min-width: 0; }
+  #bladeSend, #bladeStop { min-height: 44px; min-width: 74px; }
+
+  @container assistant (max-height: 480px) {
+    .blade-head { padding-block: var(--sp-1); }
+    #bladeContext, .blade-model { display: none; }
+    .blade-panel { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+    .blade-composer { padding: var(--sp-2) var(--sp-3) max(var(--sp-2), env(safe-area-inset-bottom)); }
+    #bladeInput { height: 54px; min-height: 0; }
+    .blade-messages { padding-block: var(--sp-1); }
+  }
+
+  @container assistant (max-height: 320px) {
+    .blade-composer { display: flex; gap: var(--sp-2); }
+    .blade-compose-row { margin-top: 0; }
+    #bladeThinking { width: 110px; }
+    #bladeInput { flex: 1; min-width: 0; }
+    #bladeSend:disabled { display: none; }
+  }
+}

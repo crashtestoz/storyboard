@@ -54,6 +54,47 @@ def ir(b, s):
 
 
 class Window(unittest.TestCase):
+    def test_generated_length_and_edit_length_are_distinct(self):
+        b = board()
+        intro, verse, chorus = b["shots"]
+        intro.update(frames=30)
+        verse.update(frames=100, trimIn=0.1, trimOut=0.125)
+        original = copy.deepcopy(b)
+        self.assertEqual(song_sync.cut_start("verse", b), 39 / 24)
+        self.assertEqual(song_sync.window(verse, b)["seconds"], round(107 / 24, 4))
+        self.assertEqual(song_sync.window(verse, b)["start"], round((39 - 2) / 24, 4))
+        self.assertEqual(song_sync.cut_start("chorus", b), (39 + 107 - 2 - 3) / 24)
+        self.assertEqual(b, original)
+        key = render_fingerprint(verse, b)
+        intro["trimOut"] = 9 / 24
+        self.assertEqual(song_sync.cut_start("verse", b), 30 / 24)
+        self.assertNotEqual(render_fingerprint(verse, b), key)
+
+    def test_cache_compatibility_only_within_the_same_video_frame(self):
+        from server.store import _song_start_key
+        b = board()
+        intro, verse, _ = b["shots"]
+        intro.update(trimOut=0.0833)
+        start = song_sync.window(verse, b)["start"]
+        self.assertEqual(_song_start_key(verse, b, start), round(124 / 24 - .0833, 4))
+        intro.update(frames=30)
+        start = song_sync.window(verse, b)["start"]
+        self.assertEqual(_song_start_key(verse, b, start), round(37 / 24, 4))
+
+    def test_locked_source_and_frozen_clip_take_precedence(self):
+        b = board()
+        intro = b["shots"][0]
+        intro.update(frames=30, locked=True, outputs=["clip.mp4"], renderedWith={"frames": 56})
+        self.assertEqual(song_sync.cut_start("verse", b), 56 / 24)
+        intro.update(sourceVideo={"fps": 24, "startFrame": 0, "endFrame": 30})
+        b["assembly"]["lockSourceTiming"] = True
+        self.assertEqual(song_sync.cut_start("verse", b), 30 / 24)
+
+    def test_trims_do_not_drift_over_a_long_cut(self):
+        b = board()
+        b["shots"] = [dict(id=str(i), frames=39, trimIn=0.0833, trimOut=0.1) for i in range(101)]
+        self.assertEqual(song_sync.cut_start("100", b), 3500 / 24)
+
     def test_start_is_where_the_clip_falls_in_the_song(self):
         b = board()
         verse = song_sync.window(b["shots"][1], b)
@@ -96,6 +137,16 @@ class Window(unittest.TestCase):
 
 
 class Prompt(unittest.TestCase):
+    def test_native_frames_never_displace_a_song(self):
+        from server.h3_inputs import route
+        b = board()
+        shot = b["shots"][1]
+        shot.update(characterIds=[], nativeFrames=True, startRef={"path": "stage.png"})
+        model, why = route(shot, b)
+        self.assertEqual(model, "ref2va")
+        self.assertIn("Soundtrack", why)
+        self.assertIn("fully_copy", ir(b, shot))
+
     def test_the_song_is_the_reused_audio_track(self):
         b = board()
         text = ir(b, b["shots"][1])
@@ -210,6 +261,21 @@ class References(unittest.TestCase):
                               "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True).stderr
         return float(out.split("mean_volume:")[1].split("dB")[0])
 
+    def test_tone_lands_on_the_same_frame_as_the_assembled_edit(self):
+        import wave
+        b = board()
+        intro, verse, _ = b["shots"]
+        intro.update(frames=30, trimOut=0.1)
+        verse.update(frames=220, trimIn=0.1, trimOut=0)
+        _ref2va_references(verse, b, self.paths(2))
+        with wave.open(str(self.paths(2).abs_dir / song_sync.SEGMENT_NAME)) as wav:
+            self.assertEqual(wav.getsampwidth(), 2)
+            samples = memoryview(wav.readframes(wav.getnframes())).cast("h")
+            onset = next(i for i, sample in enumerate(samples) if abs(sample) > 500)
+            onset /= wav.getframerate() * wav.getnchannels()
+        # 39 generated frames less two at the tail, then two trimmed off the verse.
+        self.assertAlmostEqual(onset + (39 - 2 - 2) / 24, 10, delta=1 / 24)
+
     def test_the_scene_sends_its_stretch_of_the_song_not_the_voice_clip(self):
         b = board()
         refs = _ref2va_references(b["shots"][1], b, self.paths(2))
@@ -253,6 +319,21 @@ class References(unittest.TestCase):
         length = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
                                        "-of", "csv=p=0", str(segment)], capture_output=True, text=True).stdout)
         self.assertAlmostEqual(length, 8.0, places=2)
+
+    def test_short_scene_pads_the_reference_without_borrowing_the_next_lyric(self):
+        b = board()
+        shot = b["shots"][2]
+        shot["frames"] = 39
+        window = song_sync.window(shot, b)
+        self.assertEqual(window["seconds"], 1.625)
+        segment = song_sync.extract(window, self.tmp, self.tmp / "short.wav")
+        self.assertIsNotNone(segment)
+        pcm = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-i", str(segment), "-ar", "32000", "-ac", "2", "-f", "f32le", "-",
+        ])
+        self.assertEqual(len(pcm), 2 * 32000 * 2 * 4)
+        self.assertTrue(any(pcm[:32000 * 2 * 4]))
+        self.assertFalse(any(pcm[int(1.65 * 32000) * 2 * 4:]))
 
 
 class Fingerprint(unittest.TestCase):

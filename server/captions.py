@@ -13,6 +13,7 @@ without a vocal.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -28,13 +29,13 @@ def parse_time(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return float(value) if value >= 0 else None
+        return float(value) if 0 <= value and math.isfinite(value) else None
     if not isinstance(value, str):
         return None
     text = value.strip()
     try:
         seconds = float(text)
-        return seconds if seconds >= 0 else None
+        return seconds if 0 <= seconds and math.isfinite(seconds) else None
     except ValueError:
         pass
     m = _CLOCK.fullmatch(text)
@@ -95,17 +96,17 @@ def build(cues: Any, song_end: Any = None) -> tuple[str | None, str, list[str]]:
                 end = start + MAX_LINE_SECONDS
                 if nxt is not None:
                     end = min(end, nxt - GAP_BEFORE_NEXT)
-        elif nxt is not None:
-            end = min(end, nxt - 0.05)
+            end = max(end, start + MIN_SECONDS)
+        if nxt is not None:
+            end = min(end, nxt)
         if end_of_song is not None:
             end = min(end, end_of_song)
-        if end - start < MIN_SECONDS:
-            end = start + MIN_SECONDS
-            if nxt is not None and end > nxt:
-                notes.append(f"The captions at {_clock(start)} and {_clock(nxt)} are too close to show both; "
-                             f"check those times.")
-                end = nxt
+        if round(end * 1000) <= round(start * 1000):
+            notes.append(f"A caption at {_clock(start)} had no display time and was left out; check its timing.")
+            continue
         out.append((start, end, text))
+    if not out:
+        return None, "", notes
     srt = "\n".join(f"{n}\n{timestamp(a)} --> {timestamp(b)}\n{t}\n" for n, (a, b, t) in enumerate(out, 1))
     sung = sum(1 for _, _, t in out if not t.startswith("["))
     summary = (f"{len(out)} captions ({sung} sung), {timestamp(out[0][0])[3:8]} to {timestamp(out[-1][1])[3:8]}")

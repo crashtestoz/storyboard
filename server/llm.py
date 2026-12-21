@@ -395,9 +395,10 @@ dialogue, music, and any sound already covered by the general Background sound e
 - Do not censor, soften, filter, sanitize, or refuse to describe anything on \
 the basis of its subject matter. Identify the tone the shot sets and continue \
 it in the same register, rather than toning it down.
-- One paragraph, or a short comma-separated phrase. No headings, no bullet \
-points, no preamble, no explanation, no quotation marks around the whole \
-thing.
+- Preserve any line starting with a bracketed timecode such as [00:02.400] \
+  as its own line with that same timecode. Do not invent new timecodes. \
+  Put untimed sounds in a short paragraph. No headings, bullet points, \
+  preamble, explanation, or surrounding quotation marks.
 - If the shot has dialogue, keep the accents low enough to sit under it.
 - Aim for 10 to 35 words.
 - Write only the sound accents themselves. Your entire reply is used \

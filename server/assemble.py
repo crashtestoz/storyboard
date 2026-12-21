@@ -29,14 +29,17 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import shutil
 import subprocess
+import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import title_overlay
+from . import song_sync, title_overlay, video_filters
 
 FINAL_NAME = "final.mp4"
 
@@ -57,6 +60,8 @@ class AssemblyResult:
     settings_fingerprint: str = ""
     error: str = ""
     log: list[str] = field(default_factory=list)
+    youtube_path: Path | None = None
+    youtube_error: str = ""
 
     @property
     def partial(self) -> bool:
@@ -71,7 +76,79 @@ class AssemblyResult:
             "seconds": round(self.seconds, 2),
             "partial": self.partial,
             "settingsFingerprint": self.settings_fingerprint,
+            **({"youtubeUrl": f"{url.rsplit('/', 1)[0]}/{self.youtube_path.name}"
+                              f"?t={self.youtube_path.stat().st_mtime_ns}"} if url and self.youtube_path else {}),
+            **({"youtubeError": self.youtube_error} if self.youtube_error else {}),
         }
+
+    def final_record(self, board: dict, url: str) -> dict:
+        """Freeze sharing details from the board used to build this cut."""
+        from .hardware import describe_hardware
+        record = self.to_json(url)
+        record["sharingSummary"] = sharing_summary(board, record, describe_hardware())
+        return record
+
+
+def _sharing_duration(seconds: float) -> str:
+    minutes, seconds = divmod(int(seconds + 0.5), 60)
+    if not minutes:
+        return f"{seconds}s"
+    if minutes < 60:
+        return f"{minutes}m {seconds:02d}s"
+    return f"{minutes // 60}h {minutes % 60:02d}m"
+
+
+def sharing_summary(board: dict, record: dict, hardware: dict) -> str:
+    """Portable plain text for Final Video → Details. No paths or machine IDs."""
+    def unique(values):
+        return " / ".join(dict.fromkeys(values)) or "—"
+
+    machine = [
+        hardware.get("chip"),
+        *(f"{hardware[k]}{suffix}" for k, suffix in (
+            ("gpuCores", "-core GPU"), ("cpuCores", "-core CPU"), ("memoryGB", " GB RAM")
+        ) if hardware.get(k)),
+        f"macOS {hardware['osVersion']}" if hardware.get("osVersion") else "",
+    ]
+    hw = " · ".join(filter(None, machine)) or hardware.get("summary") or "unknown"
+    defaults = board.get("defaults") or {}
+    width, height = frame_size(defaults.get("resolution"))
+    models, sizes, steps = [], [], []
+    total, unknown = 0, 0
+    # Both assembly paths number the labels by board position, including gaps.
+    shots = board.get("shots") or []
+    parts = record.get("parts") or []
+    for part in parts:
+        number = str(part.get("shot") or "").partition(" ")[0]
+        if not number.isdecimal() or not 1 <= int(number) <= len(shots):
+            unknown += 1
+            continue
+        shot = shots[int(number) - 1]
+        done = shot.get("renderedWith") or {}
+        model = done.get("model") or shot.get("model") or defaults.get("model") or "unknown"
+        model = {"ref2va": "MiniMax H3 · Ref2VA", "fl2va": "MiniMax H3 · FL2VA"}.get(model, model)
+        engine = done.get("engine")
+        if engine:
+            model += " · " + {"h3c": "h3.c, BF16", "vpipe": "vpipe, 8-bit"}.get(engine, engine)
+        models.append(model + (" · Turbo LoRA" if done.get("turbo") else ""))
+        size = f"{done.get('width') or width}×{done.get('height') or height}"
+        sizes.append(size + (" (draft)" if shot.get("renderedAs") == "draft" else ""))
+        steps.append(str(done.get("steps") or shot.get("steps") or "unknown"))
+        if shot.get("runtimeSeconds"):
+            total += shot["runtimeSeconds"]
+        else:
+            unknown += 1
+    seconds = record.get("seconds") or 0
+    runtime = _sharing_duration(total) if total else "unknown"
+    if total and unknown:
+        runtime += f" ({unknown} clip{'s' if unknown != 1 else ''} missing timing)"
+    return "\n".join([
+        f"Storyboard: {board.get('name') or 'Untitled'}", f"Hardware: {hw}",
+        f"Model: {unique(models)}", f"Resolution: {unique(sizes)}",
+        f"Clips: {len(parts)}", f"Frames: {int(seconds * FPS + 0.5)} @ {FPS}fps",
+        f"Duration: {seconds:.1f}s" + (f" ({_sharing_duration(seconds)})" if seconds >= 60 else ""),
+        f"Diffusion steps per clip: {unique(steps)}", f"Total render time: {runtime}",
+    ])
 
 
 def shot_clip(shot_dir: Path, shot: dict[str, Any] | None = None) -> Path | None:
@@ -115,7 +192,7 @@ def final_path(project_dir: Path) -> Path:
     return project_dir / FINAL_NAME
 
 
-def final_stale_reason(board: dict[str, Any], project_dir: Path) -> str:
+def final_stale_reason(board: dict[str, Any], project_dir: Path, data_dir: Path | None = None) -> str:
     """Why the assembled cut no longer matches the shots on disk.
 
     Empty when it is current, or when there is nothing to compare against
@@ -128,14 +205,76 @@ def final_stale_reason(board: dict[str, Any], project_dir: Path) -> str:
     if not record or not out.exists():
         return "not built yet" if _any_clip(board, project_dir) else ""
 
-    if record.get("settingsFingerprint", assembly_fingerprint({})) != assembly_fingerprint(board):
+    try:
+        picture_filter = video_filters.resolve((board.get("assembly") or {}).get("pictureFilter"),
+                                               data_dir or project_dir.parent)
+    except ValueError as exc:
+        return str(exc)
+    if record.get("settingsFingerprint", assembly_fingerprint({})) != assembly_fingerprint(board, picture_filter):
         return "cut settings, trims or soundtrack changed"
     from .upscale import missing as upscale_missing, per_scene as upscale_per_scene
     if upscale_per_scene(board):
         lacking = upscale_missing(board, project_dir)
         if lacking:
             return f"{len(lacking)} scene(s) not AI-upscaled yet"
-    built = out.stat().st_mtime
+    return _clips_stale_reason(board, project_dir, out.stat().st_mtime, record.get("parts") or [])
+
+
+def version_fingerprint(board: dict[str, Any], picture_filter: str = "") -> str:
+    """The cut's fingerprint without its upscale setting, for a kept
+    final-<size>-<method>.mp4: turning the upscale off, or choosing another
+    size, says nothing about whether a version already kept is out of date."""
+    assembly = {k: v for k, v in (board.get("assembly") or {}).items() if k != "upscale"}
+    return assembly_fingerprint({**board, "assembly": assembly}, picture_filter)
+
+
+def version_stale_reasons(board: dict[str, Any], project_dir: Path,
+                          data_dir: Path | None = None) -> dict[str, str]:
+    """Why each kept final-<size>-<method>.mp4 no longer matches the board,
+    by file name; a version that is current is left out.
+
+    Each version is checked against the record written beside it when it was
+    kept (see ``upscale.keep_version``). One kept before those records
+    existed is judged as the main cut when it is still the same file, and is
+    otherwise reported as older than the current cut: its settings are
+    unknown, and that is how fades added since went unnoticed (2026-12-20).
+    """
+    from . import upscale
+    out: dict[str, str] = {}
+    kept = upscale.versions(project_dir)
+    if not kept:
+        return out
+    try:
+        picture_filter = video_filters.resolve((board.get("assembly") or {}).get("pictureFilter"),
+                                               data_dir or project_dir.parent)
+    except ValueError as exc:
+        return {v["file"]: str(exc) for v in kept}
+    now = version_fingerprint(board, picture_filter)
+    wanted = upscale.settings(board)
+    final = final_path(project_dir)
+    for v in kept:
+        path = project_dir / v["file"]
+        record = upscale.version_record(path)
+        if record is None:
+            same = final.is_file() and os.path.samefile(path, final)
+            reason = (final_stale_reason(board, project_dir, data_dir) if same
+                      else "built before the current cut, with settings that were not recorded")
+        elif record.get("fingerprint") != now:
+            reason = "cut settings, trims or soundtrack changed"
+        elif (wanted and upscale.version_name(wanted) == v["file"]
+              and record.get("rawBlend", 0) != wanted["rawBlend"]):
+            reason = f"raw render mix changed from {record.get('rawBlend', 0)}% to {wanted['rawBlend']}%"
+        else:
+            reason = _clips_stale_reason(board, project_dir, path.stat().st_mtime, record.get("parts") or [])
+        if reason:
+            out[v["file"]] = reason
+    return out
+
+
+def _clips_stale_reason(board: dict[str, Any], project_dir: Path, built: float,
+                        recorded: list[dict[str, Any]]) -> str:
+    """Why a cut built at *built* from the *recorded* clips no longer matches
+    the clips on disk: a re-render, a dialogue mix, or another clip choice."""
     for i, shot in enumerate(board.get("shots") or []):
         if shot.get("dubUrl") and shot.get("renderedDialogueSource") != "native" and shot.get("dubAppliedMode") != shot.get("dubMode", "mix"):
             return "dialogue mix settings need to be applied again"
@@ -145,7 +284,6 @@ def final_stale_reason(board: dict[str, Any], project_dir: Path) -> str:
         if clip.stat().st_mtime > built:
             return "a shot has been re-rendered since this was assembled"
 
-    recorded = record.get("parts") or []
     current = [
         clip
         for i, shot in enumerate(board.get("shots") or [])
@@ -209,11 +347,13 @@ def _any_clip(board: dict[str, Any], project_dir: Path) -> bool:
     )
 
 
-def assembly_fingerprint(board: dict) -> str:
+def assembly_fingerprint(board: dict, picture_filter: str = "") -> str:
     settings = board.get("assembly") or {}
     trims = [[s.get("id"), s.get("trimIn", 0), s.get("trimOut", 0)]
              for s in board.get("shots", []) if s.get("trimIn") or s.get("trimOut")]
     payload: list[Any] = [settings, trims]
+    if picture_filter:
+        payload.append({"pictureFilter": picture_filter})
     if settings.get('lockSourceTiming') or settings.get('sourceAudioExact'):
         from .video_recreation import enabled
         payload.append({'videoRecreation':enabled(board)})
@@ -229,10 +369,15 @@ def assembly_fingerprint(board: dict) -> str:
              if s.get("fadeInSeconds") or s.get("fadeOutSeconds") or s.get("crossfadeSeconds")]
     if fades:
         payload.append({"fades": fades})
+    picture_only = [s.get("id") for s in board.get("shots", [])
+                    if s.get("pictureOnlyFade") is True
+                    and (s.get("fadeInSeconds") or s.get("fadeOutSeconds"))]
+    if picture_only:
+        payload.append({"pictureOnlyFades": picture_only})
     # A crossfade used to pull its shot earlier and shorten the cut; a cut
     # joined that way is out of date now that it leaves the timing alone.
     if any(f[3] for f in fades):
-        payload.append({"crossfade": "over-the-incoming-shot"})
+        payload.append({"crossfade": "over-the-incoming-shot-with-available-tail"})
     # Sound effects laid over the cut, appended only when a shot has one, so
     # cuts without any keep their fingerprint.
     effects = [[s.get("id"), [[e.get("path"), e.get("at", 0), e.get("volume", 1)]
@@ -366,7 +511,9 @@ def board_options(board: dict, project_dir: Path, data_dir: Path) -> dict:
     if not enabled(board):
         options.pop('lockSourceTiming',None)
         options.pop('sourceAudioExact',None)
-    options["fingerprint"] = assembly_fingerprint(board)
+    options["pictureFilterChain"] = video_filters.resolve(options.get("pictureFilter"), data_dir)
+    options["fingerprint"] = assembly_fingerprint(board, options["pictureFilterChain"])
+    options["versionFingerprint"] = version_fingerprint(board, options["pictureFilterChain"])
     from .upscale import settings as upscale_settings
     options.pop("upscale", None)
     up = upscale_settings(board)
@@ -376,6 +523,11 @@ def board_options(board: dict, project_dir: Path, data_dir: Path) -> dict:
         options["upscaleVersion"] = up
     options["trims"] = clip_trims(board, project_dir)
     options["fades"] = clip_fades(board, project_dir)
+    options["pictureOnlyFades"] = [
+        str(clip) for i, shot in enumerate(board.get("shots") or [], 1)
+        if shot.get("pictureOnlyFade") is True
+        and (clip := shot_clip(project_dir / "shots" / f"{i:02d}", shot)) is not None
+    ]
     options["muted"] = muted_clips(board, project_dir)
     matched = colour_matched_clips(board, project_dir)
     if matched:
@@ -479,8 +631,8 @@ def cut_timings(clips: list[Path], options: dict) -> tuple[list[tuple[float, flo
         # frames), so a cut worked out in seconds kept one frame too many of
         # about every other clip: the picture fell 13 frames behind the song
         # over a 3-minute music video while the soundtrack stayed put.
-        start = round(start * FPS) / FPS
-        duration = round((_video_seconds(clip) - start - tail) * FPS) / FPS
+        first, kept = song_sync.trim_frames(_video_seconds(clip), start, tail)
+        start, duration = first / FPS, kept / FPS
         if str(clip) in (options.get('sourceDurations') or {}):
             exact=round(float(options['sourceDurations'][str(clip)]) * FPS) / FPS
             if duration+.001 < exact:
@@ -633,6 +785,7 @@ def assemble(
     height: int,
     fps: int = FPS,
     options: dict | None = None,
+    *, on_youtube: Callable[[], None] | None = None,
 ) -> AssemblyResult:
     """Join *parts* — (label, clip or None) in cut order — into *out*."""
     options = options or {}
@@ -705,15 +858,30 @@ def assemble(
     #
     # A crossfade plays over the first seconds of the shot it belongs to, and
     # every shot starts exactly where it would after a hard cut. The shot
-    # before runs on underneath for that long: the footage its trim-out left
-    # off, as far as there is any, then its last frame held. Overlapping the
-    # two shots instead (pulling the incoming one earlier) shortened the cut
-    # and moved every later scene against the song: three 1 s crossfades put a
-    # music video's lip-sync 3 s out.
-    crossfades = [f[2] for f in fades]
+    # before runs on underneath using only the actual footage left after
+    # its cut point. Limit the dissolve to that tail to avoid freezing the
+    # outgoing picture while keeping every scene on its original beat.
+    crossfades = [0.0]
+    for i in range(1, len(clips)):
+        requested = fades[i][2]
+        frames = 0
+        if requested:
+            previous_clip = clips[i - 1][1]
+            source = Path(inputs.get(str(previous_clip), previous_clip))
+            start, duration = timings[i - 1]
+            tail = round(_video_seconds(source) * fps) - round((start + duration) * fps)
+            frames = min(round(requested * fps), tail)
+        cross = frames / fps if frames >= 2 else 0.0
+        if requested and cross < requested - 0.5 / fps:
+            change = f"shortened to {cross:.2f}s" if cross else "replaced by a straight cut"
+            res.log.append(f"[INFO] {clips[i][0]}: crossfade {change} to fit the previous shot's moving footage")
+        crossfades.append(cross)
     crossfading = any(crossfades)
     runs_on = [crossfades[i + 1] if i + 1 < len(clips) else 0.0 for i in range(len(clips))]
     edges = [edge_fades(d, f[0], f[1]) for (_, d), f in zip(timings, fades)]
+    picture_only = set(options.get("pictureOnlyFades") or [])
+    audio_edges = [(0.0, 0.0) if str(clip) in picture_only else edge
+                   for (_, clip), edge in zip(clips, edges)]
     muted = set(options.get("muted") or [])
     colour = _colour_fixes(clips, timings, fades, inputs, options, fps, res)
     filters = []
@@ -733,13 +901,11 @@ def assemble(
         # count is exact, so the clip after it starts on its own frame.
         extra = runs_on[i]
         length = duration + extra
-        hold = (f",tpad=stop_mode=clone:stop_duration={extra:.6f},"
-                f"trim=end_frame={round(length * fps)},setpts=PTS-STARTPTS") if extra else ""
         filters.append(
             f"[{i}:v]trim=start={max(0.0, start - half):.6f}:end={start + length - half:.6f},setpts=PTS-STARTPTS,"
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-            f"fps={fps}{hold},format=yuv420p{colour.get(i, '')}{video_fades},settb=AVTB[v{i}]"
+            f"fps={fps},format=yuv420p{colour.get(i, '')}{video_fades},settb=AVTB[v{i}]"
         )
         if str(clip) not in muted and _has_audio(clip):
             audio = f"[{i}:a]atrim=start={start}:duration={length},asetpts=PTS-STARTPTS"
@@ -747,10 +913,11 @@ def assemble(
             audio = f"anullsrc=r={SAMPLE_RATE}:cl=stereo,atrim=duration={length}"
         audio += f",aresample={SAMPLE_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo"
         audio += f",apad,atrim=duration={length},asetpts=PTS-STARTPTS"
-        if fade_in:
-            audio += f",afade=t=in:d={fade_in}"
-        if fade_out:
-            audio += f",afade=t=out:st={duration - fade_out}:d={fade_out}"
+        audio_fade_in, audio_fade_out = audio_edges[i]
+        if audio_fade_in:
+            audio += f",afade=t=in:d={audio_fade_in}"
+        if audio_fade_out:
+            audio += f",afade=t=out:st={duration - audio_fade_out}:d={audio_fade_out}"
         filters.append(audio + f"[a{i}]")
     total = sum(d for _, d in timings)
     if crossfading:
@@ -803,8 +970,7 @@ def assemble(
                 duck = f",volume='{expression}':eval=frame"
                 res.log.append(f"[INFO] soundtrack ducked {spec.get('db')} dB under "
                                f"{len(spans)} dialogue span(s)")
-        # The soundtrack follows each shot's fades, so it dips with the picture.
-        follow = fade_gain_expression(offsets, timings, edges)
+        follow = fade_gain_expression(offsets, timings, audio_edges)
         if follow != "1":
             duck += f",volume='{follow}':eval=frame"
         filters.append(f"[{len(clips)}:a]aresample={SAMPLE_RATE},asetpts=PTS-STARTPTS,"
@@ -850,6 +1016,10 @@ def assemble(
     if title_input is not None or export != (width, height):
         filters.append(title_overlay.video_filter("v", "vout", (width, height), export, title_input))
         video_out = "[vout]"
+    # Apply texture on export pixels, after the per-scene upscales and final resize.
+    if picture_filter := options.get("pictureFilterChain"):
+        filters.append(f"{video_out}{picture_filter},format=yuv420p[vfiltered]")
+        video_out = "[vfiltered]"
     out.parent.mkdir(parents=True, exist_ok=True)
     temporary = out.with_name(out.stem + ".assembling.mp4")
     argv += ["-filter_complex", ";".join(filters), "-map", video_out, "-map", audio_out,
@@ -877,7 +1047,10 @@ def assemble(
     temporary.replace(out)
     if options.get("upscaleVersion"):
         from .upscale import keep_version
-        kept = keep_version(out, options["upscaleVersion"])
+        kept = keep_version(out, options["upscaleVersion"], {
+            "fingerprint": options.get("versionFingerprint", ""),
+            "parts": [{"shot": label, "file": clip.name} for label, clip in clips],
+        })
         if kept:
             res.log.append(f"[INFO] also kept as {kept.name}, to compare upscale methods")
     res.ok = True
@@ -897,7 +1070,52 @@ def assemble(
         res.log.append(
             "[WARN] left out, not rendered: " + ", ".join(res.missing)
         )
+    if options.get("youtubeCopy") is True:
+        if res.partial:
+            res.youtube_error = "YouTube copy skipped because some scenes are missing."
+        else:
+            if on_youtube:
+                on_youtube()
+            try:
+                res.youtube_path = _write_youtube_copy(ffmpeg, out, export, total, fps)
+                res.log.append(f"[INFO] created {res.youtube_path.name}")
+            except subprocess.TimeoutExpired:
+                res.youtube_error = "Creating the YouTube copy timed out."
+            except (OSError, RuntimeError) as exc:
+                res.youtube_error = f"Could not create the YouTube copy: {exc}"
+        if res.youtube_error:
+            res.log.append(f"[WARN] {res.youtube_error}")
     return res
+
+
+def _write_youtube_copy(ffmpeg: str, master: Path, size: tuple[int, int],
+                        seconds: float, fps: int) -> Path:
+    """Encode the assembled picture and copy its AAC into an upload MP4."""
+    longest_side = max(size)
+    # The 1080p cap is the one verified with the grain-heavy GWEN AI Jazz upload.
+    maxrate = "60M"
+    for limit, bitrate in ((1920, "24M"), (2560, "36M")):
+        if longest_side <= limit:
+            maxrate = bitrate
+            break
+    destination = master.with_name(f"{master.stem}-youtube.mp4")
+    with tempfile.TemporaryDirectory(prefix=".youtube-", dir=master.parent) as directory:
+        pending = Path(directory) / destination.name
+        proc = subprocess.run([
+            ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-i", str(master),
+            "-map", "0:v:0", "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1",
+            "-c:v", "libx264", "-preset", "fast", "-tune", "grain", "-crf", "18",
+            "-maxrate", maxrate, "-bufsize", maxrate, "-profile:v", "high", "-pix_fmt", "yuv420p",
+            "-bf", "2", "-g", str(fps * 2), "-c:a", "copy",
+            "-movflags", "+faststart+negative_cts_offsets", "-use_editlist", "0", str(pending),
+        ], capture_output=True, text=True, timeout=180 + 5 * seconds)
+        if proc.returncode:
+            lines = proc.stderr.strip().splitlines()
+            raise RuntimeError(lines[-1] if lines else f"FFmpeg exited with code {proc.returncode}")
+        if not pending.is_file() or abs(_video_seconds(pending) - seconds) > 0.5 / fps:
+            raise RuntimeError("The upload copy did not contain the full cut.")
+        pending.replace(destination)
+    return destination
 
 
 # ---------------------------------------------------------------------------

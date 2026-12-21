@@ -20,6 +20,7 @@ All of it uses the AD's own configured model, so a local vision model works.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import shutil
@@ -28,6 +29,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
+from . import h3_review
 from .llm import H3_VISUAL_RULES, ClientGone, LLMService, streaming
 from .storyboard_chat import (
     _Progress, _chat_reference_images, _first_json_object, clip_stills,
@@ -177,7 +179,8 @@ def refine_reply(request: dict[str, Any], board: dict[str, Any],
 
 
 def draft_checklist(service: LLMService, data_dir: Path, shot: dict[str, Any],
-                    board: dict[str, Any], requirement: str, on_event=None) -> list[str]:
+                    board: dict[str, Any], requirement: str, on_event=None,
+                    backend_id="h3c") -> list[str]:
     """The checklist for the Start card; empty if the model could not write one.
 
     Failing here must not fail the chat turn — the loop writes its own when it
@@ -188,7 +191,7 @@ def draft_checklist(service: LLMService, data_dir: Path, shot: dict[str, Any],
         if progress:
             progress.phase("Writing the checklist")
         try:
-            return Reviewer(service, data_dir, requirement).checklist(shot, board)
+            return Reviewer(service, data_dir, requirement, backend_id).checklist(shot, board)
         except ClientGone:
             raise
         except Exception:  # noqa: BLE001
@@ -351,7 +354,7 @@ action, what fills the frame).
 - The cast, dialogue, scene description and render style are handled elsewhere; \
 write only this shot's prompt.
 
-""" + H3_VISUAL_RULES
+""" + H3_VISUAL_RULES + h3_review.INSTRUCTIONS
 
 
 ESCALATE_NOTE = """
@@ -366,7 +369,9 @@ other sentence exactly as it is."""
 class Reviewer:
     """The model-backed half of a refine run. Replaceable in tests."""
 
-    def __init__(self, service: LLMService, data_dir: Path, requirement: str = ""):
+    def __init__(self, service: LLMService, data_dir: Path, requirement: str = "",
+                 backend_id="h3c"):
+        self.backend_id = backend_id
         self.service = service
         self.data_dir = data_dir
         self.requirement = requirement
@@ -386,12 +391,20 @@ class Reviewer:
         with streaming(self._chunk, max_seconds=MODEL_MAX_SECONDS):
             return fn(*args, timeout=MODEL_TIMEOUT, **kwargs)
 
+    def _render_brief(self, shot, board):
+        brief = _brief(shot, board)
+        review = h3_review.review(shot, board, self.backend_id)
+        if review:
+            brief += "\nH3 render context (hints are not user requirements)\n" + json.dumps(
+                review, ensure_ascii=False)
+        return brief
+
     # -- 1 -------------------------------------------------------------- #
 
     def checklist(self, shot: dict[str, Any], board: dict[str, Any]) -> list[str]:
         user = (f"USER REQUEST:\n{self.requirement or '(none — the clip should show the shot prompt)'}"
                 f"\n\nSHOT PROMPT (secondary — fills gaps only):\n{shot.get('prompt') or ''}"
-                f"\n\n{_brief(shot, board)}")
+                f"\n\n{self._render_brief(shot, board)}")
         for _ in range(2):
             checks = _clean_checks(_json(self._ask(
                 self.service.complete, CHECKLIST_SYSTEM, user)).get("checks"))
@@ -471,7 +484,7 @@ class Reviewer:
         met = "\n".join(f"- {r['check']}" for r in results if r["met"])
         user = (f"CURRENT PROMPT:\n{prompt}\n\nUNMET CHECKS:\n{unmet}\n\n"
                 + (f"ALREADY MET (keep these true):\n{met}\n\n" if met else "")
-                + f"{_brief(shot, board)}\n\nUSER REQUEST:\n{self.requirement or '(none)'}"
+                + f"{self._render_brief(dict(shot, prompt=prompt), board)}\n\nUSER REQUEST:\n{self.requirement or '(none)'}"
                 + (f"\n\nEARLIER ATTEMPTS:\n{tried}" if tried else "")
                 + (ESCALATE_NOTE if escalate else ""))
         reply = self._ask(self.service.complete, REVISE_SYSTEM, user)

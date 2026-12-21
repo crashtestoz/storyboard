@@ -4,6 +4,14 @@
 
 "use strict";
 
+function finalVideoUrl(finalVideo) {
+  const url = finalVideo?.url;
+  if (!url || !finalVideo.builtAt) return url;
+  // Assembly replaces the same file. Each build needs its own cache key.
+  const separator = url.includes("?") ? "&" : "?";
+  return `${url}${separator}builtAt=${finalVideo.builtAt}`;
+}
+
 async function req(method, url, body, headers) {
   const opts = { method, headers: headers || {} };
   if (body !== undefined && !(body instanceof Blob)) {
@@ -108,8 +116,8 @@ const API = {
 
   // How long a shot needs: action beats from the prompt plus the dialogue.
   // The editor's current text goes along, since it may not be saved yet.
-  lengthEstimate: (slug, shotId, { prompt, dialogue, dialogueStyle } = {}) =>
-    req("POST", "/api/length-estimate", { slug, shotId, prompt, dialogue, dialogueStyle }),
+  lengthEstimate: (slug, shotId, { prompt, dialogue, dialogueStyle, dialogueAt } = {}) =>
+    req("POST", "/api/length-estimate", { slug, shotId, prompt, dialogue, dialogueStyle, dialogueAt }),
 
   // Streams: onProgress gets {phase, kind, thinking, reply, tps} as the model
   // works, so a slow local model shows life instead of timing out silently.
@@ -137,6 +145,13 @@ const API = {
   // Storyboard AD's swap_shots: two scenes change places, clips included.
   swapShots: (slug, a, b) =>
     req("POST", `/api/boards/${encodeURIComponent(slug)}/swap-shots`, { a, b }),
+  // The scenes in a new order, by id; one left out is deleted. Clips follow.
+  arrangeShots: (slug, order) =>
+    req("POST", `/api/boards/${encodeURIComponent(slug)}/arrange-shots`, { order }),
+  // Storyboard AD's add_shot with a place: [{shot, beforeShotId}], clips of
+  // the scenes after it included.
+  insertShots: (slug, shots) =>
+    req("POST", `/api/boards/${encodeURIComponent(slug)}/insert-shots`, { shots }),
   makeProjectFolder: (slug, path) =>
     req("POST", `/api/boards/${encodeURIComponent(slug)}/folders`, { path }),
   exportUrl: (slug) => `/api/boards/${encodeURIComponent(slug)}/export`,
@@ -236,6 +251,13 @@ const API = {
     req("GET", `/api/boards/${encodeURIComponent(slug)}/shots/${encodeURIComponent(shotId)}/seed-takes`),
   adoptSeedTake: (slug, shotId, seed) =>
     req("POST", `/api/boards/${encodeURIComponent(slug)}/shots/${encodeURIComponent(shotId)}/seed-takes/${seed}/adopt`),
+  // Clips kept from a scene's other render settings.
+  sceneVersions: (slug, shotId) =>
+    req("GET", `/api/boards/${encodeURIComponent(slug)}/shots/${encodeURIComponent(shotId)}/versions`),
+  useSceneVersion: (slug, shotId, key) =>
+    req("POST", `/api/boards/${encodeURIComponent(slug)}/shots/${encodeURIComponent(shotId)}/versions/${encodeURIComponent(key)}/use`),
+  deleteSceneVersion: (slug, shotId, key) =>
+    req("DELETE", `/api/boards/${encodeURIComponent(slug)}/shots/${encodeURIComponent(shotId)}/versions/${encodeURIComponent(key)}`),
   // Auto-refine: draft the shot, have the AD's model review the clip, adjust
   // the prompt, repeat. Progress rides on /api/status's `refine`; the board is
   // not touched until the user applies the proposed prompt.
@@ -260,6 +282,9 @@ const API = {
   // the end; this is the same pass on demand, for when nothing needs
   // re-rendering and only the cut is out of date.
   assemble: (slug) => req("POST", "/api/assemble", { slug }),
+  videoFilters: () => req("GET", "/api/video-filters"),
+  previewVideoFilter: (slug, shotId, filter) =>
+    req("POST", `/api/boards/${encodeURIComponent(slug)}/filter-preview`, { shotId, filter }),
 
   // Where the board's soundtrack stands (waiting for scenes, ready, current,
   // stale…), and generating it now instead of waiting for assembly.

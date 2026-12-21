@@ -247,7 +247,7 @@ class OverHTTP(SwapCase):
     def setUp(self):
         super().setUp()
         self.orch = SimpleNamespace(busy=False, stills_busy=False)
-        self.server = build_server("127.0.0.1", 0, SimpleNamespace(store=self.store, orch=self.orch))
+        self.server = build_server("127.0.0.1", 0, SimpleNamespace(store=self.store, orch=self.orch, data_dir=self.root))
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
