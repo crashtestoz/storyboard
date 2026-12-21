@@ -660,7 +660,7 @@ function needBoard({ quiet = false } = {}) {
   return false;
 }
 
-async function saveNow() {
+async function saveNow({throwOnFailure = false} = {}) {
   if (!state.slug || !state.board || state.deletingBoard) return;
   clearTimeout(state.saveTimer);
   let request;
@@ -701,6 +701,7 @@ async function saveNow() {
   } catch (err) {
     $("#saveState").textContent = "save failed";
     toast(`Could not save: ${err.message}`, "error");
+    if (throwOnFailure) throw err;
   } finally {
     state.pendingSaves.delete(request);
   }
@@ -1875,13 +1876,91 @@ async function runAssembleNow() {
   return res;
 }
 
+async function openPrevis(shotId) {
+  const dialog = $("#previsDialog");
+  const slug = state.slug;
+  const token = Symbol();
+  dialog.session = token;
+  const current = () => dialog.open && dialog.session === token && state.slug === slug;
+  const player = $("#previsPlayer"), editor = $("#previsEditor"), next = $("#previsContinue");
+  const message = $("#previsMessage");
+  const close = () => { player.pause(); dialog.close(); };
+  $("#previsClose").onclick = close;
+  dialog.onclose = () => { player.pause(); dialog.session = null; };
+  player.hidden = editor.hidden = next.hidden = true;
+  player.removeAttribute("src");
+  player.load();
+  editor.open = false;
+  $("#previsTitle").textContent = shotId ? "Previs · " + shotById(shotId).title : "Previs cut";
+  dialog.showModal();
+  const generate = async () => {
+    next.hidden = true;
+    $("#previsApply").disabled = $("#previsReset").disabled = true;
+    try {
+      message.textContent = "Preparing preview…";
+      await saveNow({throwOnFailure: true});
+      if (!current()) return;
+      if (!shotId) {
+        const targets = shots().map(s => ({id: s.id, title: s.title}));
+        for (const [i, s] of targets.entries()) {
+          message.textContent = `Scene ${i + 1} of ${targets.length} · ${s.title}`;
+          await req("POST", "/api/previs", {slug, shotId: s.id});
+          if (!current()) return;
+        }
+        message.textContent = "Joining the preview cut…";
+      }
+      const result = await req("POST", "/api/previs", {slug, shotId});
+      if (!current()) return;
+      player.src = result.url;
+      player.hidden = false;
+      if (shotId) {
+        $("#previsPlan").value = JSON.stringify(result.plan, null, 2);
+        $("#previsMarks").value = JSON.stringify(state.board.defaults.previsMarks || {"bedroom.work": [0, 0, 0]}, null, 2);
+        editor.hidden = !!shotById(shotId).locked;
+      }
+      message.textContent = "Preview ready";
+      next.hidden = false;
+      next.textContent = shotId ? "Render this shot with video engine" : "Render all with video engine";
+      next.disabled = !!(state.status?.busy || state.status?.stills?.busy || !state.info.backend.healthy || (shotId && shotById(shotId).locked));
+    } catch (err) {
+      if (current()) message.textContent = err.message;
+    } finally {
+      if (current()) $("#previsApply").disabled = $("#previsReset").disabled = false;
+    }
+  };
+  $("#previsApply").onclick = async () => {
+    try {
+      const plan = JSON.parse($("#previsPlan").value);
+      const marks = JSON.parse($("#previsMarks").value);
+      await req("POST", "/api/previs/validate", {plan, marks});
+      if (!current()) return;
+      state.board.defaults.previsMarks = marks;
+      shotById(shotId).previsPlan = plan;
+      markDirty();
+      await generate();
+    } catch (err) { if (current()) message.textContent = err.message; }
+  };
+  $("#previsReset").onclick = async () => {
+    delete shotById(shotId).previsPlan;
+    markDirty();
+    await generate();
+  };
+  next.onclick = async () => {
+    close();
+    try { await runStartRender(shotId ? [shotId] : undefined); }
+    catch (err) { toast(err.message, "error"); }
+  };
+  await generate();
+}
+
 function wireChrome() {
   $("#btnRender").addEventListener("click", async () => {
     const btn = $("#btnRender");
     btn.disabled = true;
     let started = false;
     try {
-      await runStartRender();
+      if (state.board.defaults.previsFirst) await openPrevis();
+      else await runStartRender();
       started = true;
     } catch (err) {
       toast(err.message, "error");
@@ -2201,6 +2280,10 @@ function wireChrome() {
     if (cap) state.board.defaults.steps = cap.defaultSteps;
     markDirty();
     render();
+  });
+
+  $("#previsFirst").addEventListener("change", (e) => {
+    if (setBoardDefault("previsFirst", e.target.checked)) render();
   });
 
   $("#draftToggle").addEventListener("change", (e) => {
@@ -4619,6 +4702,14 @@ function pendingShots() {
 }
 
 function paintRenderHint() {
+  const btn = $("#btnRender");
+  btn.textContent = state.board.defaults.previsFirst ? "Generate previs cut" : "▶ Render all";
+  if (state.board.defaults.previsFirst) {
+    btn.disabled = !shots().length;
+    btn.dataset.hint = "Preview every scene in cut order.";
+    paintRenderTitle();
+    return;
+  }
   const pending = pendingShots();
   const changed = pending.filter((raw) => !!staleWhy(raw.id)).length;
   const blockers = renderDialogueBlockers();
@@ -4839,6 +4930,7 @@ function renderRail() {
   ));
   renderUpscaleSettings();
 
+  $("#previsFirst").checked = !!state.board.defaults.previsFirst;
   // draft mode
   const dt = $("#draftToggle");
   const draftOn = !!state.board.defaults.draft;
@@ -7290,6 +7382,11 @@ function renderEditorBody() {
   one.title = initialDialogueIssue
     ? `${initialDialogueIssue.title}. ${initialDialogueIssue.action}`
     : "Render this shot";
+  if (state.board.defaults.previsFirst) {
+    one.textContent = "Generate previs";
+    one.title = "Preview this shot’s camera and blocking";
+    one.disabled = false;
+  }
   one.addEventListener("click", async () => {
     // Disable immediately, not after the save + render round trips —
     // otherwise the button sits clickable for however long those take,
@@ -7297,12 +7394,13 @@ function renderEditorBody() {
     one.disabled = true;
     let started = false;
     try {
-      await runStartRender([raw.id]);
+      if (state.board.defaults.previsFirst) await openPrevis(raw.id);
+      else await runStartRender([raw.id]);
       started = true;
     } catch (err) {
       toast(err.message, "error");
     } finally {
-      if (!started) one.disabled = false;
+      if (!started || state.board?.defaults.previsFirst) one.disabled = false;
     }
   });
   head.appendChild(one);

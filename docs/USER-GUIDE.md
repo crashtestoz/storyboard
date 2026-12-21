@@ -767,3 +767,11 @@ Still stuck? Open an issue on [GitHub](https://github.com/crashtestoz/storyboard
 | **Storyboard AD** | The chat assistant that reviews and edits your board. |
 | **/refine** | An automatic loop that renders a draft, checks it against a list and improves the prompt. |
 | **Assemble** | Joining the finished shots into one video. |
+
+### C++ previs
+
+In **Settings → Video**, enable **Generate previs first** for the open project. Select **Generate previs** on a scene or **Generate previs cut** in the toolbar. Review the resulting MP4, then use the video-engine button in the preview window when you want to submit a production render. Closing the window stops a board preview before the next scene is submitted. An in-flight scene or cut can finish and be reused.
+
+Previs draws simple objects at 24 fps and preserves the board aspect ratio. It builds a C++17 renderer on first use and encodes with FFmpeg. The staging suggestions recognise a small set of camera and action cues, including the SATS bedroom sequence. Open **Edit staging plan** on a scene to adjust object positions, camera positions, tilt in degrees, or action timing. A shared mark offsets all positions that reference its name. For example, increasing the first coordinate of `bedroom.work` shifts the SATS ladder setup to the right across bedroom scenes. Restore the suggested staging to pick up a rewritten prompt after saving a custom plan.
+
+Previews are stored in the project's `previs/` directory. The cut uses the scene order, trims, fades, and enabled background track. Individual previews contain picture only. Production jobs launched through the assistant, multi-project batch, or API use their existing render commands.

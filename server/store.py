@@ -597,6 +597,7 @@ def default_board(name: str) -> dict[str, Any]:
             "resolution": "960x544",
             "frames": 124,
             "steps": 8,
+            "previsFirst": False,
             "draft": False,
             "sketch": False,
             "stillsSize": "small",
@@ -1443,6 +1444,7 @@ class Store:
         defaults.setdefault("resolution", "960x544")
         defaults.setdefault("frames", 124)
         defaults.setdefault("steps", 8)
+        defaults.setdefault("previsFirst", False)
         defaults.setdefault("draft", False)
         # Sketch preview was a setting once. With Turbo drafts it bought
         # nothing a draft does not, so its switch is gone and it stays off.

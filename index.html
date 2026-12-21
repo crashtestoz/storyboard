@@ -524,6 +524,12 @@
 
         <section>
         <div class="card-heading"><span class="card-heading-title">Draft mode</span><span class="card-heading-desc">fast, rough, same motion</span></div>
+        <label class="toggle">
+          <input type="checkbox" id="previsFirst">
+          <span class="toggle-track"></span>
+          <span>Generate previs first</span>
+        </label>
+        <div class="field-note">Review a C++ blocking preview before starting the video render.</div>
         <label class="toggle" id="draftToggleWrap">
           <input type="checkbox" id="draftToggle">
           <span class="toggle-track"></span>
@@ -1177,6 +1183,24 @@
 
   <div id="toast" class="toast" hidden></div>
 
+  <dialog id="previsDialog" aria-labelledby="previsTitle">
+    <h2 id="previsTitle">Previs</h2>
+    <p id="previsMessage" role="status"></p>
+    <video id="previsPlayer" controls playsinline hidden></video>
+    <details id="previsEditor" hidden>
+      <summary>Edit staging plan</summary>
+      <label for="previsPlan">Coordinates are metres [right, up, forward]. Motion begins and finishes at fractions of the shot duration.</label>
+      <textarea id="previsPlan" rows="10" spellcheck="false"></textarea>
+      <label for="previsMarks">Shared position offsets for all scenes. Move bedroom.work to reposition the SATS ladder setup.</label>
+      <textarea id="previsMarks" rows="3" spellcheck="false"></textarea>
+      <button class="btn" id="previsApply">Save staging and regenerate</button>
+      <button class="btn" id="previsReset">Restore suggested staging</button>
+    </details>
+    <div class="previs-actions">
+      <button class="btn" id="previsClose">Close</button>
+      <button class="btn btn-primary" id="previsContinue" hidden>Render video</button>
+    </div>
+  </dialog>
   <script src="js/api.js"></script>
   <script src="js/app.js"></script>
 </body>
