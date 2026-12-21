@@ -19,6 +19,8 @@ than three formats.
 from __future__ import annotations
 
 import copy
+import fcntl
+import os
 import hashlib
 import json
 import re
@@ -910,10 +912,22 @@ class Store:
         d.mkdir(parents=True, exist_ok=True)
         (d / "refs").mkdir(exist_ok=True)
         bp = d / BOARD_FILE
-        # write via a temp file so an interrupted save cannot truncate the board
-        tmp = bp.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(board, indent=2) + "\n")
-        tmp.replace(bp)
+        # Write via a temp file so an interrupted save cannot truncate the
+        # board. The temp name is unique per save, and the write and rename
+        # happen under a lock file shared by every process (the server and
+        # any script using Store): with one fixed temp name, two overlapping
+        # saves collided and the second failed with FileNotFoundError on the
+        # rename, which once aborted a whole render batch (2026-12-21).
+        text = json.dumps(board, indent=2) + "\n"
+        tmp = bp.with_name(f".{bp.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+        with open(bp.with_name(f".{bp.name}.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                tmp.write_text(text)
+                tmp.replace(bp)
+            finally:
+                tmp.unlink(missing_ok=True)
+                fcntl.flock(lock, fcntl.LOCK_UN)
         return board
 
     # -- one voice file per character ------------------------------------- #
