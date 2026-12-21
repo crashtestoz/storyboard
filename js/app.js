@@ -1878,6 +1878,7 @@ async function runAssembleNow() {
 
 async function openPrevis(shotId) {
   const dialog = $("#previsDialog");
+  const reference = state.board.defaults.previsMode !== "blockout";
   const slug = state.slug;
   const token = Symbol();
   dialog.session = token;
@@ -1897,7 +1898,7 @@ async function openPrevis(shotId) {
     next.hidden = true;
     $("#previsApply").disabled = $("#previsReset").disabled = true;
     try {
-      message.textContent = "Preparing preview…";
+      message.textContent = reference ? "Preparing photographic action poses with the local image editor…" : "Preparing blockout…";
       await saveNow({throwOnFailure: true});
       if (!current()) return;
       if (!shotId) {
@@ -1914,11 +1915,14 @@ async function openPrevis(shotId) {
       player.src = result.url;
       player.hidden = false;
       if (shotId) {
-        $("#previsPlan").value = JSON.stringify(result.plan, null, 2);
+        $("#previsBeatEditor").hidden = !reference;
+        $("#previsGeometryEditor").hidden = reference;
+        if (reference) $("#previsBeats").value = result.plan.beats.join("\n");
+        else $("#previsPlan").value = JSON.stringify(result.plan, null, 2);
         $("#previsMarks").value = JSON.stringify(state.board.defaults.previsMarks || {"bedroom.work": [0, 0, 0]}, null, 2);
         editor.hidden = !!shotById(shotId).locked;
       }
-      message.textContent = "Preview ready";
+      message.textContent = reference ? "Reference animatic · timed photographic poses" : "Blockout ready";
       next.hidden = false;
       next.textContent = shotId ? "Render this shot with video engine" : "Render all with video engine";
       next.disabled = !!(state.status?.busy || state.status?.stills?.busy || !state.info.backend.healthy || (shotId && shotById(shotId).locked));
@@ -1930,18 +1934,26 @@ async function openPrevis(shotId) {
   };
   $("#previsApply").onclick = async () => {
     try {
-      const plan = JSON.parse($("#previsPlan").value);
-      const marks = JSON.parse($("#previsMarks").value);
-      await req("POST", "/api/previs/validate", {plan, marks});
-      if (!current()) return;
-      state.board.defaults.previsMarks = marks;
-      shotById(shotId).previsPlan = plan;
+      if (reference) {
+        const beats = $("#previsBeats").value.split(/\n/).map(s => s.trim()).filter(Boolean);
+        await req("POST", "/api/previs/validate", {beats});
+        if (!current()) return;
+        shotById(shotId).previsBeats = beats;
+      } else {
+        const plan = JSON.parse($("#previsPlan").value);
+        const marks = JSON.parse($("#previsMarks").value);
+        await req("POST", "/api/previs/validate", {plan, marks});
+        if (!current()) return;
+        state.board.defaults.previsMarks = marks;
+        shotById(shotId).previsPlan = plan;
+      }
       markDirty();
       await generate();
     } catch (err) { if (current()) message.textContent = err.message; }
   };
   $("#previsReset").onclick = async () => {
-    delete shotById(shotId).previsPlan;
+    if (reference) delete shotById(shotId).previsBeats;
+    else delete shotById(shotId).previsPlan;
     markDirty();
     await generate();
   };
@@ -2282,6 +2294,9 @@ function wireChrome() {
     render();
   });
 
+  $("#previsMode").addEventListener("change", e => {
+    if (setBoardDefault("previsMode", e.target.value)) render();
+  });
   $("#previsFirst").addEventListener("change", (e) => {
     if (setBoardDefault("previsFirst", e.target.checked)) render();
   });
@@ -4930,6 +4945,8 @@ function renderRail() {
   ));
   renderUpscaleSettings();
 
+  $("#previsModeField").hidden = !state.board.defaults.previsFirst;
+  $("#previsMode").value = state.board.defaults.previsMode || "reference";
   $("#previsFirst").checked = !!state.board.defaults.previsFirst;
   // draft mode
   const dt = $("#draftToggle");

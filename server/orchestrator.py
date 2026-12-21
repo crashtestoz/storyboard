@@ -26,6 +26,7 @@ Responsibilities, in order of how much they matter:
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -169,6 +170,9 @@ class Orchestrator:
 
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
+        # Previs poses run the image editor outside this queue (see
+        # previs_gpu); while any are generating, no GPU job may start.
+        self._previs_jobs = 0
         self._cancel = threading.Event()
         self._runs: dict[str, ShotRun] = {}
         self._order: list[str] = []
@@ -235,20 +239,49 @@ class Orchestrator:
         return t is not None and t.is_alive()
 
     @property
-    def stills_busy(self) -> bool:
+    def _stills_running(self) -> bool:
         t = self._stills_thread
         return t is not None and t.is_alive()
+
+    @property
+    def stills_busy(self) -> bool:
+        """Is an image-model job running: still previews or previs poses?
+
+        Every guard that keeps GPU jobs one at a time checks this, so counting
+        previs poses here stops a render, stills or dialogue job starting
+        beside one.
+        """
+        return self._stills_running or self._previs_jobs > 0
+
+    @contextlib.contextmanager
+    def previs_gpu(self):
+        """Hold the GPU for one previs pose, or refuse if a job has it.
+
+        Klein poses take 12-15 GB; beside an H3 render or Create Stills they
+        can run the machine out of memory partway through a long render.
+        """
+        with self._lock:
+            if self.busy or self._stills_running:
+                raise ValueError(
+                    "A render or still preview is running. Previs poses use the "
+                    "same image model, so wait for it to finish.")
+            self._previs_jobs += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._previs_jobs -= 1
 
     def uses(self, slug: str) -> bool:
         """Is a running job working on this board, or may it get to it?"""
         with self._lock:
-            return bool((self.stills_busy and self._stills_slug == slug)
+            return bool((self._stills_running and self._stills_slug == slug)
                         or (self.busy and (self._slug == slug or self._project_batch_active)))
 
     def touches(self, slug: str, shot_id: str) -> bool:
         """Is a running job working on, or queued to work on, this shot?"""
         with self._lock:
-            if self.stills_busy and self._stills_slug == slug and self._stills_shot_id == shot_id:
+            if self._stills_running and self._stills_slug == slug and self._stills_shot_id == shot_id:
                 return True
             if not self.busy or self._slug != slug:
                 return False
@@ -276,8 +309,9 @@ class Orchestrator:
                 "assembly": self._assembly,
                 "seedSweep": dict(self._seed_sweep) if self._seed_sweep else None,
                 "refine": copy.deepcopy(self._refine) if self._refine else None,
+                "previs": {"busy": self._previs_jobs > 0},
                 "stills": {
-                    "busy": self.stills_busy,
+                    "busy": self._stills_running,
                     "kind": self._stills_kind,
                     "shotId": self._stills_shot_id,
                     "slug": self._stills_slug,

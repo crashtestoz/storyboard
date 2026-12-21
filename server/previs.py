@@ -1,4 +1,5 @@
 """Plan and render silent camera/blocking previews independently of production jobs."""
+import contextlib
 import hashlib
 import json
 import math
@@ -147,14 +148,33 @@ def instructions(plan, size, frames, marks=None):
     return " ".join(map(str, values)).encode()
 
 
-def render_clip(board, shot, project, work):
+def compiled_renderer(work, version):
+    work.mkdir(exist_ok=True, parents=True)
+    binary = work / ("previs-" + version)
+    if not binary.exists():
+        compiler = shutil.which("c++")
+        if not compiler:
+            raise ValueError("Install a C++17 compiler to build the previs renderer")
+        with tempfile.TemporaryDirectory(dir=work) as build:
+            exe = Path(build) / "renderer"
+            subprocess.run([compiler, "-std=c++17", "-O2", str(SOURCE), "-o", str(exe)], check=True, timeout=120)
+            exe.replace(binary)
+    return binary
+
+
+def render_clip(board, shot, project, work, gpu=contextlib.nullcontext):
     size = geometry(board)
     frames = shot.get("frames", 124)
     if type(frames) is not int:
         raise ValueError("Frame count must be an integer")
+    version = hashlib.sha256(SOURCE.read_bytes()).hexdigest()[:16]
+    if (board.get("defaults") or {}).get("previsMode", "reference") == "reference":
+        from . import previs_reference
+        number(frames, 1, 3600)
+        return previs_reference.build(board, shot, project.resolve(), work.resolve(), size, frames,
+                                     compiled_renderer(work.resolve(), version), gpu)
     plan = shot.get("previsPlan") if shot.get("previsPlan") is not None else suggested_plan(shot)
     data = instructions(plan, size, frames, (board.get("defaults") or {}).get("previsMarks", {}))
-    version = hashlib.sha256(SOURCE.read_bytes()).hexdigest()[:16]
     directory = project / "previs" / digest(shot["id"])
     directory.mkdir(parents=True, exist_ok=True)
     out = directory / (digest([version, data.decode()]) + ".mp4")
@@ -163,17 +183,8 @@ def render_clip(board, shot, project, work):
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise ValueError("Install FFmpeg to encode previs clips")
-    work.mkdir(exist_ok=True, parents=True)
-    binary = work / ("previs-" + version)
+    binary = compiled_renderer(work, version)
     with tempfile.TemporaryDirectory(dir=directory) as temp:
-        if not binary.exists():
-            compiler = shutil.which("c++")
-            if not compiler:
-                raise ValueError("Install a C++17 compiler to build the previs renderer")
-            with tempfile.TemporaryDirectory(dir=work) as build:
-                exe = Path(build) / "renderer"
-                subprocess.run([compiler, "-std=c++17", "-O2", str(SOURCE), "-o", str(exe)], check=True, timeout=120)
-                exe.replace(binary)
         encoded = Path(temp) / "clip.mp4"
         with subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as renderer:
             try:
@@ -191,8 +202,13 @@ def render_clip(board, shot, project, work):
     return out, plan
 
 
-def generate(store, slug, shot_id=None):
-    project = store.project_dir(slug)
+def generate(store, slug, shot_id=None, gpu=contextlib.nullcontext):
+    """Build a shot's preview, or the board's preview cut.
+
+    *gpu* is entered around each image-model pose (the server passes
+    Orchestrator.previs_gpu), so poses never run beside a render.
+    """
+    project = store.project_dir(slug).resolve()
     board = store.load(slug)
     shots = [s for s in board["shots"] if shot_id is None or s["id"] == shot_id]
     if not shots:
@@ -200,8 +216,33 @@ def generate(store, slug, shot_id=None):
     with LOCK:
         parts = []
         trims, fades = {}, {}
+        board_shots = board["shots"]
+        indices = {s["id"]: i for i, s in enumerate(board_shots)}
+        rendered = {}
+
+        def preview(original):
+            sid = original["id"]
+            if sid in rendered:
+                return rendered[sid]
+            shot = dict(original)
+            if (board.get("defaults") or {}).get("previsMode", "reference") == "reference":
+                for field in ("startRef", "endRef"):
+                    ref = shot.get(field)
+                    if not isinstance(ref, dict) or ref.get("kind") != "chain":
+                        continue
+                    resolved = ref.get("resolved")
+                    if resolved and (store.root / resolved).is_file():
+                        continue
+                    parent = indices.get(ref.get("from"), -1)
+                    if not 0 <= parent < indices[sid]:
+                        raise ValueError("Previs continuity requires an earlier shot on this board.")
+                    _, previous = preview(board_shots[parent])
+                    shot[field] = {"kind": "upload", "path": previous["lastImage"]}
+            rendered[sid] = render_clip(board, shot, project, store.workspace / "previs-tools", gpu)
+            return rendered[sid]
+
         for shot in shots:
-            clip, plan = render_clip(board, shot, project, store.workspace / "previs-tools")
+            clip, plan = preview(shot)
             parts.append((shot.get("title", ""), clip))
             trims[str(clip)] = [shot.get(k, 0) for k in ("trimIn", "trimOut")]
             fades[str(clip)] = [shot.get(k, 0) for k in ("fadeInSeconds", "fadeOutSeconds", "crossfadeSeconds")]
@@ -218,4 +259,4 @@ def generate(store, slug, shot_id=None):
                     if not result.ok:
                         raise ValueError(result.error)
                     result.path.replace(clip)
-    return {"url": "/media/" + clip.relative_to(store.root).as_posix(), "plan": plan if shot_id else None}
+    return {"url": "/media/" + clip.relative_to(store.root.resolve()).as_posix(), "plan": plan if shot_id else None}

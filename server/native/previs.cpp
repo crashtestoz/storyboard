@@ -165,7 +165,36 @@ void draw(Frame &f, const Item &obj, double time) {
     box({0, 0, 0}, {.48, .3, .3}, c);
 }
 
-int main() {
+// Hold each authored pose, with a brief dissolve into the next pose.
+int panels(int w, int h, int frames, int count) {
+  if (w < 2 || w > 1280 || h < 2 || h > 1280 || frames < 1 || frames > 3600 ||
+      count < 1 || count > 10)
+    return 2;
+  size_t bytes = size_t(w) * h * 3;
+  std::vector<unsigned char> images(bytes * count), blended(bytes);
+  if (std::fread(images.data(), bytes, count, stdin) != size_t(count))
+    return 2;
+  for (int i = 0; i < frames; ++i) {
+    double position = double(i) * count / frames;
+    int index = int(position);
+    const auto *source = images.data() + bytes * index;
+    double alpha = (position - index - .76) / .24;
+    if (alpha > 0 && index + 1 < count) {
+      const auto *next = source + bytes;
+      for (size_t j = 0; j < bytes; ++j)
+        blended[j] = std::lround(source[j] + (next[j] - source[j]) * alpha);
+      source = blended.data();
+    }
+    if (std::fwrite(source, 1, bytes, stdout) != bytes)
+      return 1;
+  }
+  return 0;
+}
+
+int main(int argc, char **argv) {
+  if (argc == 6 && std::string(argv[1]) == "panels")
+    return panels(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]),
+                  std::stoi(argv[5]));
   int w, h, n, count;
   Point eye0, eye1;
   double a, b;

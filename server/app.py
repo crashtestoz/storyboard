@@ -1474,7 +1474,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/previs/validate":
             from . import previs
             payload = self._read_json()
-            previs.instructions(payload.get("plan"), (832, 480), 1, payload.get("marks"))
+            if "beats" in payload:
+                from .previs_reference import action_beats
+                action_beats({"previsBeats": payload["beats"]})
+            else:
+                previs.instructions(payload.get("plan"), (832, 480), 1, payload.get("marks"))
             return self._send_json({"ok": True})
 
         if path == "/api/previs":
@@ -1483,7 +1487,7 @@ class Handler(BaseHTTPRequestHandler):
             slug = payload.get("slug")
             if not slug:
                 raise ValueError("slug is required")
-            return self._send_json(previs.generate(ctx.store, slug, payload.get("shotId")))
+            return self._send_json(previs.generate(ctx.store, slug, payload.get("shotId"), ctx.orch.previs_gpu))
 
         if path == "/api/render":
             payload = self._read_json()

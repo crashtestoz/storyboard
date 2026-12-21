@@ -529,7 +529,13 @@
           <span class="toggle-track"></span>
           <span>Generate previs first</span>
         </label>
-        <div class="field-note">Review a C++ blocking preview before starting the video render.</div>
+        <div class="field" id="previsModeField">
+          <label for="previsMode">Preview style</label>
+          <select id="previsMode">
+            <option value="reference">Reference animatic · generated photographic poses</option>
+            <option value="blockout">C++ blockout · geometric staging</option>
+          </select>
+        </div>
         <label class="toggle" id="draftToggleWrap">
           <input type="checkbox" id="draftToggle">
           <span class="toggle-track"></span>
@@ -1189,10 +1195,16 @@
     <video id="previsPlayer" controls playsinline hidden></video>
     <details id="previsEditor" hidden>
       <summary>Edit staging plan</summary>
+      <div id="previsGeometryEditor">
       <label for="previsPlan">Coordinates are metres [right, up, forward]. Motion begins and finishes at fractions of the shot duration.</label>
       <textarea id="previsPlan" rows="10" spellcheck="false"></textarea>
       <label for="previsMarks">Shared position offsets for all scenes. Move bedroom.work to reposition the SATS ladder setup.</label>
       <textarea id="previsMarks" rows="3" spellcheck="false"></textarea>
+      </div>
+      <div id="previsBeatEditor" hidden>
+        <label for="previsBeats">Action beats in playback order, one per line</label>
+        <textarea id="previsBeats" rows="8"></textarea>
+      </div>
       <button class="btn" id="previsApply">Save staging and regenerate</button>
       <button class="btn" id="previsReset">Restore suggested staging</button>
     </details>
