@@ -25,7 +25,9 @@ bound inputs and kept seconds. H3 cannot read chat, notes or earlier shots.
   object rests on. Fix any beat where a full hand opens, takes, shakes or
   uses something; where a door, lid or object moves with no one moving it;
   where something stands tilted at an angle with nothing to lean on;
-  or where something passes through a solid object. Count the beats: about
+  where someone opens, closes or handles something without facing it
+  (write the turn toward it first); or where something passes through a
+  solid object. Count the beats: about
   1.2 to 1.5 seconds each must fit the kept seconds, or lengthen the scene
   or cut beats.
   Check camera direction and speed against actor motion and video references.
