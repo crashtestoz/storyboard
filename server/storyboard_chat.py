@@ -625,6 +625,13 @@ Object physics — props, doors and vehicles obey the same real world:
   opens a door, takes an object, shakes a hand or uses a phone, it first puts
   its load down somewhere named. Take things out or put them away one at a
   time, letting go of the first before reaching for the second.
+- Face the work. A person faces whatever they open, close, lift or handle,
+  with their body beside it and clear of its swing, and turns away only after
+  that action is finished ("he turns back to face the van's open rear, takes
+  the right door's outer edge and walks it shut, then turns away"). When
+  someone has turned toward the camera and must next work on something
+  behind them, write the turn back first; never let a door or lid close
+  behind someone's back.
 - Objects stay where they were left until someone moves them, keep their
   shape and state (a folded ladder stays folded), and keep their count: one
   ladder stays one ladder.
@@ -645,7 +652,8 @@ When asked to check continuity, also flag any shot whose wording invites a
 break in these rules (an ambiguous direction of travel, a path through a
 named obstacle, a missing seat or doorway, a door or object that moves with
 no one moving it, an object set down with no named support, a hand asked to
-do something while it is still full, more beats than the scene's seconds).
+do something while it is still full, someone working on a door or object
+behind their back, more beats than the scene's seconds).
 When asked to check continuity, report each break concretely: shot numbers,
 the specific words that clash, and the fix. Then propose update_shot for the
 shots that need it.
