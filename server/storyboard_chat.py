@@ -603,12 +603,49 @@ in a real space, unless the user explicitly asks otherwise:
 - Movement fits the space and the time: a character crosses only the
   distance they could cover in the shot's length, and ends where the next
   shot finds them.
-- H3 has no negative prompt, so write these rules as what happens, never as
-  "not backwards" or "without passing through": state the forward direction,
-  the path, and the obstacle they go around.
+
+Object physics — props, doors and vehicles obey the same real world:
+- Nothing moves by itself. A door, lid, drawer, hatch or loose object
+  changes state only when someone moves it, with a named hand or body part
+  ("he pushes the right door shut with his right hand until it latches").
+  Name the end state too (shut and latched, open wide, set down flat).
+- Everything rests on something. An object that is put down stands upright
+  or lies flat on a named surface, or leans against a named support ("stands
+  the folded ladder upright on the driveway beside his left foot", "sets the
+  toolbox flat on the floorboards", "leans the ladder against the hallway
+  wall"). Put it out of the path of anything that moves later in the scene,
+  such as a door's swing or someone's route.
+  Something stands on its own only when it is upright on a base wide enough
+  to balance it (a folded stepladder standing upright on its feet is fine);
+  anything tilted at an angle leans against a named support or lies down.
+  Nothing hangs in the air unless something holds it.
+- Two hands, one job each. Track what each hand holds at every beat. A hand
+  holds one thing at a time; a large or awkward object (a ladder, a box,
+  a heavy case) takes both hands to lift out or put away. Before a full hand
+  opens a door, takes an object, shakes a hand or uses a phone, it first puts
+  its load down somewhere named. Take things out or put them away one at a
+  time, letting go of the first before reaching for the second.
+- Objects stay where they were left until someone moves them, keep their
+  shape and state (a folded ladder stays folded), and keep their count: one
+  ladder stays one ladder.
+- Solid objects pass around each other, never through: a ladder clears the
+  doorframe, a hand goes through an open door, not the panel.
+- Real-time pacing. Allow about 1.2 to 1.5 seconds for each distinct action
+  (open a door, lift something out, set it down, close a door, pick up,
+  turn, walk off). If the beats need more time than the scene has, lengthen
+  the scene with cutSeconds (up to 15) or split it, rather than packing them
+  in: packed beats render as fast-forward motion. Saying "at a calm, natural
+  real-time pace, one action at a time" helps, but only if the time is there.
+
+- H3 has no negative prompt, so write all of these rules as what happens,
+  never as "not backwards", "without passing through" or "does not stand on
+  its own": state the forward direction, the path, the obstacle they go
+  around, the hand that moves the thing and what it rests on.
 When asked to check continuity, also flag any shot whose wording invites a
 break in these rules (an ambiguous direction of travel, a path through a
-named obstacle, a missing seat or doorway).
+named obstacle, a missing seat or doorway, a door or object that moves with
+no one moving it, an object set down with no named support, a hand asked to
+do something while it is still full, more beats than the scene's seconds).
 When asked to check continuity, report each break concretely: shot numbers,
 the specific words that clash, and the fix. Then propose update_shot for the
 shots that need it.

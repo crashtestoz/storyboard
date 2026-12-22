@@ -20,6 +20,14 @@ bound inputs and kept seconds. H3 cannot read chat, notes or earlier shots.
   Native keyframes anchor endpoints. Ref2VA pictures guide them more loosely.
 - Follow each named performer through one achievable action to a clear end
   state. Check hands, props, travel direction and eyelines across the cut.
+- Walk the action beat by beat before returning any prompt you write or
+  revise. At each beat note what each hand holds and what every set-down
+  object rests on. Fix any beat where a full hand opens, takes, shakes or
+  uses something; where a door, lid or object moves with no one moving it;
+  where something stands tilted at an angle with nothing to lean on;
+  or where something passes through a solid object. Count the beats: about
+  1.2 to 1.5 seconds each must fit the kept seconds, or lengthen the scene
+  or cut beats.
   Check camera direction and speed against actor motion and video references.
 - Fit beats inside the kept interval. For vocals, identify the performer,
   mouth visibility and line timing. Keep listeners silent where appropriate.
