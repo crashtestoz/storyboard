@@ -32,8 +32,10 @@ import math
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
+from array import array
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -474,6 +476,57 @@ def muted_clips(board: dict, project_dir: Path) -> list[str]:
     return muted
 
 
+def native_speech_clips(board: dict, project_dir: Path) -> list[str]:
+    """Clips where H3 spoke the scene's line itself. Only these are checked for
+    a stray opening sound (see opening_burst)."""
+    spoken = []
+    for i, shot in enumerate(board.get("shots", []), 1):
+        if not str(shot.get("dialogue") or "").strip() or shot.get("renderedDialogueSource") != "native":
+            continue
+        clip = shot_clip(project_dir / "shots" / f"{i:02d}", shot)
+        if clip:
+            spoken.append(str(clip))
+    return spoken
+
+
+# A stray opening sound is over by BURST_LIMIT, and is followed by at least
+# BURST_GAP of digital silence. Room tone never drops that low.
+BURST_LIMIT = 0.36
+BURST_GAP = 0.08
+BURST_SILENCE_DB = -65.0
+
+
+def opening_burst(clip: Path) -> float:
+    """Seconds of stray sound at the very start of a clip H3 spoke, or 0.
+
+    H3 often opens a scene with a fraction of a second of voice-like noise,
+    then complete silence, then the line. Speech that starts straight away and
+    clips with any background sound have no such silence, and give 0.
+    """
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return 0.0
+    rate, step = 16000, 160   # 10 ms at a time
+    try:
+        raw = subprocess.run(
+            [ffmpeg, "-v", "error", "-i", str(clip), "-t", str(BURST_LIMIT + BURST_GAP), "-vn",
+             "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"],
+            capture_output=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0.0
+    samples = array("h", raw[:len(raw) // 2 * 2])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    limit = (32768 * 10 ** (BURST_SILENCE_DB / 20)) ** 2
+    quiet = [sum(v * v for v in samples[at:at + step]) / step < limit
+             for at in range(0, len(samples) - step + 1, step)]
+    gap = round(BURST_GAP * rate / step)
+    for at in range(len(quiet) - gap + 1):
+        if all(quiet[at:at + gap]):
+            return at * step / rate
+    return 0.0
+
+
 MAX_EFFECT_VOLUME = 4.0
 
 
@@ -550,6 +603,7 @@ def board_options(board: dict, project_dir: Path, data_dir: Path) -> dict:
         and (clip := shot_clip(project_dir / "shots" / f"{i:02d}", shot)) is not None
     ]
     options["muted"] = muted_clips(board, project_dir)
+    options["nativeSpeech"] = native_speech_clips(board, project_dir)
     matched = colour_matched_clips(board, project_dir)
     if matched:
         options["colourMatch"] = matched
@@ -964,6 +1018,7 @@ def assemble(
     audio_edges = [(0.0, 0.0) if str(clip) in picture_only else edge
                    for (_, clip), edge in zip(clips, edges)]
     muted = set(options.get("muted") or [])
+    native_speech = set(options.get("nativeSpeech") or [])
     colour = _colour_fixes(clips, timings, fades, inputs, options, fps, res)
     filters = []
     for i, ((_, clip), (start, duration)) in enumerate(zip(clips, timings)):
@@ -994,6 +1049,12 @@ def assemble(
             audio = f"anullsrc=r={SAMPLE_RATE}:cl=stereo,atrim=duration={length}"
         audio += f",aresample={SAMPLE_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo"
         audio += f",apad,atrim=duration={length},asetpts=PTS-STARTPTS"
+        if str(clip) in native_speech and str(clip) not in muted:
+            burst = opening_burst(clip)
+            if burst > start:
+                # A fade that starts late silences everything before it.
+                audio += f",afade=t=in:st={burst - start:.6f}:d=0.02"
+                res.log.append(f"[INFO] {clips[i][0]}: silenced a stray sound in the first {burst:.2f} s")
         audio_fade_in, audio_fade_out = audio_edges[i]
         if audio_fade_in:
             audio += f",afade=t=in:d={audio_fade_in}"
