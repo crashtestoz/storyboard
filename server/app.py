@@ -721,6 +721,27 @@ class Handler(BaseHTTPRequestHandler):
     def _api_get(self, path: str) -> None:
         ctx = self.ctx
 
+        timing = re.fullmatch(r"/api/boards/([^/]+)/cut-timing", path)
+        if timing:
+            slug = timing.group(1)
+            board = ctx.store.load(slug)
+            project = ctx.store.project_dir(slug)
+            parts = assembly.board_parts(board, project)
+            clips = [clip for _, clip in parts if clip is not None]
+            options = assembly.board_options(board, project, ctx.data_dir)
+            if options.get("lockSourceTiming") and len(clips) != len(parts):
+                raise ValueError("Source timing is locked. Render all scenes to measure the cut.")
+            rows, total = assembly.cut_timings(clips, options)
+            placed = iter(zip(assembly.clip_offsets(rows), rows))
+            scenes = []
+            for label, clip in parts:
+                scene = {"label": label}
+                if clip is not None:
+                    offset, (_, length) = next(placed)
+                    scene.update(start=offset, end=offset + length, duration=length)
+                scenes.append(scene)
+            return self._send_json({"scenes": scenes, "duration": total})
+
         if path == "/api/info":
             # Page load: seed any missing per-machine config from its sample.
             ensure_local_configs(ctx.ui_root)

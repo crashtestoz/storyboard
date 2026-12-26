@@ -663,6 +663,10 @@ On the right, a row of steps lights up as the shot moves through **Preparing**, 
 | **Scene Clip** | The selected shot's video. **Download clip** saves it. |
 | **Final Video** | Every shot joined in order. |
 
+Both video players display hours, minutes, seconds and frames at 24 fps. **Final Video → Current cut timing sheet** shows the start, exclusive end and duration of each rendered scene in the saved cut, including trims. Use these times when recording a matching overlay.
+
+In **Scene Clip**, seek to a frame and click **Preview composite frame**. The first attached reference image supplies the initial replacement. You can also choose a local image or video. A video uses the scene playhead relative to its trim-in and repeats when shorter. Adjust **Green tolerance**, or select **Keep a rectangular inset** and drag over the part of the original frame to retain. **Save preview PNG** exports that single frame.
+
 If a render looks suspect, Storyboard says so rather than hiding it. A shot is only marked **Done** if it finished cleanly *and* made everything it should.
 
 **Keep this take** marks a render as current without rendering it again. Use it when you know a shot is fine even though its record looks out of date.

@@ -3148,3 +3148,11 @@ textarea.ta-compact {
     #bladeSend:disabled { display: none; }
   }
 }
+
+.playback-timecode, .cut-timing td { font-variant-numeric: tabular-nums; }
+.cut-timing { margin-block: .75rem; }
+.cut-timing summary { cursor: pointer; }
+.cut-timing th, .cut-timing td { padding: .25rem .6rem; text-align: left; }
+.composite-preview { max-width: min(94vw, 1000px); max-height: 92vh; overflow: auto; }
+.composite-preview canvas { display: block; max-width: 100%; max-height: 62vh; width: auto; height: auto; touch-action: none; }
+.composite-preview .preview-actions { margin-block: .75rem; }

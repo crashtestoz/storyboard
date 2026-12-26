@@ -5860,6 +5860,7 @@ function renderFinal(host = $("#preview .final-video-content")) {
     const viewport = el("div", "final-video-viewport");
     viewport.appendChild(v);
     host.appendChild(viewport);
+    host.appendChild(playbackTimecode(v, "Final"));
     host.appendChild(
       el("div", "final-meta",
          `${f.parts.length} clip(s) · ${dur(f.seconds)} · ${f.url.split("/").pop()}`)
@@ -5896,6 +5897,8 @@ function renderFinal(host = $("#preview .final-video-content")) {
         (((state.board.soundtrack || {}).duck ?? true) ? ", ducked under dialogue." : ".")));
     }
   }
+
+  host.appendChild(cutTimingSheet(state.slug));
 
   const silent = shots().filter((raw) => !!dialogueWhy(raw.id));
   if (silent.length) {
@@ -8985,6 +8988,10 @@ function renderPreview() {
 
     if (video && shown) {
       const actions = el("div", "preview-actions");
+      outputCard.appendChild(playbackTimecode(shown, "Clip"));
+      const preview = el("button", "btn btn-sm", "Preview composite frame");
+      preview.onclick = () => previewCompositeFrame(shown, raw);
+      actions.appendChild(preview);
       const download = el("a", "btn btn-sm btn-primary", "Download clip");
       download.href = video;
       download.download = sceneClipDownloadName(raw, video);
