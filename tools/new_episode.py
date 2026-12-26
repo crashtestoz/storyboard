@@ -6,8 +6,11 @@
 The presenter, voice, scene description and green start pictures are copied
 from the "source" project (the last finished episode), so every episode
 matches. Scene 1 is the welcome and takes the voice of the source's scene 1;
-the others take the voice of its scene 2. Each scene needs a title, a dialogue line, an action and a pose;
-"presenter" is lower-right (default) or lower-left.
+the others take the voice of its scene 2. The welcome keeps the source's tested prompt.
+Each other scene needs a title, a dialogue line, an action and a pose;
+"presenter" is lower-right (default) or lower-left. Every scene but the last
+also ends on its start picture, so the cuts match; do not write an ending in
+the pose of those scenes.
 """
 import argparse
 import copy
@@ -17,6 +20,8 @@ import urllib.parse
 import urllib.request
 
 MAX_WORDS = 11          # fits a slow, clear line in 124 frames (5.2 s)
+SETTLE = (" As she finishes she turns back to her monitors and settles into exactly the pose and gentle smile "
+          "she began with, matching the end frame.")
 START = {"lower-right": "green-gwen.png", "lower-left": "green-gwen-left.png"}
 
 
@@ -66,13 +71,15 @@ def main() -> None:
                  renderStyle=source["renderStyle"], soundscape=source["soundscape"])
     framing = model["prompt"].split("\n\n")[0]
     for number, scene in enumerate(episode["scenes"], 1):
-        corner = scene.get("presenter", "lower-right")
+        corner, last = scene.get("presenter", "lower-right"), number == len(episode["scenes"])
         call("POST", f"/api/boards/{slug}/shots", {
             "title": scene["title"], "dialogue": scene["dialogue"], "dialogueSource": "native",
             "dialogueStyle": model["dialogueStyle"], "characterIds": (model if number == 1 else later)["characterIds"], "startRef": pictures[corner],
+            "endRef": None if last else dict(pictures[corner]),
             "resolution": model["resolution"], "frames": model["frames"], "steps": model["steps"], "seed": model["seed"],
-            "prompt": scene.get("prompt") or (
-                f"{framing}\n\nPicture-in-picture: Gwen, with platinum silver curls and a classic silver top, {scene['pose']} "
+            "prompt": scene.get("prompt") or (model["prompt"] if number == 1 else
+                f"{framing}\n\nPicture-in-picture: Gwen, with platinum silver curls, round tortoiseshell glasses and a "
+                f"classic silver top, {scene['pose']}{'' if last else SETTLE} "
                 "Her shoulders stay toward the desk and one hand rests on the mouse. Her room keeps its natural warm light "
                 f"and colours.\n\nAction: {scene['action']} All movement stays inside the inset.")})
     fresh = call("GET", f"/api/boards/{slug}")
@@ -83,6 +90,7 @@ def main() -> None:
     print(f"Made {slug}")
     for number, shot in enumerate(saved["shots"], 1):
         print(f"{number}. {shot['title']} | {shot['dialogue']} | {shot['frames']} frames | {shot['startRef']['label']} | "
+              f"{'ends on the same picture' if shot.get('endRef') else 'no end frame'} | "
               + ", ".join(voices.get(i, "no voice") for i in shot["characterIds"]))
 
 
