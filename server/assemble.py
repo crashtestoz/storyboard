@@ -35,11 +35,12 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import green_key, overlay_fit, song_sync, title_overlay, video_filters
+from . import floating_pip, green_key, overlay_fit, song_sync, title_overlay, video_filters
 
 FINAL_NAME = "final.mp4"
 
@@ -534,6 +535,7 @@ def board_options(board: dict, project_dir: Path, data_dir: Path) -> dict:
         if not isinstance(overlay, dict) or overlay.get("mode", "full") not in ("green", "full"):
             raise ValueError("Choose full frame or green screen for the global overlay")
         green_key.tolerance(overlay.get("tolerance"))
+        floating_pip.settings(overlay.get("pip"))
         path = (data_dir / str(overlay.get("path") or "")).resolve()
         if not path.is_relative_to(data_dir.resolve()) or not path.is_file():
             raise ValueError("Global overlay video is missing from the projects folder")
@@ -797,6 +799,58 @@ def _seconds(value, label):
     return value
 
 
+def _floating_boxes(clips, timings, inputs: dict, overlay: dict, pip: dict, plate: str, width: int, height: int,
+                    fps: int, first: int, out: Path, res: AssemblyResult) -> tuple[list[str], list[Path]]:
+    """Filters from [v] and [replacement] to [composite] that show each scene's
+    green-screen box as a floating card (see floating_pip.py), and the stills
+    they read as ffmpeg inputs from *first* on."""
+    # Once the overlay ends the scene shows as it was filmed, card and all.
+    ends = overlay_seconds(Path(plate))
+    offsets = clip_offsets(timings)
+    green = overlay.get("tolerance")
+
+    def find(i: int):
+        if offsets[i] >= ends:
+            return None
+        (_, clip), (start, duration) = clips[i], timings[i]
+        return floating_pip.find_box(Path(inputs.get(str(clip), clip)), start, duration, width, height, green)
+
+    with ThreadPoolExecutor(4) as pool:
+        boxes = list(pool.map(find, range(len(clips))))
+
+    def when(scenes: list[int], until: float = math.inf) -> str:
+        # Half a frame early, so a rounded timestamp stays on its own side.
+        return "+".join(f"gte(t,{offsets[i] - 0.5 / fps:.6f})*"
+                        f"lt(t,{min(offsets[i] + timings[i][1], until) - 0.5 / fps:.6f})" for i in scenes)
+
+    for i, box in enumerate(boxes):
+        if box and offsets[i] + timings[i][1] > ends + 1.5 / fps:
+            res.log.append(f"[WARN] {clips[i][0]}: the overlay ends at {ends:.2f}s, before this scene does, "
+                           "so its green shows after that")
+    groups = floating_pip.group(boxes, width, height)
+    plain = [i for i, box in enumerate(boxes) if box is None]
+    for i in plain:
+        if offsets[i] < ends:
+            res.log.append(f"[INFO] {clips[i][0]}: no box on green found, so it keeps the ordinary green-screen key")
+    taps = ["original", *(["keysource"] if plain else []), *(f"pip_from{n}" for n in range(len(groups)))]
+    chain = [f"[v]split={len(taps)}" + "".join(f"[{t}]" for t in taps),
+             "[original][replacement]overlay=eof_action=pass:repeatlast=0[pip_base]"]
+    base = "pip_base"
+    if plain:
+        chain += [*green_key.filters("keysource", "foreground", green),
+                  f"[{base}][foreground]overlay=enable='{when(plain)}'[pip_plain]"]
+        base = "pip_plain"
+    stills: list[Path] = []
+    out.parent.mkdir(parents=True, exist_ok=True)
+    for n, (box, scenes) in enumerate(groups):
+        card = floating_pip.layout(box, pip, width, height)
+        chain += floating_pip.filters(f"pip_from{n}", base, f"pip_done{n}", box, card, first + len(stills),
+                                      when(scenes, ends))
+        stills += floating_pip.draw(card, pip, width, height, out.parent, f"{out.stem}.pip{n}")
+        base = f"pip_done{n}"
+    return [*chain, f"[{base}]null[composite]"], stills
+
+
 def assemble(
     parts: list[tuple[str, Path | None]],
     out: Path,
@@ -861,6 +915,7 @@ def assemble(
     else:
         export = title_overlay.output_size(width, height, bool(options.get("upscale1080")))
     title_png = out.with_name(out.stem + ".title.png")
+    pip_stills: list[Path] = []
     title_input = None
     if title:
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -1037,7 +1092,19 @@ def assemble(
         argv += ["-i", overlay_path]
         filters.append(f"[{overlay_index}:v]setpts=PTS-STARTPTS,fps={fps},"
                        f"{overlay_fit.filters(width, height)}[replacement]")
-        if options["globalOverlay"].get("mode") == "green":
+        pip = floating_pip.settings(options["globalOverlay"].get("pip"))
+        if options["globalOverlay"].get("mode") == "green" and pip:
+            try:
+                more, pip_stills = _floating_boxes(clips, timings, inputs, options["globalOverlay"], pip,
+                                                   overlay_path, width, height, fps, overlay_index + 1, out, res)
+            except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+                res.error = str(exc)
+                title_png.unlink(missing_ok=True)
+                return res
+            for still in pip_stills:
+                argv += ["-i", str(still)]
+            filters.extend(more)
+        elif options["globalOverlay"].get("mode") == "green":
             # Put the replacement behind the keyed foreground. Passing the original
             # through the base layer restores the shot when the replacement ends.
             filters.extend(["[v]split[original][keysource]",
@@ -1073,6 +1140,8 @@ def assemble(
         return res
     finally:
         title_png.unlink(missing_ok=True)
+        for still in pip_stills:
+            still.unlink(missing_ok=True)
 
     if proc.returncode != 0 or not temporary.exists() or temporary.stat().st_size < 1024:
         res.log = (proc.stderr or "").strip().splitlines()[-8:]
@@ -1185,6 +1254,16 @@ def _has_audio(path: Path) -> bool:
             str(path),
         )
     )
+
+
+def overlay_seconds(plate: Path) -> float:
+    """How long an overlay's picture runs. Not its frame count over its rate:
+    screen recordings leave out frames while nothing moves."""
+    try:
+        return float(_ffprobe("-select_streams", "v:0", "-show_entries", "stream=duration",
+                              "-of", "csv=p=0", str(plate)).strip().strip(","))
+    except ValueError:      # .webm and .mkv only say it for the whole file
+        return _duration(plate)
 
 
 def _video_seconds(path: Path) -> float:

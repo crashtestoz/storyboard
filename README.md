@@ -66,6 +66,9 @@ and say what Storyboard should do next in
 - **Render, review, assemble** — see what worked and why something failed,
   render one shot, all shots, or several projects overnight, then join the
   shots into one video with trims and fades.
+- **Training videos** — film a presenter on green, then float them in a rounded
+  box over a screen recording timed to the cut.
+  [See how](#make-a-training-video).
 - **Publishing** — open **Settings → Publishing** for title overlays and a
   separate YouTube copy. **Final Video → Details** keeps a sharing summary
   with the project, including through archive and restore.
@@ -111,8 +114,30 @@ You can render H3 video without a language model. For **Rewrite**,
 | Create stills | Use mflux with h3.c or vpipe. The separate vpipe Krea-2 workflow needs vpipe. |
 | Direct dialogue | H3 can generate speech with the picture. For separate recordings, use Qwen3-TTS, MOSS-TTS via vpipe or a configured speech service. |
 | Make a music video | Upload a song under **Settings → Soundtrack** and enable lip-sync for eligible singing shots. The AD can also prepare an ACE-Step preset for use in ACE-Step. |
+| Make a training video | Render a presenter on green with H3 and add your own screen recording as the overlay. FFmpeg combines them. See [below](#make-a-training-video). |
 | Score a cut | Generate music with Stable Audio 3 or supply an audio file. FFmpeg assembles the cut and mixes the soundtrack. |
 | Research in the AD | Optionally connect a SearXNG-compatible search service. |
+
+### Make a training video
+
+Show software on screen while a presenter explains it from a floating box in
+the corner. The presenter comes first, and the screen recording is made to fit.
+
+1. **Write the script and the clicks together.** Give each scene one short
+   line and the action that goes with it.
+2. **Render the presenter on green.** Each scene shows them in a box on a plain
+   green background. Start each scene from the last frame of the one before.
+3. **Measure the cut.** The timing sheet gives every scene's start, end and
+   length at 24 fps.
+4. **Record the screen to match.** Use any screen recorder, or script the clicks
+   with a browser tool such as [Playwright](https://playwright.dev). Storyboard
+   does not make the recording for you.
+5. **Add the recording and assemble.** Set it as the global video overlay with
+   **Replace green screen** and **Floating picture-in-picture box**. This joins
+   finished clips, so the presenter is not rendered again.
+
+The [User guide](docs/USER-GUIDE.md#make-a-training-video-with-a-presenter) has
+the full steps and settings.
 
 ### `/refine`: fix a shot without the trial and error
 

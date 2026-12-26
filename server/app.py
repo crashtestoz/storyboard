@@ -91,7 +91,7 @@ from typing import Any
 from . import assemble as assembly
 from . import upscale as upscaling
 from . import archive as archiving
-from . import green_key, project_files, scene_versions, video_filters
+from . import floating_pip, green_key, project_files, scene_versions, video_filters
 from .backends.base import Backend
 from .orchestrator import Orchestrator
 from .render_record import ensure_render_record
@@ -978,6 +978,8 @@ class Handler(BaseHTTPRequestHandler):
                 overlay = {"path": rel, "url": "/media/" + rel, "label": path.name, "mode": mode}
                 if mode == "green":
                     overlay["tolerance"] = green_key.tolerance(args.get("tolerance"))
+                    if pip := floating_pip.settings(args.get("pip")):
+                        overlay["pip"] = pip
             with scene_versions.LOCK:
                 board = ctx.store.load(slug)
                 settings = board.setdefault("assembly", {})
@@ -1010,6 +1012,8 @@ class Handler(BaseHTTPRequestHandler):
             saved = (board.get("assembly") or {}).get("globalOverlay") or {}
             if args.get("tolerance") is None:
                 args["tolerance"] = saved.get("tolerance")
+            if args.get("pip") is None:
+                args["pip"] = saved.get("pip")
             return self._send_json(render(clip, plate, float(shot.get("trimIn") or 0), args))
 
         if path == "/api/boards":

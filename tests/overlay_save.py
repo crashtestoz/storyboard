@@ -57,6 +57,20 @@ class OverlaySave(unittest.TestCase):
         self.assertEqual(saved["assembly"]["backgroundVolume"], 0.3)
         self.assertEqual(saved["logline"], "typed in the old tab")
 
+    def test_floating_box_is_saved_checked_and_kept(self):
+        page = self.page()
+        self.post(path=self.rel, mode="green", pip={"gap": 9})
+        self.assertEqual(self.overlay()["pip"], {"size": 36, "corners": 8, "gap": 9, "border": 4, "shadow": 80})
+        self.save(page)
+        self.assertEqual(self.overlay()["pip"]["gap"], 9)
+        with self.assertRaises(ValueError):
+            self.post(path=self.rel, mode="green", pip={"gap": 99})
+        for off in ({"pip": None}, {"pip": False}, {}):
+            self.post(path=self.rel, mode="green", **off)
+            self.assertNotIn("pip", self.overlay())
+        self.post(path=self.rel, mode="full", pip=True)
+        self.assertNotIn("pip", self.overlay())
+
     def test_save_without_assembly_keeps_the_overlay(self):
         for empty in ("missing", None):
             page = self.page()

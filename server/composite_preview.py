@@ -5,19 +5,10 @@ import base64
 import math
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
-from . import assemble, green_key, overlay_fit
-
-
-def _overlay_seconds(plate: Path) -> float:
-    """How long the overlay's picture runs. Not its frame count over its rate:
-    screen recordings leave out frames while nothing moves."""
-    try:
-        return float(assemble._ffprobe("-select_streams", "v:0", "-show_entries", "stream=duration",
-                                       "-of", "csv=p=0", str(plate)).strip().strip(","))
-    except ValueError:      # .webm and .mkv only say it for the whole file
-        return assemble._duration(plate)
+from . import assemble, floating_pip, green_key, overlay_fit
 
 
 def render(clip: Path, plate: Path, trim_in: float, args: dict) -> dict:
@@ -34,7 +25,7 @@ def render(clip: Path, plate: Path, trim_in: float, args: dict) -> dict:
     width, height = map(int, size.split("x"))
     timing = ""
     if plate.suffix.lower() in {".mp4", ".mov", ".m4v", ".webm", ".mkv"}:
-        length = round(_overlay_seconds(plate) * assemble.FPS)
+        length = round(assemble.overlay_seconds(plate) * assemble.FPS)
         if length < 1:
             raise ValueError("Could not read overlay video duration")
         # Whole frames, as the cut counts them: trims are stored to 4 decimals.
@@ -48,7 +39,7 @@ def render(clip: Path, plate: Path, trim_in: float, args: dict) -> dict:
         raise ValueError("Choose an image or video overlay")
 
     filters = [f"[1:v]{timing}{overlay_fit.filters(width, height)},format=rgb24[plate]"]
-    mode = args.get("mode", "green")
+    mode, card = args.get("mode", "green"), None
     if mode == "inset":
         rect = args.get("inset")
         if not isinstance(rect, list) or len(rect) != 4 or not all(
@@ -62,15 +53,26 @@ def render(clip: Path, plate: Path, trim_in: float, args: dict) -> dict:
         filters += [f"[0:v]format=rgb24,crop={w}:{h}:{left}:{top}:exact=1[fg]",
                     f"[plate][fg]overlay={left}:{top}:format=rgb[out]"]
     elif mode == "green":
-        filters += [*green_key.filters("0:v", "fg", args.get("tolerance")),
-                    "[plate][fg]overlay=format=rgb[out]"]
+        pip = floating_pip.settings(args.get("pip"))
+        box = pip and floating_pip.find_box(clip, 0, assemble._video_seconds(clip), width, height,
+                                            args.get("tolerance"))
+        if box:
+            card = floating_pip.layout(box, pip, width, height)
+            filters += floating_pip.filters("0:v", "plate", "out", box, card, 2, form="gbrp")
+        else:
+            filters += [*green_key.filters("0:v", "fg", args.get("tolerance")),
+                        "[plate][fg]overlay=format=rgb[out]"]
     else:
         raise ValueError("mode must be green or inset")
-    command = ["ffmpeg", "-nostdin", "-v", "error", "-filter_complex_threads", "1",
-               "-ss", str(seconds), "-i", str(clip)]
-    command += ["-i", str(plate), "-filter_complex", ";".join(filters), "-map", "[out]",
-                "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1"]
-    result = subprocess.run(command, capture_output=True, timeout=90)
+    with tempfile.TemporaryDirectory() as folder:
+        stills = floating_pip.draw(card, pip, width, height, Path(folder), "pip") if card else []
+        command = ["ffmpeg", "-nostdin", "-v", "error", "-filter_complex_threads", "1",
+                   "-ss", str(seconds), "-i", str(clip), "-i", str(plate)]
+        for still in stills:
+            command += ["-i", str(still)]
+        command += ["-filter_complex", ";".join(filters), "-map", "[out]",
+                    "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1"]
+        result = subprocess.run(command, capture_output=True, timeout=90)
     if result.returncode or not result.stdout:
         raise ValueError("Could not decode composite frame: " + result.stderr.decode(errors="replace")[-500:])
     return {"type": "image", "mimeType": "image/png",

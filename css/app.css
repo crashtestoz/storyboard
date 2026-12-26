@@ -3159,3 +3159,5 @@ textarea.ta-compact {
 .composite-preview { max-width: min(94vw, 1000px); max-height: 92vh; overflow: auto; }
 .composite-preview canvas { display: block; max-width: 100%; max-height: 62vh; width: auto; height: auto; touch-action: none; }
 .composite-preview .preview-actions { margin-block: .75rem; }
+.pip-settings { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
+.pip-settings[hidden] { display: none; }
