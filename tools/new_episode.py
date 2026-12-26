@@ -5,7 +5,8 @@
 
 The presenter, voice, scene description and green start pictures are copied
 from the "source" project (the last finished episode), so every episode
-matches. Each scene needs a title, a dialogue line, an action and a pose;
+matches. Scene 1 is the welcome and takes the voice of the source's scene 1;
+the others take the voice of its scene 2. Each scene needs a title, a dialogue line, an action and a pose;
 "presenter" is lower-right (default) or lower-left.
 """
 import argparse
@@ -47,7 +48,7 @@ def main() -> None:
 
     source = call("GET", "/api/boards/" + urllib.parse.quote(episode["source"]))
     source = source.get("board", source)
-    model = source["shots"][0]
+    model, later = source["shots"][:2]
     made = call("POST", "/api/boards", {"name": episode["name"]})
     slug, board = made["slug"], made["board"]
 
@@ -64,11 +65,11 @@ def main() -> None:
     board.update(characters=cast, sceneDescription=source["sceneDescription"], defaults=copy.deepcopy(source["defaults"]),
                  renderStyle=source["renderStyle"], soundscape=source["soundscape"])
     framing = model["prompt"].split("\n\n")[0]
-    for scene in episode["scenes"]:
+    for number, scene in enumerate(episode["scenes"], 1):
         corner = scene.get("presenter", "lower-right")
         call("POST", f"/api/boards/{slug}/shots", {
             "title": scene["title"], "dialogue": scene["dialogue"], "dialogueSource": "native",
-            "dialogueStyle": model["dialogueStyle"], "characterIds": model["characterIds"], "startRef": pictures[corner],
+            "dialogueStyle": model["dialogueStyle"], "characterIds": (model if number == 1 else later)["characterIds"], "startRef": pictures[corner],
             "resolution": model["resolution"], "frames": model["frames"], "steps": model["steps"], "seed": model["seed"],
             "prompt": scene.get("prompt") or (
                 f"{framing}\n\nPicture-in-picture: Gwen, with platinum silver curls and a classic silver top, {scene['pose']} "
@@ -78,9 +79,11 @@ def main() -> None:
     fresh = fresh.get("board", fresh)
     fresh.update({k: board[k] for k in ("characters", "sceneDescription", "defaults", "renderStyle", "soundscape")})
     saved = call("PUT", f"/api/boards/{slug}", fresh)["board"]
+    voices = {person["id"]: person["voice"]["label"] for person in saved["characters"] if person.get("voice")}
     print(f"Made {slug}")
     for number, shot in enumerate(saved["shots"], 1):
-        print(f"{number}. {shot['title']} | {shot['dialogue']} | {shot['frames']} frames | {shot['startRef']['label']}")
+        print(f"{number}. {shot['title']} | {shot['dialogue']} | {shot['frames']} frames | {shot['startRef']['label']} | "
+              + ", ".join(voices.get(i, "no voice") for i in shot["characterIds"]))
 
 
 if __name__ == "__main__":
