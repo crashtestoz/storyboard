@@ -7,7 +7,17 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import assemble
+from . import assemble, green_key, overlay_fit
+
+
+def _overlay_seconds(plate: Path) -> float:
+    """How long the overlay's picture runs. Not its frame count over its rate:
+    screen recordings leave out frames while nothing moves."""
+    try:
+        return float(assemble._ffprobe("-select_streams", "v:0", "-show_entries", "stream=duration",
+                                       "-of", "csv=p=0", str(plate)).strip().strip(","))
+    except ValueError:      # .webm and .mkv only say it for the whole file
+        return assemble._duration(plate)
 
 
 def render(clip: Path, plate: Path, trim_in: float, args: dict) -> dict:
@@ -22,16 +32,22 @@ def render(clip: Path, plate: Path, trim_in: float, args: dict) -> dict:
     if not re.fullmatch(r"[1-9]\d*x[1-9]\d*", size):
         raise ValueError("Could not read the rendered scene dimensions")
     width, height = map(int, size.split("x"))
-    offset = 0.0
+    timing = ""
     if plate.suffix.lower() in {".mp4", ".mov", ".m4v", ".webm", ".mkv"}:
-        duration = assemble._video_seconds(plate)
-        if duration <= 0:
+        length = round(_overlay_seconds(plate) * assemble.FPS)
+        if length < 1:
             raise ValueError("Could not read overlay video duration")
-        offset = max(0, seconds - trim_in) % duration
+        # Whole frames, as the cut counts them: trims are stored to 4 decimals.
+        ahead = max(0, frame - round(trim_in * assemble.FPS)) % length
+        # Laid on the 24 fps grid like the final cut rather than seeked, so a
+        # slow or uneven overlay (a screen recording) holds its frame between
+        # updates. Never decodes further than the scene is long.
+        timing = (f"setpts=PTS-STARTPTS,fps={assemble.FPS},"
+                  f"tpad=stop_mode=clone:stop=-1,trim=start_frame={ahead},setpts=PTS-STARTPTS,")
     elif plate.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
         raise ValueError("Choose an image or video overlay")
 
-    filters = [f"[1:v]scale={width}:{height},setsar=1,format=rgb24[plate]"]
+    filters = [f"[1:v]{timing}{overlay_fit.filters(width, height)},format=rgb24[plate]"]
     mode = args.get("mode", "green")
     if mode == "inset":
         rect = args.get("inset")
@@ -46,18 +62,12 @@ def render(clip: Path, plate: Path, trim_in: float, args: dict) -> dict:
         filters += [f"[0:v]format=rgb24,crop={w}:{h}:{left}:{top}:exact=1[fg]",
                     f"[plate][fg]overlay={left}:{top}:format=rgb[out]"]
     elif mode == "green":
-        tolerance = args.get("tolerance", 75)
-        if type(tolerance) is not int or not 0 <= tolerance <= 200:
-            raise ValueError("tolerance must be an integer from 0 to 200")
-        alpha = f"255*clip(({205-tolerance}-g(X,Y)+max(r(X,Y),b(X,Y)))/16,0,1)"
-        filters += [f"[0:v]format=gbrap,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{alpha}':i=nearest[fg]",
+        filters += [*green_key.filters("0:v", "fg", args.get("tolerance")),
                     "[plate][fg]overlay=format=rgb[out]"]
     else:
         raise ValueError("mode must be green or inset")
     command = ["ffmpeg", "-nostdin", "-v", "error", "-filter_complex_threads", "1",
                "-ss", str(seconds), "-i", str(clip)]
-    if offset:
-        command += ["-ss", str(offset)]
     command += ["-i", str(plate), "-filter_complex", ";".join(filters), "-map", "[out]",
                 "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1"]
     result = subprocess.run(command, capture_output=True, timeout=90)

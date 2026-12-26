@@ -1,11 +1,42 @@
 "use strict";
 
 // Assembly uses a 24 fps timeline. The last pair is frames, zero-based.
+// Browsers cut times to microseconds and files store lengths in milliseconds, so
+// a time up to 0.05 of a frame (2 ms) short of a frame counts as that frame.
+function cutFrame(seconds) {
+  return Math.max(0, Math.floor(seconds * 24 + 0.05));
+}
+
 function cutTimecode(seconds) {
   if (!Number.isFinite(seconds)) return "—";
-  const frames = Math.max(0, Math.floor(seconds * 24 + 0.00001));
+  const frames = cutFrame(seconds);
   return [Math.floor(frames / 86400), Math.floor(frames / 1440) % 60,
     Math.floor(frames / 24) % 60, frames % 24].map(n => String(n).padStart(2, "0")).join(":");
+}
+
+// The same key as server/green_key.py, which the final cut uses. Change them together.
+const GREEN_TOLERANCE = 125, GREEN_TOLERANCE_MAX = 189;
+function greenToleranceInput(value) {
+  const label = el("label", null, "Green tolerance ");
+  const input = el("input"), shown = el("output");
+  input.type = "range";
+  input.min = "0"; input.max = String(GREEN_TOLERANCE_MAX);
+  input.value = String(value ?? GREEN_TOLERANCE);
+  shown.textContent = input.value;
+  input.addEventListener("input", () => { shown.textContent = input.value; });
+  label.append(input, shown);
+  return {label, input};
+}
+
+// The same fit as server/overlay_fit.py: the whole overlay, centred, on black.
+const OVERLAY_SNAP = 0.02;
+function drawFitted(ctx, plate, width, height) {
+  const w = plate.videoWidth || plate.naturalWidth, h = plate.videoHeight || plate.naturalHeight;
+  const near = Math.abs(w * height / (h * width) - 1) < OVERLAY_SNAP;
+  const zoom = Math[near ? "max" : "min"](width / w, height / h);
+  ctx.fillStyle = "black";
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(plate, (width - w * zoom) / 2, (height - h * zoom) / 2, w * zoom, h * zoom);
 }
 
 const playerClocks = new WeakMap();
@@ -74,11 +105,8 @@ function previewCompositeFrame(player, shot) {
   const file = el("input");
   file.type = "file";
   file.accept = "image/*,video/*";
-  const strength = el("input");
-  strength.type = "range";
-  strength.min = "0"; strength.max = "200"; strength.value = "75";
-  const tolerance = el("label", null, "Green tolerance ");
-  tolerance.appendChild(strength);
+  const {label: tolerance, input: strength} =
+    greenToleranceInput(state.board?.assembly?.globalOverlay?.tolerance);
   const note = el("p", "field-note");
   const canvas = el("canvas");
   canvas.width = source.width; canvas.height = source.height;
@@ -101,7 +129,7 @@ function previewCompositeFrame(player, shot) {
     note.textContent = mode.value === "green" ? "Adjust tolerance to replace green pixels." :
       "Drag across the original frame to select the inset to keep.";
     if (mode.value === "inset" && !inset) return;
-    ctx.drawImage(plate, 0, 0, canvas.width, canvas.height);
+    drawFitted(ctx, plate, canvas.width, canvas.height);
     if (mode.value === "inset") {
       const {x,y,w,h} = inset;
       ctx.drawImage(source, x,y,w,h, x,y,w,h);
@@ -156,8 +184,12 @@ function previewCompositeFrame(player, shot) {
         await new Promise((resolve,reject) => {
           media.onloadeddata = resolve; media.onerror = reject; media.src = url;
         });
-        const offset = Math.max(0, time - (Number(shot.trimIn) || 0)) % media.duration;
-        if (offset > 0) await new Promise((resolve,reject) => {
+        // Whole frames, like server/composite_preview.py. Seek to the middle of the
+        // frame, so rounding in the browser cannot land on the one before.
+        const length = Math.max(1, Math.round(media.duration * 24));
+        const ahead = Math.max(0, cutFrame(time) - Math.round((Number(shot.trimIn) || 0) * 24)) % length;
+        const offset = (ahead + 0.5) / 24;
+        if (ahead > 0) await new Promise((resolve,reject) => {
           media.onseeked = resolve; media.onerror = reject; media.currentTime = offset;
         });
       } else {

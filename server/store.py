@@ -194,6 +194,7 @@ def _collect_media_usages(board: dict[str, Any]) -> dict[str, list[str]]:
     }
 
     _add_usage(usages, (board.get("assembly") or {}).get("backgroundAudio"), "Soundtrack audio file")
+    _add_usage(usages, (board.get("assembly") or {}).get("globalOverlay"), "Global video overlay")
     _add_usage(usages, (board.get("soundtrack") or {}).get("reference"), "Soundtrack reference")
     for i, ref in enumerate(board.get("styleRefs") or [], start=1):
         _add_usage(usages, ref, f"Style reference {i}")

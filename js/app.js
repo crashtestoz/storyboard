@@ -660,6 +660,15 @@ function needBoard({ quiet = false } = {}) {
   return false;
 }
 
+/** Copy the server's board-wide overlay onto the open board. True if it changed. */
+function takeGlobalOverlay(overlay) {
+  if (JSON.stringify(state.board.assembly?.globalOverlay) === JSON.stringify(overlay)) return false;
+  state.board.assembly ||= {};
+  if (overlay) state.board.assembly.globalOverlay = overlay;
+  else delete state.board.assembly.globalOverlay;
+  return true;
+}
+
 async function saveNow() {
   if (!state.slug || !state.board || state.deletingBoard) return;
   clearTimeout(state.saveTimer);
@@ -686,6 +695,8 @@ async function saveNow() {
     // take only what the server actually decided.
     if (state.board === sent) {
       state.board.updatedAt = board.updatedAt;
+      // The overlay is the server's: it may have been set through MCP.
+      if (takeGlobalOverlay(board.assembly?.globalOverlay)) renderPreview();
       state.dirty = false;
       $("#saveState").textContent = "saved";
       const back = takeSwitched(res.switched);
@@ -5755,15 +5766,25 @@ function globalOverlayControl(busy) {
   mode.add(new Option("Replace green screen", "green"));
   mode.value = overlay?.mode || "full";
   mode.setAttribute("aria-label", "Global overlay mode");
+  const tolerance = greenToleranceInput(overlay?.tolerance);
+  tolerance.label.hidden = mode.value !== "green";
+  const settings = () => ({mode: mode.value, tolerance: Number(tolerance.input.value)});
   const note = el("div", "field-note", "Starts at 00:00:00:00. The video plays once over the final cut and keeps the storyboard audio.");
   async function saveOverlay(value) {
-    if (state.slug !== slug || state.board !== board) return;
-    board.assembly ||= {};
-    if (value) board.assembly.globalOverlay = value;
-    else delete board.assembly.globalOverlay;
-    markDirty();
-    await saveNow();
-    if (state.slug === slug) renderPreview();
+    // Board saves leave the overlay alone, so it goes through its own endpoint.
+    group.disabled = true;
+    try {
+      const res = await req("POST", "/api/boards/" + encodeURIComponent(slug) + "/global-overlay",
+        value ? {path: value.path, mode: value.mode, tolerance: value.tolerance} : {remove: true});
+      if (state.slug !== slug || !state.board) return;
+      takeGlobalOverlay(res.globalOverlay || undefined);
+      renderPreview();
+      await saveNow();  // re-answers whether the final video is out of date
+      if (state.slug === slug) renderPreview();
+    } catch (err) {
+      note.textContent = err.message;
+      group.disabled = busy;
+    }
   }
   file.onchange = async () => {
     const selected = file.files[0];
@@ -5774,11 +5795,15 @@ function globalOverlayControl(busy) {
       const ref = await req("POST", "/api/boards/" + encodeURIComponent(slug) + "/overlay-video",
         selected, {"Content-Type": selected.type || "application/octet-stream",
                    "X-Filename": selected.name.replace(/[^\x20-\x7e]/g, "_")});
-      await saveOverlay({...ref, mode: mode.value});
+      await saveOverlay({...ref, ...settings()});
     } catch (err) { note.textContent = err.message; group.disabled = false; }
   };
-  mode.onchange = () => { if (overlay) saveOverlay({...overlay, mode: mode.value}); };
-  group.append(file, mode);
+  mode.onchange = () => {
+    tolerance.label.hidden = mode.value !== "green";
+    if (overlay) saveOverlay({...overlay, ...settings()});
+  };
+  tolerance.input.onchange = () => { if (overlay) saveOverlay({...overlay, ...settings()}); };
+  group.append(file, mode, tolerance.label);
   if (overlay) {
     const remove = el("button", "btn btn-sm", "Remove overlay");
     remove.type = "button";

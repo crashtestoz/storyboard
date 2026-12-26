@@ -341,7 +341,7 @@ def t_set_global_overlay(args: dict[str, Any]) -> Any:
                       headers={"Content-Length": str(os.fstat(video.fileno()).st_size),
                                "X-Filename": path.name.encode("ascii", "replace").decode("ascii")})
         stored = ref["path"]
-    return api("POST", prefix + "/global-overlay", body={"mode": mode, "path": stored})
+    return api("POST", prefix + "/global-overlay", body={"mode": mode, "path": stored, "tolerance": args.get("tolerance")})
 
 
 def t_remove_global_overlay(args: dict[str, Any]) -> Any:
@@ -408,7 +408,8 @@ TOOLS: list[dict[str, Any]] = [
             "Save (overwrite) a storyboard's full JSON — the same call the UI makes on every "
             "edit. Use sbv_get_board first, edit the object, then save it back; this is how "
             "every board field (scene description, defaults, characters, shots, sound, etc.) "
-            "is changed, not through separate per-field endpoints."
+            "is changed, not through separate per-field endpoints. The exception is "
+            "assembly.globalOverlay: use sbv_set_global_overlay or sbv_remove_global_overlay."
         ),
         "inputSchema": {
             "type": "object",
@@ -621,6 +622,8 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "slug": {"type": "string"},
                 "mode": {"type": "string", "enum": ["full", "green"], "default": "full"},
+                "tolerance": {"type": "integer", "minimum": 0, "maximum": 189, "default": 125,
+                              "description": "Green mode only. Higher removes more shades of green; matches sbv_preview_composite."},
                 "file_path": {"type": "string", "description": "Absolute video path on the MCP host to upload."},
                 "overlay_path": {"type": "string", "description": "Existing video path relative to the Storyboard data folder."},
             },
@@ -651,7 +654,8 @@ TOOLS: list[dict[str, Any]] = [
                 "overlay_path": {"type": "string", "description": "Path relative to the Storyboard data directory, e.g. from sbv_upload_ref. Defaults to the scene's first reference image."},
                 "frame": {"type": "integer", "minimum": 0, "default": 0, "description": "Zero-based 24 fps frame from the untrimmed scene start."},
                 "mode": {"enum": ["green", "inset"], "default": "green", "type": "string"},
-                "tolerance": {"type": "integer", "minimum": 0, "maximum": 200, "default": 75},
+                "tolerance": {"type": "integer", "minimum": 0, "maximum": 189,
+                              "description": "Defaults to the board's saved global overlay tolerance, or 125."},
                 "inset": {"type": "array", "minItems": 4, "maxItems": 4,
                           "items": {"type": "number", "minimum": 0, "maximum": 1},
                           "description": "Required in inset mode: [left, top, width, height] as fractions of the frame."},

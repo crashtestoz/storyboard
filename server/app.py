@@ -91,7 +91,7 @@ from typing import Any
 from . import assemble as assembly
 from . import upscale as upscaling
 from . import archive as archiving
-from . import project_files, scene_versions, video_filters
+from . import green_key, project_files, scene_versions, video_filters
 from .backends.base import Backend
 from .orchestrator import Orchestrator
 from .render_record import ensure_render_record
@@ -167,6 +167,19 @@ def _keep_server_render_state(board: dict, current: dict) -> None:
                 shot[key] = server[key]
             else:
                 shot.pop(key, None)
+
+
+def _keep_global_overlay(board: dict, current: dict) -> None:
+    """Hold the board-wide video overlay as the server has it, over a page save.
+
+    It is set and removed only through the global-overlay endpoint, which the
+    page and MCP share, so a tab opened before the change cannot undo it.
+    """
+    overlay = (current.get("assembly") or {}).get("globalOverlay")
+    if overlay:
+        board["assembly"] = {**(board.get("assembly") or {}), "globalOverlay": overlay}
+    elif board.get("assembly"):
+        board["assembly"].pop("globalOverlay", None)
 
 
 def _keep_locked_shots(board: dict, current: dict) -> None:
@@ -705,6 +718,7 @@ class Handler(BaseHTTPRequestHandler):
         # does so while the page keeps autosaving its own copy of the board.
         board["soundtrackRender"] = current.get("soundtrackRender")
         _keep_server_render_state(board, current)
+        _keep_global_overlay(board, current)
         _keep_locked_shots(board, current)
         from .scene_arrange import detached_by
         detached = detached_by(self.ctx.store, slug, current, board)
@@ -953,6 +967,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Choose an existing Storyboard video")
                 rel = path.relative_to(ctx.data_dir.resolve()).as_posix()
                 overlay = {"path": rel, "url": "/media/" + rel, "label": path.name, "mode": mode}
+                if mode == "green":
+                    overlay["tolerance"] = green_key.tolerance(args.get("tolerance"))
             with scene_versions.LOCK:
                 board = ctx.store.load(slug)
                 settings = board.setdefault("assembly", {})
@@ -982,6 +998,9 @@ class Handler(BaseHTTPRequestHandler):
             plate = self._resolve_within(ctx.data_dir, rel)
             if plate is None or not plate.is_file():
                 return self._err(404, "Supply an uploaded image or video overlay_path")
+            saved = (board.get("assembly") or {}).get("globalOverlay") or {}
+            if args.get("tolerance") is None:
+                args["tolerance"] = saved.get("tolerance")
             return self._send_json(render(clip, plate, float(shot.get("trimIn") or 0), args))
 
         if path == "/api/boards":
