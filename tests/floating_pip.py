@@ -118,6 +118,15 @@ class FloatingBox(unittest.TestCase):
         _, result = self.cut(self.right, self.clip("tail", GREEN, (300, 120, 180, 152), frames=36), plate=self.plate, pip=True)
         self.assertEqual(sum("overlay ends" in line for line in result.log), 1)
 
+    def test_overlay_as_long_as_the_cut_covers_its_last_frame(self):
+        scene = self.clip("scene", GREEN, (300, 120, 180, 152), frames=28)
+        for scenes in (1, 2, 4, 7):
+            plate = self.clip(f"plate{scenes}", RED, None, frames=28 * scenes)
+            for pip in (True, None):
+                out, _ = self.cut(*[scene] * scenes, plate=plate, pip=pip)
+                for n in (28 * scenes - 2, 28 * scenes - 1):
+                    self.assertEqual(self.colour(self.frame(out, n), 20, 20), "red", (scenes, pip, n))
+
     def test_off_leaves_the_box_where_it_was(self):
         raw = self.frame(self.cut(self.right)[0], 12)
         self.assertEqual((self.colour(raw, 478, 270), self.colour(raw, 20, 20)), ("blue", "red"))

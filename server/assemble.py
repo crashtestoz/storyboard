@@ -799,6 +799,13 @@ def _seconds(value, label):
     return value
 
 
+def _until(ends: float, fps: int) -> str:
+    """The overlay filter, showing the overlay until *ends*. Timed rather than left
+    to the end of its stream: rounding could end that one frame early, which left
+    the last frame of the cut on bare green."""
+    return f"overlay=eof_action=repeat:enable='lt(t,{ends - 0.5 / fps:.6f})'"
+
+
 def _floating_boxes(clips, timings, inputs: dict, overlay: dict, pip: dict, plate: str, width: int, height: int,
                     fps: int, first: int, out: Path, res: AssemblyResult) -> tuple[list[str], list[Path]]:
     """Filters from [v] and [replacement] to [composite] that show each scene's
@@ -834,7 +841,7 @@ def _floating_boxes(clips, timings, inputs: dict, overlay: dict, pip: dict, plat
             res.log.append(f"[INFO] {clips[i][0]}: no box on green found, so it keeps the ordinary green-screen key")
     taps = ["original", *(["keysource"] if plain else []), *(f"pip_from{n}" for n in range(len(groups)))]
     chain = [f"[v]split={len(taps)}" + "".join(f"[{t}]" for t in taps),
-             "[original][replacement]overlay=eof_action=pass:repeatlast=0[pip_base]"]
+             f"[original][replacement]{_until(ends, fps)}[pip_base]"]
     base = "pip_base"
     if plain:
         chain += [*green_key.filters("keysource", "foreground", green),
@@ -1092,6 +1099,7 @@ def assemble(
         argv += ["-i", overlay_path]
         filters.append(f"[{overlay_index}:v]setpts=PTS-STARTPTS,fps={fps},"
                        f"{overlay_fit.filters(width, height)}[replacement]")
+        shown = _until(overlay_seconds(Path(overlay_path)), fps)
         pip = floating_pip.settings(options["globalOverlay"].get("pip"))
         if options["globalOverlay"].get("mode") == "green" and pip:
             try:
@@ -1110,10 +1118,10 @@ def assemble(
             filters.extend(["[v]split[original][keysource]",
                             *green_key.filters("keysource", "foreground",
                                                options["globalOverlay"].get("tolerance")),
-                            "[original][replacement]overlay=eof_action=pass:repeatlast=0[backdrop]",
+                            f"[original][replacement]{shown}[backdrop]",
                             "[backdrop][foreground]overlay=shortest=1[composite]"])
         else:
-            filters.append("[v][replacement]overlay=eof_action=pass:repeatlast=0[composite]")
+            filters.append(f"[v][replacement]{shown}[composite]")
         video_out = "[composite]"
     if title_input is not None or export != (width, height):
         filters.append(title_overlay.video_filter(video_out[1:-1], "vout", (width, height), export, title_input))
