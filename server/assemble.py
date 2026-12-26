@@ -521,6 +521,17 @@ def board_options(board: dict, project_dir: Path, data_dir: Path) -> dict:
         # 1080p / 2K / 4K export from a 768p board; supersedes upscale1080.
         options["exportShort"] = up["short"]
         options["upscaleVersion"] = up
+    options.pop("globalOverlayPath", None)
+    overlay = options.get("globalOverlay")
+    if overlay:
+        if not isinstance(overlay, dict) or overlay.get("mode", "full") not in ("green", "full"):
+            raise ValueError("Choose full frame or green screen for the global overlay")
+        path = (data_dir / str(overlay.get("path") or "")).resolve()
+        if not path.is_relative_to(data_dir.resolve()) or not path.is_file():
+            raise ValueError("Global overlay video is missing from the projects folder")
+        if path.suffix.lower() not in {".mp4", ".mov", ".m4v", ".webm", ".mkv"}:
+            raise ValueError("Choose a video file for the global overlay")
+        options["globalOverlayPath"] = str(path)
     options["trims"] = clip_trims(board, project_dir)
     options["fades"] = clip_fades(board, project_dir)
     options["pictureOnlyFades"] = [
@@ -1013,8 +1024,23 @@ def assemble(
                            + f"amix=inputs={len(labels) + 1}:duration=first:normalize=0,"
                            "alimiter=limit=0.95:latency=1[afx]")
             audio_out = "[afx]"
+    if overlay_path := options.get("globalOverlayPath"):
+        overlay_index = next_input if effects else len(clips) + int(bool(background)) + int(title_input is not None)
+        argv += ["-i", overlay_path]
+        filters.append(f"[{overlay_index}:v]setpts=PTS-STARTPTS,fps={fps},"
+                       f"scale={width}:{height},setsar=1[replacement]")
+        if options["globalOverlay"].get("mode") == "green":
+            # Put the replacement behind the keyed foreground. Passing the original
+            # through the base layer restores the shot when the replacement ends.
+            filters.extend(["[v]split[original][keysource]",
+                            "[keysource]format=rgba,colorkey=0x00ff00:0.25:0.06[foreground]",
+                            "[original][replacement]overlay=eof_action=pass:repeatlast=0[backdrop]",
+                            "[backdrop][foreground]overlay=shortest=1[composite]"])
+        else:
+            filters.append("[v][replacement]overlay=eof_action=pass:repeatlast=0[composite]")
+        video_out = "[composite]"
     if title_input is not None or export != (width, height):
-        filters.append(title_overlay.video_filter("v", "vout", (width, height), export, title_input))
+        filters.append(title_overlay.video_filter(video_out[1:-1], "vout", (width, height), export, title_input))
         video_out = "[vout]"
     # Apply texture on export pixels, after the per-scene upscales and final resize.
     if picture_filter := options.get("pictureFilterChain"):

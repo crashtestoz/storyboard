@@ -939,6 +939,51 @@ class Handler(BaseHTTPRequestHandler):
     def _api_post(self, path: str) -> None:
         ctx = self.ctx
 
+        overlay_settings = re.fullmatch(r"/api/boards/([^/]+)/global-overlay", path)
+        if overlay_settings:
+            slug = overlay_settings.group(1)
+            args = self._read_json() or {}
+            overlay = None
+            if args.get("remove") is not True:
+                mode = args.get("mode", "full")
+                if mode not in ("full", "green"):
+                    raise ValueError("Global overlay mode must be full or green")
+                path = self._resolve_within(ctx.data_dir, args.get("path") or "")
+                if path is None or not path.is_file() or path.suffix.lower() not in {".mp4", ".mov", ".m4v", ".webm", ".mkv"}:
+                    raise ValueError("Choose an existing Storyboard video")
+                rel = path.relative_to(ctx.data_dir.resolve()).as_posix()
+                overlay = {"path": rel, "url": "/media/" + rel, "label": path.name, "mode": mode}
+            with scene_versions.LOCK:
+                board = ctx.store.load(slug)
+                settings = board.setdefault("assembly", {})
+                if overlay is None:
+                    settings.pop("globalOverlay", None)
+                else:
+                    settings["globalOverlay"] = overlay
+                ctx.store.save(slug, board)
+            return self._send_json({"globalOverlay": overlay})
+
+        preview = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/composite-preview", path)
+        if preview:
+            from .composite_preview import render
+            slug, shot_id = preview.groups()
+            board = ctx.store.load(slug)
+            args = self._read_json() or {}
+            for number, shot in enumerate(board["shots"], 1):
+                if shot["id"] == urllib.parse.unquote(shot_id):
+                    break
+            else:
+                return self._err(404, "Unknown shot")
+            clip = assembly.shot_clip(ctx.store.project_dir(slug) / "shots" / f"{number:02d}", shot)
+            if clip is None:
+                return self._err(404, "Render the scene before previewing an overlay")
+            rel = args.get("overlay_path") or next(
+                (r["path"] for r in shot.get("referenceImages", []) if r.get("path")), "")
+            plate = self._resolve_within(ctx.data_dir, rel)
+            if plate is None or not plate.is_file():
+                return self._err(404, "Supply an uploaded image or video overlay_path")
+            return self._send_json(render(clip, plate, float(shot.get("trimIn") or 0), args))
+
         if path == "/api/boards":
             payload = self._read_json()
             if payload.get("board"):
@@ -1018,9 +1063,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(409, str(exc))
             return self._send_json(done, 201)
 
-        m = re.fullmatch(r"/api/boards/([^/]+)/refs", path)
+        m = re.fullmatch(r"/api/boards/([^/]+)/(refs|overlay-video)", path)
         if m:
-            return self._upload_ref(m.group(1))
+            return self._upload_ref(m.group(1), overlay=m.group(2) == "overlay-video")
 
         m = re.fullmatch(r"/api/boards/([^/]+)/refs/adopt", path)
         if m:
@@ -2289,7 +2334,7 @@ class Handler(BaseHTTPRequestHandler):
         result = generate_take(self.ctx, slug, shot_id, self._read_json() or {})
         return self._send_json(result, 409 if result.get("error") else 200)
 
-    def _upload_ref(self, slug: str) -> None:
+    def _upload_ref(self, slug: str, *, overlay: bool = False) -> None:
         """Raw-body reference media upload; the filename comes from a header.
 
         Raw body rather than multipart because the stdlib has no multipart
@@ -2312,21 +2357,35 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             raise ValueError("empty upload")
-        if length > MAX_UPLOAD:
+        if overlay and not ALLOWED_EXTENSIONS[ext].startswith("video/"):
+            raise ValueError("Choose a video for the global overlay")
+        if length > MAX_UPLOAD and not overlay:
             raise ValueError("file too large (32 MB limit)")
 
         stem = SAFE_NAME.sub("_", Path(raw_name).stem)[:48] or "ref"
 
         refs = self.ctx.store.refs_dir(slug)
         refs.mkdir(parents=True, exist_ok=True)
-        dest = refs / f"{stem}{ext}"
-        n = 2
-        while dest.exists():
-            dest = refs / f"{stem}-{n}{ext}"
-            n += 1
-        dest.write_bytes(self.rfile.read(length))
+        import tempfile
+        with tempfile.NamedTemporaryFile(dir=refs) as tmp:
+            remaining = length
+            while remaining:
+                chunk = self.rfile.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    raise ValueError("Upload ended before the file was complete")
+                tmp.write(chunk)
+                remaining -= len(chunk)
+            tmp.flush()
+            n = 1
+            while True:
+                dest = refs / (f"{stem}{ext}" if n == 1 else f"{stem}-{n}{ext}")
+                try:
+                    os.link(tmp.name, dest)
+                    break
+                except FileExistsError:
+                    n += 1
 
-        rel = dest.relative_to(self.ctx.data_dir)
+        rel = dest.resolve().relative_to(self.ctx.data_dir.resolve())
         return self._send_json(
             {
                 # stored relative to the data directory, which keeps a

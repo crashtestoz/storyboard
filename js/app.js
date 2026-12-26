@@ -5740,6 +5740,55 @@ function renderYouTubeExportSettings() {
    rather than in the per-shot preview. Its whole job is to be visibly absent
    when it has not been built: a folder of clips and no video is the failure
    this panel exists to make obvious. */
+function globalOverlayControl(busy) {
+  const board = state.board, slug = state.slug;
+  const overlay = board.assembly?.globalOverlay;
+  const group = el("fieldset", "cut-settings-group");
+  group.disabled = busy;
+  group.appendChild(el("legend", null, "Global video overlay"));
+  const file = el("input");
+  file.type = "file";
+  file.accept = ".mp4,.mov,.m4v,.webm,.mkv";
+  file.setAttribute("aria-label", "Global overlay video file");
+  const mode = el("select");
+  mode.add(new Option("Replace full frame", "full"));
+  mode.add(new Option("Replace green screen", "green"));
+  mode.value = overlay?.mode || "full";
+  mode.setAttribute("aria-label", "Global overlay mode");
+  const note = el("div", "field-note", "Starts at 00:00:00:00. The video plays once over the final cut and keeps the storyboard audio.");
+  async function saveOverlay(value) {
+    if (state.slug !== slug || state.board !== board) return;
+    board.assembly ||= {};
+    if (value) board.assembly.globalOverlay = value;
+    else delete board.assembly.globalOverlay;
+    markDirty();
+    await saveNow();
+    if (state.slug === slug) renderPreview();
+  }
+  file.onchange = async () => {
+    const selected = file.files[0];
+    if (!selected) return;
+    group.disabled = true;
+    note.textContent = "Uploading overlay video…";
+    try {
+      const ref = await req("POST", "/api/boards/" + encodeURIComponent(slug) + "/overlay-video",
+        selected, {"Content-Type": selected.type || "application/octet-stream",
+                   "X-Filename": selected.name.replace(/[^\x20-\x7e]/g, "_")});
+      await saveOverlay({...ref, mode: mode.value});
+    } catch (err) { note.textContent = err.message; group.disabled = false; }
+  };
+  mode.onchange = () => { if (overlay) saveOverlay({...overlay, mode: mode.value}); };
+  group.append(file, mode);
+  if (overlay) {
+    const remove = el("button", "btn btn-sm", "Remove overlay");
+    remove.type = "button";
+    remove.onclick = () => saveOverlay(null);
+    group.append(el("span", "final-meta", overlay.label || overlay.path), remove);
+  }
+  group.appendChild(note);
+  return group;
+}
+
 function renderCutSettings(host, busy) {
   // A card like the others on this tab, closed until its heading is clicked.
   const details = el("details", "panel cut-settings");
@@ -5898,7 +5947,7 @@ function renderFinal(host = $("#preview .final-video-content")) {
     }
   }
 
-  host.appendChild(cutTimingSheet(state.slug));
+  host.append(globalOverlayControl(busy), cutTimingSheet(state.slug));
 
   const silent = shots().filter((raw) => !!dialogueWhy(raw.id));
   if (silent.length) {
