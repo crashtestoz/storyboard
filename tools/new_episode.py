@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Make a tutorial episode's project from a short JSON file. Nothing is rendered.
+
+    python3 tools/new_episode.py episode.json --server http://localhost:9877
+
+The presenter, voice, scene description and green start pictures are copied
+from the "source" project (the last finished episode), so every episode
+matches. Each scene needs a title, a dialogue line, an action and a pose;
+"presenter" is lower-right (default) or lower-left.
+"""
+import argparse
+import copy
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+
+MAX_WORDS = 11          # fits a slow, clear line in 124 frames (5.2 s)
+START = {"lower-right": "green-gwen.png", "lower-left": "green-gwen-left.png"}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("episode")
+    parser.add_argument("--server", default="http://localhost:9877")
+    args = parser.parse_args()
+
+    def call(method, path, body=None):
+        request = urllib.request.Request(args.server.rstrip("/") + path, method=method,
+                                         data=None if body is None else json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json"})
+        try:
+            return json.load(urllib.request.urlopen(request, timeout=60))
+        except urllib.error.HTTPError as exc:
+            raise SystemExit(f"{method} {path} failed: {exc.read().decode()[:300]}")
+
+    with open(args.episode) as file:
+        episode = json.load(file)
+    for number, scene in enumerate(episode["scenes"], 1):
+        count = len(scene["dialogue"].split())
+        if count > MAX_WORDS:
+            raise SystemExit(f"Scene {number} has {count} words. Use {MAX_WORDS} or fewer, or split the scene")
+        if scene.get("presenter", "lower-right") not in START:
+            raise SystemExit(f"Scene {number}: presenter must be lower-right or lower-left")
+    if any(b["name"] == episode["name"] for b in call("GET", "/api/boards")["boards"]):
+        raise SystemExit(f"A project called {episode['name']!r} already exists. Nothing was changed")
+
+    source = call("GET", "/api/boards/" + urllib.parse.quote(episode["source"]))
+    source = source.get("board", source)
+    model = source["shots"][0]
+    made = call("POST", "/api/boards", {"name": episode["name"]})
+    slug, board = made["slug"], made["board"]
+
+    def bring(name):
+        ref = call("POST", f"/api/boards/{slug}/refs/adopt", {"path": f"{episode['source']}/refs/{name}"})
+        return {"kind": "upload", "path": ref["path"], "url": ref["url"], "label": name}
+
+    pictures = {corner: bring(name) for corner, name in START.items()}
+    cast = copy.deepcopy(source["characters"])
+    for person in cast:
+        for part in ("image", "voice"):
+            if person.get(part):
+                person[part].update(bring(person[part]["path"].rsplit("/", 1)[1]))
+    board.update(characters=cast, sceneDescription=source["sceneDescription"], defaults=copy.deepcopy(source["defaults"]),
+                 renderStyle=source["renderStyle"], soundscape=source["soundscape"])
+    framing = model["prompt"].split("\n\n")[0]
+    for scene in episode["scenes"]:
+        corner = scene.get("presenter", "lower-right")
+        call("POST", f"/api/boards/{slug}/shots", {
+            "title": scene["title"], "dialogue": scene["dialogue"], "dialogueSource": "native",
+            "dialogueStyle": model["dialogueStyle"], "characterIds": model["characterIds"], "startRef": pictures[corner],
+            "resolution": model["resolution"], "frames": model["frames"], "steps": model["steps"], "seed": model["seed"],
+            "prompt": scene.get("prompt") or (
+                f"{framing}\n\nPicture-in-picture: Gwen, with platinum silver curls and a classic silver top, {scene['pose']} "
+                "Her shoulders stay toward the desk and one hand rests on the mouse. Her room keeps its natural warm light "
+                f"and colours.\n\nAction: {scene['action']} All movement stays inside the inset.")})
+    fresh = call("GET", f"/api/boards/{slug}")
+    fresh = fresh.get("board", fresh)
+    fresh.update({k: board[k] for k in ("characters", "sceneDescription", "defaults", "renderStyle", "soundscape")})
+    saved = call("PUT", f"/api/boards/{slug}", fresh)["board"]
+    print(f"Made {slug}")
+    for number, shot in enumerate(saved["shots"], 1):
+        print(f"{number}. {shot['title']} | {shot['dialogue']} | {shot['frames']} frames | {shot['startRef']['label']}")
+
+
+if __name__ == "__main__":
+    main()
