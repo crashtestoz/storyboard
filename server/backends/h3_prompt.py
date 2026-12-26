@@ -100,7 +100,9 @@ def build(shot: dict, project: dict) -> str:
     from . import vpipe_backend as vb
 
     bindings = vb._reference_bindings(shot, project, "ref2va")
-    token_of = {_ref_key(e["ref"]): e["token"] for e in bindings}
+    token_of: dict[str, str] = {}
+    for e in bindings:
+        token_of.setdefault(_ref_key(e["ref"]), e["token"])
 
     def token(ref: Any) -> str:
         return token_of.get(_ref_key(ref), "")
@@ -108,7 +110,8 @@ def build(shot: dict, project: dict) -> str:
     cast = vb._shot_characters(shot, project)
     start, end = shot.get("startRef"), shot.get("endRef")
     start_token = token(start) if start else ""
-    end_token = token(end) if end else ""
+    # The End frame has its own entry even when it is the Start frame's picture.
+    end_token = next((e["token"] for e in bindings if e["name"].split(" / ")[0] == "End frame"), "") if end else ""
     chained = isinstance(start, dict) and start.get("kind") == "chain"
 
     # ---- subjects: cast with a portrait, then the shot's own references

@@ -2129,11 +2129,11 @@ def _ref2va_references(
     sounds: list[str] = []
     videos: list[str] = []
 
-    def add_image(ref: Any) -> None:
+    def add_image(ref: Any, again: bool = False) -> None:
         src = _ref_source(ref, paths)
         if sketch and src:
             src = _sketchify_ref(src, paths.abs_dir / "sketch-refs")
-        if src and src not in images and len(images) < 9:
+        if src and (again or src not in images) and len(images) < 9:
             images.append(src)
 
     def add_sound(ref: Any) -> None:
@@ -2148,7 +2148,7 @@ def _ref2va_references(
             if src and src not in videos:
                 videos.append(src)
         else:
-            add_image(entry["ref"])
+            add_image(entry["ref"], again=entry["name"] == "End frame")
 
     # Only the character who actually speaks this shot's line — every other
     # cast member's voice clip would just be a second, unlabelled candidate
@@ -2241,9 +2241,22 @@ def _reference_bindings(shot: dict, project: dict, model: str) -> list[dict]:
         if not key:
             continue
         tag = (data.get("tag") or "").strip().lstrip("@")
+        # A shot that ends on the picture it starts from sends it twice, once
+        # as each frame. Merged into one, H3 was never told how the shot ends.
+        both_ends = name == "End frame" and key in seen
+        if both_ends:
+            first = result[0]       # the Start frame, which keeps the picture's one tag
+            if tag and first["tag"] not in ("", tag):
+                raise ValueError("Use one reference entry per tagged image")
+            if tag and not first["tag"]:
+                if not re.fullmatch(r"[A-Za-z0-9_-]+", tag):
+                    raise ValueError(f"Reference tags must be unique letters, digits, hyphens or underscores: @{tag}")
+                first["tag"] = tag
+                tags.add(tag)
+            tag = ""
         if tag and (not re.fullmatch(r"[A-Za-z0-9_-]+", tag) or tag in tags):
             raise ValueError(f"Reference tags must be unique letters, digits, hyphens or underscores: @{tag}")
-        if key in seen:
+        if key in seen and not both_ends:
             existing = next(entry for entry in result if entry["token"] == seen[key])
             existing["name"] += " / " + name
             existing["role"] += "; " + (data.get("role") or role)
@@ -2267,7 +2280,7 @@ def _reference_bindings(shot: dict, project: dict, model: str) -> list[dict]:
             raise ValueError(f"Ref2VA accepts at most {limit} unique {kind.lower()} references; remove unused references")
         counts[kind] += 1
         token = f"<{kind} {counts[kind]}>"
-        seen[key] = token
+        seen.setdefault(key, token)
         if tag:
             tags.add(tag)
         result.append(dict(ref=ref, token=token, tag=tag, name=name,

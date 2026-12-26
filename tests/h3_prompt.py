@@ -12,13 +12,16 @@ Run:  python3 tests/h3_prompt.py
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from server.backends import h3_prompt                              # noqa: E402
+from server.backends import h3_prompt, vpipe_backend               # noqa: E402
 from server.backends.vpipe_backend import _resolved_prompt         # noqa: E402
 
 SECTIONS = ["subject_definitions:", "summary:", "retention_analysis:",
@@ -144,6 +147,21 @@ class References(unittest.TestCase):
         self.assertIn("<Picture 1> ([Shot 1] first frame): fully_preserved", text)
         self.assertIn("[Shot 1] The shot begins from <Picture 1>", text)
         self.assertIn("<Subject 1> is Elias, the character shown in <Picture 2>", text)
+
+    def test_shot_can_end_on_the_picture_it_starts_from(self):
+        for tag in ({}, {"tag": "desk"}):
+            b, s = board(startRef={"path": "refs/a.png", **tag}, endRef={"path": "refs/a.png", **tag})
+            text = ir(b, s)
+            self.assertIn("<Picture 1> is the first frame of [Shot 1]", text)
+            self.assertIn("<Picture 2> is the last frame of [Shot 1]", text)
+            self.assertIn("The shot ends on <Picture 2>.", text)
+            self.assertIn("shown in <Picture 3>", text)
+            with tempfile.TemporaryDirectory() as tmp:
+                paths = SimpleNamespace(data_dir=Path(tmp), abs_dir=Path(tmp))
+                with mock.patch.object(vpipe_backend, "_ref_source", lambda ref, _: ref["path"]):
+                    images = vpipe_backend._ref2va_references(s, b, paths, include_audio_refs=False)
+            self.assertEqual(images[:2], ["refs/a.png"] * 2)
+            self.assertEqual(len(images), len(vpipe_backend._reference_bindings(s, b, "ref2va")))
 
     def test_tagged_reference_is_a_subject(self):
         ref = {"path": "b/refs/visor.png", "tag": "vr-headset", "role": "object appearance"}
