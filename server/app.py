@@ -140,7 +140,7 @@ SERVER_CONFIG_NAME = "server-config.json"
 SERVER_RENDER_FIELDS = (
     "status", "reason", "progress", "runtimeSeconds", "outputs", "validation",
     "thumb", "logUrl", "renderedAs", "renderFingerprint", "renderedDialogueSource", "renderedWith",
-    "stills", "recreationMask", "upscaled", "renderedOptions", "heldVersion", "clipStatus",
+    "stills", "recreationMask", "upscaled", "renderedOptions", "heldVersion", "clipStatus", "dubUrl", "dubAppliedMode",
 )
 
 
@@ -167,6 +167,11 @@ def _keep_server_render_state(board: dict, current: dict) -> None:
                 shot[key] = server[key]
             else:
                 shot.pop(key, None)
+        # Capture legacy provenance while the old project model is still known.
+        if (server.get("outputs") and not shot.get("renderedOptions")
+                and (board.get("defaults") or {}).get("model") != (current.get("defaults") or {}).get("model")
+                and server.get("renderFingerprint") == render_fingerprint(server, current)):
+            shot["renderedOptions"] = scene_versions.options_of(server, current)
 
 
 def _keep_global_overlay(board: dict, current: dict) -> None:
@@ -710,6 +715,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _save_from_page(self, slug: str, board: dict) -> dict:
         """Save the page's copy of a board, keeping what only the server owns."""
+        with scene_versions.LOCK:
+            return self._merge_page_save(slug, board)
+
+    def _merge_page_save(self, slug: str, board: dict) -> dict:
         # A stale browser tab must not recreate a deleted storyboard.
         current = self.ctx.store.load(slug)
         if current.get("externalEditRevision") and board.get("externalEditRevision") != current["externalEditRevision"]:

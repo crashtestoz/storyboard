@@ -32,7 +32,10 @@ class WithRecreationAdapters(Backend):
         return self.inner.health()
 
     def capabilities(self):
-        return self.inner.capabilities()
+        models = self.inner.capabilities()
+        if self.inner.id == "h3c":
+            models.append(self.vpipe.capability("ltx-2.5"))
+        return models
 
     def recreation_adapters(self):
         return [{'id':key,'label':label,'available':key == 'source' or (Path(self.adapters.get(key,'')).is_file() and self.vpipe.binary.is_file())}
@@ -43,8 +46,13 @@ class WithRecreationAdapters(Backend):
                     and self.vpipe.binary.is_file())
 
     def prepare(self, shot, project, paths):
+        model, _ = _effective_video_model(shot, project)
+        if self.inner.id == "h3c" and model == "ltx-2.5":
+            spec = self.vpipe.prepare(shot, project, paths)
+            spec.payload["engine"] = "vpipe"
+            return spec
         choice = shot.get('recreationAdapter') if enabled(project) else ''
-        if not choice or _effective_video_model(shot,project)[0] != 'ref2va':
+        if not choice or model != 'ref2va':
             return self.inner.prepare(shot,project,paths)
         if choice not in LABELS:
             raise ValueError('Unknown video replacement adapter')
@@ -203,7 +211,7 @@ class WithRecreationAdapters(Backend):
     def run(self, spec, on_event, should_cancel):
         if spec.payload.get('_sourceCopy'):
             return run_source_copy(spec,on_event,should_cancel)
-        backend = self.vpipe if spec.payload.get('_recreationRoute') else self.inner
+        backend = self.vpipe if spec.payload.get('engine') == 'vpipe' else self.inner
         remaining=spec.payload.get('_remainingIdentityPasses') or []
         total=len(remaining)+1
         def pass_events(number):
@@ -265,7 +273,7 @@ class WithRecreationAdapters(Backend):
                 checked.checks.append(Check('source frames',False,'Could not read source output'))
                 checked.verdict,checked.reason='failed','Could not validate the copied source clip'
             return checked
-        backend = self.vpipe if spec.payload.get('_recreationRoute') else self.inner
+        backend = self.vpipe if spec.payload.get('engine') == 'vpipe' else self.inner
         return backend.validate(spec,result)
 
     def cancel(self):

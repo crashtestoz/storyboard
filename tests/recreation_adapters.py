@@ -32,6 +32,16 @@ class AdapterRouting(unittest.TestCase):
         self.assertTrue(spec.payload['_recreationRoute']);self.assertEqual(spec.payload['engine'],'vpipe')
         self.inner.prepare.assert_not_called();self.router.run(spec,None,None);self.video.run.assert_called_once()
         self.router.validate(spec,None);self.video.validate.assert_called_once()
+    def test_project_ltx_selection_uses_vpipe_on_h3c(self):
+        self.board.update(videoRecreation=False, defaults={"model": "ltx-2.5"})
+        spec = self.router.prepare(self.shot, self.board, self.paths)
+        self.assertEqual(spec.payload["engine"], "vpipe")
+        self.router.run(spec, None, None)
+        self.router.validate(spec, None)
+        self.video.run.assert_called_once()
+        self.video.validate.assert_called_once()
+        self.inner.prepare.assert_not_called()
+
     def test_head_swap_wires_aligned_guide_and_trigger(self):
         self.shot['recreationAdapter']='head-swap'
         with patch('server.backends.recreation_backend.prepare_guide') as guide:

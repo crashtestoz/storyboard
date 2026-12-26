@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote
 
-from .store import Store, artifact_filename, chain_frame_limit, last_saved_frame, render_fingerprint, half_turbo_draft
+from .store import Store, artifact_filename, chain_frame_limit, last_saved_frame, render_fingerprint, half_turbo_draft, effective_steps, matches_ltx_steps
 
 VERSIONS_DIR = "scene-versions"
 RECORD = "version.json"
@@ -66,7 +66,7 @@ def options_of(shot: dict[str, Any], board: dict[str, Any]) -> dict[str, Any]:
              for key in ("startRef", "endRef")
              if isinstance(shot.get(key), dict) and shot[key].get("kind") == "chain"}
     return {"resolution": defaults.get("resolution") or shot.get("resolution") or "",
-            "steps": int(shot.get("steps") or 0), "seed": int(shot.get("seed") or 0),
+            "steps": effective_steps(shot, board), "seed": int(shot.get("seed") or 0),
             "draft": bool(defaults.get("draft")),
             "halfTurbo": half_turbo_draft(shot, board),
             "sketch": bool(defaults.get("draft")) and bool(defaults.get("sketch")),
@@ -81,9 +81,20 @@ def _fingerprint_with(shot: dict[str, Any], board: dict[str, Any], options: dict
         if isinstance(shot.get(key), dict) and shot[key].get("kind") == "chain":
             shot[key] = {k: v for k, v in {**shot[key], **frame}.items() if v is not None}
     board = {**board, "defaults": {**(board.get("defaults") or {}), "resolution": options.get("resolution"),
-                                   "halfTurbo": options.get("halfTurbo", False),
+                                   "model": options.get("model"), "halfTurbo": options.get("halfTurbo", False),
                                    "draft": options.get("draft"), "sketch": options.get("sketch")}}
-    return render_fingerprint(shot, board)
+    # The recorded count as it stands: LTX clips filed before its fixed steps
+    # stopped counting are kept under the scene's own number.
+    return render_fingerprint(shot, board, _steps=int(options.get("steps") or 0))
+
+
+def _clip_model(fields: dict, options: dict | None) -> str | None:
+    """Project model that produced a clip, including older H3 transformer records."""
+    made = fields.get("renderedWith") or {}
+    model = (options or {}).get("model") or made.get("model")
+    if not model and made.get("engine") == "h3c":
+        return "ref2va"
+    return "ref2va" if model in ("fl2va", "ref2va") else model
 
 
 def same_content(shot: dict[str, Any], board: dict[str, Any], key: str, options: dict[str, Any] | None) -> bool:
@@ -148,7 +159,7 @@ def _scene_dir(store: Store, slug: str, number: int) -> Path:
 def _url(store: Store, path: Path) -> str:
     rel = path.relative_to(store.data_dir).as_posix()
     try:
-        return f"/media/{rel}?t={int(path.stat().st_mtime)}"
+        return f"/media/{rel}?t={path.stat().st_mtime_ns}"
     except OSError:
         return f"/media/{rel}"
 
@@ -167,6 +178,53 @@ def has_clip(shot: dict[str, Any]) -> bool:
     """A clip worth keeping: not what a failed render left for inspection.
     (``clipStatus`` is the clip's own, under a later render's failure.)"""
     return bool(shot.get("outputs")) and (shot.get("clipStatus") or shot).get("status") != "failed"
+
+
+def record_completed_clip(store: Store, slug: str, shot: dict, number: int) -> None:
+    """Keep the verified result beside its video in case a stale board save wins."""
+    folder = _scene_dir(store, slug, number)
+    clip = folder / "clip.mp4"
+    if not clip.is_file():
+        return
+    stat = clip.stat()
+    record = {"shotId": shot["id"], "dir": store.shot_rel_dir(slug, number),
+              "size": stat.st_size, "mtime": stat.st_mtime_ns,
+              "fields": {key: shot[key] for key in FIELDS if key in shot}}
+    path = folder / "clip.render.json"
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(record) + "\n")
+    temp.replace(path)
+
+
+def recover_completed_clips(store: Store, slug: str, board: dict) -> bool:
+    """Recover only a missing result for the same scene and exact output file."""
+    recovered = False
+    for number, shot in enumerate(board.get("shots") or [], 1):
+        if shot.get("outputs") or shot.get("locked") or shot.get("status") not in ("running", "interrupted", "queued"):
+            continue
+        folder = _scene_dir(store, slug, number)
+        rec = _read_receipt(folder)
+        if not rec or rec.get("shotId") != shot["id"] or rec.get("dir") != store.shot_rel_dir(slug, number):
+            continue
+        fields = rec.get("fields")
+        if not isinstance(fields, dict) or fields.get("status") not in ("done", "review") or not fields.get("outputs"):
+            continue
+        shot.update({key: fields[key] for key in FIELDS if key in fields})
+        shot.pop("heldVersion", None)
+        shot.pop("clipStatus", None)
+        recovered = True
+    return recovered
+
+
+def _read_receipt(folder: Path) -> dict | None:
+    try:
+        record = json.loads((folder / "clip.render.json").read_text())
+        stat = (folder / "clip.mp4").stat()
+        if isinstance(record, dict) and (record.get("size"), record.get("mtime")) == (stat.st_size, stat.st_mtime_ns):
+            return record
+    except (ValueError, OSError):
+        pass
+    return None
 
 
 def file_away(store: Store, slug: str, board: dict[str, Any], shot: dict[str, Any], number: int) -> str | None:
@@ -216,7 +274,8 @@ def file_away(store: Store, slug: str, board: dict[str, Any], shot: dict[str, An
     for item in moved:
         if item.name.startswith(named) and (dest / f"clip{item.suffix}").is_file():
             (dest / item.name).unlink(missing_ok=True)
-    _thin_frames(dest / "frames", shot, board, str(fields.get("thumb") or ""))
+    if _clip_model(fields, rec["options"]) == options_of(shot, board)["model"]:
+        _thin_frames(dest / "frames", shot, board, str(fields.get("thumb") or ""))
     for field in FIELDS:
         if field in BLANK:
             shot[field] = copy.copy(BLANK[field])
@@ -316,6 +375,23 @@ def put_back_held(store: Store, slug: str, board: dict[str, Any]) -> list[str]:
     return done
 
 
+def _same_ltx_render(root: Path, shot: dict[str, Any], board: dict[str, Any]) -> dict[str, Any] | None:
+    """A kept LTX clip that differs from what the board asks for only in the
+    step count recorded for it, which LTX ignores."""
+    now = options_of(shot, board)
+    if now["model"] != "ltx-2.5" or not root.is_dir():
+        return None
+    found = []
+    for folder in root.iterdir():
+        rec = _read(folder)
+        options = (rec or {}).get("options") or {}
+        made = ((rec or {}).get("fields") or {}).get("renderedWith") or {}
+        if (made.get("steps") in (None, now["steps"]) and {**options, "steps": now["steps"]} == now
+                and same_content(shot, board, folder.name, options)):
+            found.append(rec)
+    return max(found, key=lambda rec: rec.get("renderedAt", 0), default=None)
+
+
 def sync(store: Store, slug: str, board: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Give every scene the clip that matches the board, where one is kept.
 
@@ -325,22 +401,40 @@ def sync(store: Store, slug: str, board: dict[str, Any]) -> tuple[dict[str, Any]
     swapped = []
     try:
         for number, shot in enumerate(board.get("shots") or [], 1):
-            if shot.get("locked") or not (shot.get("clipStatus") or _root(store, slug, shot["id"]).is_dir()):
+            if shot.get("locked"):
+                continue
+            root = _root(store, slug, shot["id"])
+            model = options_of(shot, board)["model"]
+            previous = _clip_model(shot, shot.get("renderedOptions"))
+            switching = bool(previous and previous != model and has_clip(shot))
+            if not (switching or shot.get("clipStatus") or root.is_dir()):
                 continue
             key = render_fingerprint(shot, board)
             if shot.get("clipStatus") and shot.get("renderFingerprint") == key:
-                # What failed was another setting, and the board is back from it.
                 shot.update(shot.pop("clipStatus"))
                 changed.append(shot["id"])
-            # A failed render of these very settings stays on show too.
-            if (shot.get("outputs") and shot.get("renderFingerprint") == key) \
-                    or _read(_folder(store, slug, shot["id"], key)) is None:
+            if shot.get("outputs") and (shot.get("renderFingerprint") == key
+                                        or matches_ltx_steps(shot.get("renderFingerprint"), shot, board)):
                 continue
-            file_away(store, slug, board, shot, number)
-            if bring_back(store, slug, board, shot, number, key):
-                swapped.append(shot["id"])
-                # A later scene may start from this one's last frame.
-                store._resolve_chain_previews(slug, board)
+            target = _read(root / key) or _same_ltx_render(root, shot, board)
+            if target is None and root.is_dir() and (switching or not shot.get("outputs")):
+                # Prefer an exact render. If the scene has since been edited,
+                # show this model's latest clip with its original stale badge.
+                records = (_read(folder) for folder in root.iterdir())
+                target = max((rec for rec in records if rec and
+                              _clip_model(rec["fields"], rec.get("options")) == model),
+                             key=lambda rec: rec.get("renderedAt", 0), default=None)
+            if not target and not switching:
+                continue
+            if has_clip(shot) and not file_away(store, slug, board, shot, number):
+                continue
+            if target is None:
+                shot.update(status="draft", reason="", progress=0)
+            elif not bring_back(store, slug, board, shot, number, target["key"]):
+                continue
+            swapped.append(shot["id"])
+            # A later scene may start from this one's last frame.
+            store._resolve_chain_previews(slug, board)
     finally:
         if changed or swapped:
             final = board.get("finalVideo")
@@ -368,8 +462,8 @@ def use(store: Store, slug: str, shot_id: str, key: str) -> dict[str, Any]:
         if not same_content(shot, board, key, options):
             raise RuntimeError("The scene's prompt, cast, references or length has changed since this version.")
         now = options_of(shot, board)
-        if any(options.get(k, False) != now[k] for k in ("resolution", "draft", "sketch", "halfTurbo")):
-            raise RuntimeError("This version needs another project resolution or draft setting. Change that first.")
+        if any(options.get(k, False) != now[k] for k in ("resolution", "draft", "sketch", "halfTurbo", "model")):
+            raise RuntimeError("This version needs another project model, resolution or draft setting. Change that first.")
         if options.get("chain") != now.get("chain"):
             raise RuntimeError("This version starts from another last frame of the scene it is linked to.")
         # Aside first: the present clip may be a render of the same settings.
@@ -383,8 +477,6 @@ def use(store: Store, slug: str, shot_id: str, key: str) -> dict[str, Any]:
                 aside.rename(source)
             raise
         shot.update(steps=options["steps"], seed=options["seed"])
-        if (shot.get("model") or "") != options["model"] and now["model"] != options["model"]:
-            shot["model"] = options["model"]
         store._resolve_chain_previews(slug, board)
         if isinstance(board.get("finalVideo"), dict) and board["finalVideo"]:
             board["finalVideo"]["settingsFingerprint"] = ""
@@ -396,10 +488,17 @@ def prune(store: Store, slug: str, board: dict[str, Any], shot: dict[str, Any]) 
     of any other content, and any that is this same render."""
     root = _root(store, slug, shot["id"])
     now = render_fingerprint(shot, board)
+    model = options_of(shot, board)["model"]
     gone = 0
     for folder in list(root.iterdir()) if root.is_dir() else []:
         rec = _read(folder)
-        if rec is None or folder.name == now or not same_content(shot, board, folder.name, rec.get("options")):
+        if rec is None:
+            continue
+        # A render may retire older edits for its own model only. Keep
+        # unidentified legacy clips too, since their owner cannot be proven.
+        if _clip_model(rec["fields"], rec.get("options")) != model:
+            continue
+        if folder.name == now or not same_content(shot, board, folder.name, rec.get("options")):
             shutil.rmtree(folder, ignore_errors=True)
             gone += 1
     if root.is_dir() and not any(root.iterdir()):
@@ -458,7 +557,7 @@ def versions(store: Store, slug: str, board: dict[str, Any], shot: dict[str, Any
         out.append({
             "key": folder.name, "options": options, "sameContent": same,
             # What has to change on the project, not the scene, to use it.
-            "needs": {k: options.get(k, False) for k in ("resolution", "draft", "sketch", "halfTurbo")
+            "needs": {k: options.get(k, False) for k in ("resolution", "draft", "sketch", "halfTurbo", "model")
                       if options and options.get(k, False) != now[k]} if same else {},
             "otherStartFrame": bool(same and options.get("chain") != now.get("chain")),
             "status": fields.get("status"), "runtimeSeconds": fields.get("runtimeSeconds"),

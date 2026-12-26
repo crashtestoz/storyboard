@@ -309,8 +309,30 @@ def _song_start_key(shot: dict, board: dict, start: float) -> float:
     return start
 
 
+LTX_STEPS = 8       # the distilled model always runs these, whatever a scene says
+
+
+def effective_steps(shot: dict[str, Any], board: dict[str, Any]) -> int:
+    """The steps a render of *shot* is asked for, as far as they matter."""
+    model = shot.get("model") or (board.get("defaults") or {}).get("model")
+    return LTX_STEPS if model == "ltx-2.5" else int(shot.get("steps") or 0)
+
+
+def matches_ltx_steps(recorded: str | None, shot: dict[str, Any], board: dict[str, Any]) -> bool:
+    """Was *recorded* made when an LTX scene's own steps still counted, from
+    inputs that otherwise match this shot now? Not for a clip known to have
+    really run at another count."""
+    model = shot.get("model") or (board.get("defaults") or {}).get("model")
+    if not recorded or model != "ltx-2.5":
+        return False
+    if (shot.get("renderedWith") or {}).get("steps") not in (None, LTX_STEPS):
+        return False
+    tried = {int(n or 0) for n in (shot.get("steps"), (shot.get("renderedOptions") or {}).get("steps"))}
+    return any(recorded == render_fingerprint(shot, board, _steps=n) for n in tried)
+
+
 def render_fingerprint(shot: dict[str, Any], board: dict[str, Any], *,
-                       _library_refs: list | None = None) -> str:
+                       _library_refs: list | None = None, _steps: int | None = None) -> str:
     """Hash of everything that decides what a render of *shot* produces.
 
     Recorded on a shot when it renders, so "has this been rendered?" can be
@@ -329,7 +351,8 @@ def render_fingerprint(shot: dict[str, Any], board: dict[str, Any], *,
     one shot, which also files it in the library, marked every rendered shot
     on the board as changed. ``_library_refs`` rebuilds that old formula, so
     fingerprints recorded under it can be recognised (see
-    ``matches_pre_library_fix``); nothing else should pass it.
+    ``matches_pre_library_fix``); nothing else should pass it. ``_steps``
+    hashes a recorded step count as it stands, for the same reason.
     """
     shot = effective_shot(shot, board)
     defaults = board.get("defaults") or {}
@@ -398,7 +421,7 @@ def render_fingerprint(shot: dict[str, Any], board: dict[str, Any], *,
         # order the backend resolves it.
         "resolution": defaults.get("resolution") or shot.get("resolution") or "",
         "frames": int(shot.get("frames") or 0),
-        "steps": int(shot.get("steps") or 0),
+        "steps": effective_steps(shot, board) if _steps is None else int(_steps),
         "seed": int(shot.get("seed") or 0),
         "draft": bool(defaults.get("draft")),
         "sketch": bool(defaults.get("draft")) and bool(defaults.get("sketch")),
@@ -488,7 +511,7 @@ def stale_reason(shot: dict[str, Any], board: dict[str, Any]) -> str:
         # Recorded before the style library stopped counting: current if
         # nothing but the library has moved since (load() also restamps
         # these, but an open tab's autosave can hand the old value back).
-        if matches_pre_library_fix(recorded, shot, board):
+        if matches_pre_library_fix(recorded, shot, board) or matches_ltx_steps(recorded, shot, board):
             return ""
         return "the prompt, references or clip settings changed since this was rendered"
     return ""
@@ -863,7 +886,8 @@ class Store:
         # and fix that before it's shown to anyone, not just the moment of
         # import. Same idea for a chain ref whose source already has frames
         # but has never had its preview resolved.
-        healed = migrated
+        from .scene_versions import recover_completed_clips
+        healed = recover_completed_clips(self, slug, board) or migrated
         healed = self._rehome_media(slug, board) or healed
         healed = self._resolve_chain_previews(slug, board) or healed
         # Older boards keep voice clips under their download names; save()
@@ -901,6 +925,11 @@ class Store:
                 if recorded != fingerprint:
                     scene["renderFingerprint"] = fingerprint
                     healed = True
+            elif matches_ltx_steps(recorded, scene, board):
+                scene["renderFingerprint"] = render_fingerprint(scene, board)
+                if isinstance(scene.get("renderedOptions"), dict):
+                    scene["renderedOptions"] = {**scene["renderedOptions"], "steps": LTX_STEPS}
+                healed = True
         if healed:
             board = self.save(slug, board)
         return board

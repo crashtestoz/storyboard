@@ -1089,6 +1089,7 @@ class Orchestrator:
         # frame dump used for chaining and the optional start/end preview
         # images before writing the new take, so a shorter re-render cannot
         # leave an old tail available to the next scene.
+        (paths.abs_dir / "clip.render.json").unlink(missing_ok=True)
         removed_stills = self._clear_scene_stills(paths.abs_dir)
 
         # Stamp the start so validation can still distinguish any unexpected
@@ -1140,7 +1141,6 @@ class Orchestrator:
             if g:
                 self.timings.record(**g, seconds=result.seconds)
         run.validation = validation.to_json()
-        run.status = validation.verdict
         run.reason = validation.reason
         run.progress = 100.0 if validation.ok else run.progress
 
@@ -1230,11 +1230,25 @@ class Orchestrator:
             if run.outputs:
                 fresh_shot.pop("heldVersion", None)
                 fresh_shot.pop("clipStatus", None)
-            self.store.save(slug, fresh_board)
-            if validation.verdict == "done":
-                # Clips of what the scene said before have nothing to go back to.
-                scene_versions.prune(self.store, slug, board, shot)
+            # Muxing a dub and extracting a poster can take long enough for
+            # another edit to land. Commit only the render fields to the
+            # latest board, under the same lock as a page save/version swap.
+            with scene_versions.LOCK:
+                latest, target = self._reload_shot(slug, shot_id)
+                if target is not None:
+                    for key in scene_versions.FIELDS:
+                        if key in fresh_shot:
+                            target[key] = fresh_shot[key]
+                    if run.outputs:
+                        target.pop("heldVersion", None)
+                        target.pop("clipStatus", None)
+                    if validation.verdict in ("done", "review") and run.outputs:
+                        scene_versions.record_completed_clip(self.store, slug, target, idx + 1)
+                    self.store.save(slug, latest)
+                    if validation.verdict == "done":
+                        scene_versions.prune(self.store, slug, board, shot)
 
+        run.status = validation.verdict
         level = "OK" if validation.ok else "ERROR"
         run.log.append(
             {"level": level, "text": f"{validation.verdict}: {validation.reason or 'all checks passed'}"}
@@ -2269,6 +2283,17 @@ class Orchestrator:
             frames = sorted(spec.frames_dir.glob("*.png"))
             if frames:
                 return self._as_url(frames[len(frames) // 2])
+        # Drafts can deliberately omit the frame dump. Keep their poster in
+        # the shot folder so it follows the clip into and out of Versions.
+        from .video_thumbnails import thumbnail
+        for clip in spec.expected_outputs:
+            if clip.suffix.lower() == ".mp4" and clip.is_file():
+                try:
+                    poster = clip.with_name("clip-poster.jpg")
+                    shutil.copyfile(thumbnail(clip), poster)
+                    return self._as_url(poster)
+                except (OSError, ValueError):
+                    pass
         return None
 
     def _as_url(self, p: Path) -> str:
@@ -2285,11 +2310,9 @@ class Orchestrator:
         # the src string) keep showing the take from before this render —
         # the file on disk is right, only the tab is stale. mtime is exactly
         # "did the bytes change", so it is the version, not a random cache
-        # buster: two renders that raced to the same mtime second would
-        # collide, but that only means one extra stale second, not a wrong
-        # file.
+        # buster. Nanoseconds distinguish quick replacements.
         try:
-            url = f"{url}?t={int(Path(p).stat().st_mtime)}"
+            url = f"{url}?t={Path(p).stat().st_mtime_ns}"
         except OSError:
             pass
         return url

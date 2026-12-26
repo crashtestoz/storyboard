@@ -35,8 +35,10 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -350,6 +352,34 @@ def t_remove_global_overlay(args: dict[str, Any]) -> Any:
 
 def t_assemble(args: dict[str, Any]) -> Any:
     return api("POST", "/api/assemble", body={"slug": require(args, "slug")})
+
+
+def t_download_clip(args: dict[str, Any]) -> Any:
+    media = urllib.parse.urlsplit(require(args, "media_url"))
+    path = urllib.parse.unquote(media.path)
+    if (media.scheme or media.netloc or not path.startswith("/media/")
+            or ".." in path.split("/") or not path.lower().endswith(".mp4")):
+        raise ValueError("Expected a Storyboard /media/ URL for an MP4")
+    destination = Path(require(args, "file_path")).expanduser()
+    if not destination.is_absolute():
+        raise ValueError("file_path must be an absolute file path")
+    if destination.exists():
+        raise FileExistsError(f"Destination already exists: {destination}")
+    url = BASE_URL + urllib.parse.quote(path)
+    if media.query:
+        url += "?" + media.query
+    with urllib.request.urlopen(url, timeout=180) as response:
+        if response.status != 200 or response.headers.get_content_type() != "video/mp4":
+            raise ValueError("Expected a full MP4 response from Storyboard")
+        with tempfile.NamedTemporaryFile(dir=destination.parent) as tmp:
+            shutil.copyfileobj(response, tmp)
+            size = tmp.tell()
+            length = response.headers.get("Content-Length")
+            if not size or (length is not None and size != int(length)):
+                raise IOError("Incomplete clip download")
+            tmp.flush()
+            os.link(tmp.name, destination)
+    return {"file_path": str(destination), "bytes": size}
 
 
 def t_set_data_dir(args: dict[str, Any]) -> Any:
@@ -673,6 +703,19 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["slug"],
         },
         "fn": t_assemble,
+    },
+    {
+        "name": "sbv_download_clip",
+        "description": "Download a rendered shot or assembled MP4 to a new file on the MCP host. Returns its path and byte count.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "media_url": {"type": "string", "description": "Storyboard /media/ MP4 URL from a shot's outputs or finalVideo.url."},
+                "file_path": {"type": "string", "description": "New absolute destination filename in an existing directory."},
+            },
+            "required": ["media_url", "file_path"],
+        },
+        "fn": t_download_clip,
     },
     {
         "name": "sbv_set_data_dir",

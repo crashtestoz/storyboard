@@ -359,8 +359,14 @@ class VpipeBackend(Backend):
         lora = self._model_present("mgwr/M87")
         wan_i2v = self._model_present("local/Wan2.2-I2V-A14B-8bit")
         ltx25_model = self._model_present("local/LTX-2.5-distilled-8bit")
-        ltx25_plugin = self._ltx_plugin_path().exists()
-        ltx25 = ltx25_model and ltx25_plugin
+        ltx_missing = []
+        healthy, message = self.health()
+        if not healthy:
+            ltx_missing.append(message)
+        if not self._ltx_plugin_path().is_file():
+            ltx_missing.append(f"Install the vpipe plugin at {self._ltx_plugin_path()}.")
+        if not ltx25_model:
+            ltx_missing.append("Run the plugin’s prepare-ltx-2.5-8bit.vpipeline in the vpipe workspace.")
 
         return [
             ModelCapability(
@@ -461,13 +467,9 @@ class VpipeBackend(Backend):
                 tested_resolutions=LTX_TESTED,
                 size_align=LTX_SIZE_ALIGN,
                 default_steps=8,
-                available=ltx25,
-                unavailable_reason=(
-                    "" if ltx25
-                    else "local/LTX-2.5-distilled-8bit not prepared in this workspace"
-                    if not ltx25_model
-                    else f"plugin not found at {self._ltx_plugin_path()}"
-                ),
+                engine="vpipe",
+                available=not ltx_missing,
+                unavailable_reason=" ".join(ltx_missing),
             ),
             ModelCapability(
                 id="krea2-still",
@@ -604,7 +606,7 @@ class VpipeBackend(Backend):
         # whenever audio is not being generated at all (draft mode), since
         # there is then nothing for H3 to speak into.
         natively_spoken = with_audio and _speaks_line_aloud(shot, project, model)
-        steps = int(shot.get("steps") or cap.default_steps)
+        steps = cap.default_steps if model == "ltx-2.5" else int(shot.get("steps") or cap.default_steps)
         # Turbo is a draft tool: a final render always runs the full model at
         # the shot's own steps.
         turbo = self._h3_turbo(transformer) if draft else None
