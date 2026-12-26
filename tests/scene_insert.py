@@ -19,11 +19,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import scene_swap as swap_tests  # noqa: E402
-from server import scene_insert  # noqa: E402
+from server import scene_insert, song_sync  # noqa: E402
 from server.app import build_server  # noqa: E402
 from server.assemble import shot_clip  # noqa: E402
 from server.store import Store, render_fingerprint, stale_reason  # noqa: E402
 from server.storyboard_chat import CHAT_SYSTEM_PROMPT, validate_actions  # noqa: E402
+
+
+# H3 makes clips of 17n + 5 frames, so the 48 frames asked for below come out
+# as 56, and that is how far a new scene moves the ones after it.
+NEW_SCENE = round(56 / 24, 4)
 
 
 class InsertCase(swap_tests.SwapCase):
@@ -123,10 +128,10 @@ class WithoutASong(InsertCase):
 
 class OnASongBoard(InsertCase):
     def test_a_singing_scene_that_slides_needs_rendering_again_until_room_is_made(self):
-        board = self.insert(("New", self.ids[2]))                     # 2 s before the verse
+        board = self.insert(("New", self.ids[2]))                     # 2.33 s before the verse
         self.check_clips(board)
         self.assertEqual([bool(stale_reason(s, board)) for s in board["shots"]], [False, False, False, True, False])
-        board["shots"][1]["trimOut"] += 2.0                           # the trumpet gives up 2 s
+        board["shots"][1]["trimOut"] += NEW_SCENE                     # the trumpet gives it up
         board = self.store.save(self.slug, board)
         self.assertEqual([bool(stale_reason(s, board)) for s in board["shots"]], [False] * 5)
 
@@ -137,7 +142,8 @@ class TheADsAction(InsertCase):
         return validate_actions(list(raw), self.board(), notes=notes), notes
 
     def add(self, title="New", **place):
-        return {"tool": "add_shot", "shot": {"title": title, "frames": 48, "dialogueSource": "native"}, **place}
+        return {"tool": "add_shot", "shot": {"title": title, "frames": 48, "dialogueSource": "native",
+                                              "prompt": "Static wide shot: the empty stage holds still under one lamp."}, **place}
 
     def test_the_prompt_offers_it(self):
         self.assertIn('"afterShotId":"existing id (optional)"', CHAT_SYSTEM_PROMPT)
@@ -160,18 +166,20 @@ class TheADsAction(InsertCase):
         self.assertIn("not on this board", notes[0])
 
     def test_cut_end_is_measured_from_the_place_not_the_end_of_the_cut(self):
-        # The verse starts at 4 + 4 = 8 s.
+        # The verse starts at frame 107 + 100 = 207 (8.625 s) as H3 renders the two before it.
         (one, two), notes = self.check(
             {"tool": "add_shot", "shot": {"title": "A", "cutEnd": 11}, "afterShotId": self.ids[1]},
             {"tool": "add_shot", "shot": {"title": "B", "cutEnd": 13}, "afterShotId": self.ids[1]})
-        length = lambda s: round(s["frames"] / 24 - s.get("trimIn", 0) - s.get("trimOut", 0), 2)
-        self.assertEqual((length(one["shot"]), length(two["shot"])), (3.0, 2.0))
+        board = self.board()
+        self.assertEqual(sum(song_sync.kept_frames(s, board) for s in board["shots"][:2]), 207)
+        kept = [song_sync.kept_frames(a["shot"], board) for a in (one, two)]
+        self.assertEqual([207 + kept[0], 207 + sum(kept)], [11 * 24, 13 * 24])
 
     def test_the_user_is_told_when_singing_slides_and_not_when_room_is_made(self):
         _, notes = self.check(self.add(afterShotId=self.ids[1]))
-        self.assertIn("from scene 3 on, the scenes will start 2.00s later", notes[0])
-        self.assertIn("1 rendered scene performing to the song (3, by current number)", notes[0])
-        _, notes = self.check({"tool": "update_shot", "shotId": self.ids[1], "fields": {"trimOut": 3.0}},
+        self.assertIn("from scene 3 on, the scenes will start 2.33s later", notes[0])
+        self.assertIn("1 of them perform to the song (3, by current number)", notes[0])
+        _, notes = self.check({"tool": "update_shot", "shotId": self.ids[1], "fields": {"trimOut": 1 + NEW_SCENE}},
                               self.add(afterShotId=self.ids[1]))
         self.assertEqual(notes, [])
 
