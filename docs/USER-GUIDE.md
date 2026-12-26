@@ -683,6 +683,47 @@ If **Upscale the final video** is on (Settings → Video) with **AI upscale**, e
 
 Shots that haven't been rendered are left out, and the video is marked **Incomplete** with the missing shots named. Fades and crossfades are set per shot, in each shot's **Trim and fades for the final cut** panel (section 12).
 
+### Make a training video with a presenter
+
+Use this to teach something on screen: a presenter talks in a floating box in the corner while a screen recording plays behind them. Make the presenter first. Their lines set the timing, and the recording is made to fit.
+
+**1. Plan the words and the clicks together**
+
+For each scene, write what the presenter says and what happens on screen while they say it. Keep to one short line and one action per scene, and leave time for the action to finish.
+
+**2. Render the presenter on green**
+
+1. Make a start picture in an image editor. Fill the frame with flat green (`#00B140`) and put the presenter in a rectangle with sharp edges in a lower corner. About two-fifths of the frame's width works well.
+2. Add the picture as the **Start frame** of the first scene.
+3. In the **Scene description**, describe the layout: plain, even green everywhere, with one rectangular box in the corner and the presenter inside it.
+4. In each shot prompt, say that the green and the box stay exactly the same from start to finish, and that all movement stays inside the box.
+5. For each later scene, use **Chain start frame from…** and pick the scene before it. The presenter then carries on smoothly across the cut.
+6. Check the words, voice and lip-sync, then lock each scene you are happy with. If a scene's length changes later, the recording has to change too.
+
+**3. Measure the cut**
+
+1. Trim the scenes if you need to, then open **Final Video → Current cut timing sheet**. It lists each scene's start, end and duration as hours, minutes, seconds and frames, at 24 fps.
+2. Play each scene and note when the important words are spoken. The sheet gives you the scene times, not the words.
+
+**4. Record the screen**
+
+Use any screen recorder. To repeat the same clicks exactly, script them with a browser tool such as [Playwright](https://playwright.dev). Storyboard does not make the recording for you.
+
+- **Match the length exactly.** The recording should run for as long as the presenter scenes, at 24 fps. If it is too short, the green shows at the end. If it is too long, it can show through any green in the scenes that follow.
+- **Match the shape.** Record at the project's aspect ratio to avoid black bars.
+- **Keep the presenter's corner clear.** Do not click or show anything important where the box will be.
+- **Show the pointer.** Playwright recordings do not include a mouse pointer, so have your script draw one.
+- **Use sample projects.** To record Storyboard itself, start a second copy with its own folder, so your real projects stay out of view: `python3 -m server --port 9878 --data-dir ~/storyboard-demo`, then open **http://localhost:9878**. **Render** still starts a real render there, so leave it out of the script unless you want one.
+
+**5. Put them together**
+
+1. Open **Final Video → Global video overlay** and choose **Replace green screen**.
+2. Tick **Floating picture-in-picture box**, then choose your recording.
+3. Click **Re-Assemble** and watch the result. The presenter's sound is kept.
+4. If a thin green line shows around the presenter, raise **Green tolerance** a little. H3 footage has worked well at 165. If parts of the presenter start to disappear, lower it.
+
+This step only joins finished clips, so you can swap the recording or adjust the box and assemble again without rendering the presenter.
+
 ### Back up or share a project
 
 **Export ▾** in the top bar downloads the project as a ZIP, with two choices. **Export Setup (no video)** has your words, pictures, voices, prompts and logs, so the file stays small and you can re-render anywhere. **Export All** adds the rendered clips, the final video and the soundtrack, so it can be very large. Your projects live in the `storyboard-projects` folder, one folder per project, and you can also copy that folder to back it up.
@@ -767,6 +808,7 @@ Still stuck? Open an issue on [GitHub](https://github.com/crashtestoz/storyboard
 | **Draft** | A fast, rough render for checking an idea. |
 | **Cast** | The characters you've set up for the project. |
 | **Reference image** | A picture the model uses as a guide. |
+| **Floating picture-in-picture box** | A presenter filmed on green, shown in a rounded box over another video. |
 | **Chain** | Starting a shot from where the previous shot ended. |
 | **Seed** | The number behind the random choices. Same seed and words, same result. |
 | **Steps** | How hard the model works on each clip. More is better and slower. |
