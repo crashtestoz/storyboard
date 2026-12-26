@@ -35,14 +35,16 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, BinaryIO, Callable
 
 STORYBOARD_ROOT = Path(__file__).resolve().parent.parent
 SERVER_NAME = "storyboard"
@@ -71,7 +73,7 @@ def api(
     *,
     body: Any = None,
     query: dict[str, str] | None = None,
-    raw: bytes | None = None,
+    raw: bytes | BinaryIO | None = None,
     content_type: str | None = None,
     headers: dict[str, str] | None = None,
     timeout: float = 180,
@@ -80,7 +82,7 @@ def api(
     if query:
         url += "?" + urllib.parse.urlencode(query)
 
-    data: bytes | None = None
+    data: bytes | BinaryIO | None = None
     hdrs = dict(headers or {})
     if raw is not None:
         data = raw
@@ -313,8 +315,71 @@ def t_status(args: dict[str, Any]) -> Any:
     return api("GET", "/api/status")
 
 
+def t_cut_timing(args: dict[str, Any]) -> Any:
+    return api("GET", f"/api/boards/{q(require(args, 'slug'))}/cut-timing")
+
+
+def t_preview_composite(args: dict[str, Any]) -> Any:
+    slug, shot = q(require(args, "slug")), q(require(args, "shot_id"))
+    return api("POST", f"/api/boards/{slug}/shots/{shot}/composite-preview",
+               body={k: args[k] for k in ("overlay_path", "mode", "frame", "tolerance", "inset") if k in args})
+
+
+def t_set_global_overlay(args: dict[str, Any]) -> Any:
+    prefix = f"/api/boards/{q(require(args, 'slug'))}"
+    mode = args.get("mode", "full")
+    if mode not in ("full", "green"):
+        raise ValueError("mode must be full or green")
+    local, stored = args.get("file_path"), args.get("overlay_path")
+    if bool(local) == bool(stored):
+        raise ValueError("Supply exactly one of file_path and overlay_path")
+    if local:
+        path = Path(local).expanduser()
+        if not path.is_absolute() or not path.is_file():
+            raise ValueError("file_path must identify a local video by absolute path")
+        with path.open("rb") as video:
+            ref = api("POST", prefix + "/overlay-video", raw=video, timeout=1800,
+                      content_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+                      headers={"Content-Length": str(os.fstat(video.fileno()).st_size),
+                               "X-Filename": path.name.encode("ascii", "replace").decode("ascii")})
+        stored = ref["path"]
+    return api("POST", prefix + "/global-overlay", body={"mode": mode, "path": stored, "tolerance": args.get("tolerance")})
+
+
+def t_remove_global_overlay(args: dict[str, Any]) -> Any:
+    return api("POST", f"/api/boards/{q(require(args, 'slug'))}/global-overlay", body={"remove": True})
+
+
 def t_assemble(args: dict[str, Any]) -> Any:
     return api("POST", "/api/assemble", body={"slug": require(args, "slug")})
+
+
+def t_download_clip(args: dict[str, Any]) -> Any:
+    media = urllib.parse.urlsplit(require(args, "media_url"))
+    path = urllib.parse.unquote(media.path)
+    if (media.scheme or media.netloc or not path.startswith("/media/")
+            or ".." in path.split("/") or not path.lower().endswith(".mp4")):
+        raise ValueError("Expected a Storyboard /media/ URL for an MP4")
+    destination = Path(require(args, "file_path")).expanduser()
+    if not destination.is_absolute():
+        raise ValueError("file_path must be an absolute file path")
+    if destination.exists():
+        raise FileExistsError(f"Destination already exists: {destination}")
+    url = BASE_URL + urllib.parse.quote(path)
+    if media.query:
+        url += "?" + media.query
+    with urllib.request.urlopen(url, timeout=180) as response:
+        if response.status != 200 or response.headers.get_content_type() != "video/mp4":
+            raise ValueError("Expected a full MP4 response from Storyboard")
+        with tempfile.NamedTemporaryFile(dir=destination.parent) as tmp:
+            shutil.copyfileobj(response, tmp)
+            size = tmp.tell()
+            length = response.headers.get("Content-Length")
+            if not size or (length is not None and size != int(length)):
+                raise IOError("Incomplete clip download")
+            tmp.flush()
+            os.link(tmp.name, destination)
+    return {"file_path": str(destination), "bytes": size}
 
 
 def t_set_data_dir(args: dict[str, Any]) -> Any:
@@ -373,7 +438,8 @@ TOOLS: list[dict[str, Any]] = [
             "Save (overwrite) a storyboard's full JSON — the same call the UI makes on every "
             "edit. Use sbv_get_board first, edit the object, then save it back; this is how "
             "every board field (scene description, defaults, characters, shots, sound, etc.) "
-            "is changed, not through separate per-field endpoints."
+            "is changed, not through separate per-field endpoints. The exception is "
+            "assembly.globalOverlay: use sbv_set_global_overlay or sbv_remove_global_overlay."
         ),
         "inputSchema": {
             "type": "object",
@@ -428,14 +494,14 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "sbv_upload_ref",
         "description": (
-            "Upload a local image or voice clip file into a board's refs/ folder "
-            "(style reference, start/end frame, character portrait or voice clip)."
+            "Upload a local image, video or voice clip into a board's refs/ folder "
+            "(overlay preview, style reference, start/end frame, character portrait or voice clip)."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "slug": {"type": "string"},
-                "file_path": {"type": "string", "description": "Absolute path to a local file (image or audio, 32MB max)."},
+                "file_path": {"type": "string", "description": "Absolute path to a local file (image, video or audio, 32MB max)."},
             },
             "required": ["slug", "file_path"],
         },
@@ -579,6 +645,56 @@ TOOLS: list[dict[str, Any]] = [
         "fn": t_status,
     },
     {
+        "name": "sbv_set_global_overlay",
+        "description": "Set the board-wide video overlay from time zero, keeping storyboard audio. Use sbv_assemble to build the final video.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "slug": {"type": "string"},
+                "mode": {"type": "string", "enum": ["full", "green"], "default": "full"},
+                "tolerance": {"type": "integer", "minimum": 0, "maximum": 189, "default": 125,
+                              "description": "Green mode only. Higher removes more shades of green; matches sbv_preview_composite."},
+                "file_path": {"type": "string", "description": "Absolute video path on the MCP host to upload."},
+                "overlay_path": {"type": "string", "description": "Existing video path relative to the Storyboard data folder."},
+            },
+            "required": ["slug"],
+            "oneOf": [{"required": ["file_path"]}, {"required": ["overlay_path"]}],
+        },
+        "fn": t_set_global_overlay,
+    },
+    {
+        "name": "sbv_remove_global_overlay",
+        "description": "Detach the board-wide video overlay. The uploaded file stays available. Reassemble to update the final video.",
+        "inputSchema": {"type": "object", "properties": {"slug": {"type": "string"}}, "required": ["slug"]},
+        "fn": t_remove_global_overlay,
+    },
+    {
+        "name": "sbv_cut_timing",
+        "description": "Get scene start, exclusive end and duration in seconds on the saved 24 fps cut for overlay alignment. Unrendered scenes have no times.",
+        "inputSchema": {"type": "object", "properties": {"slug": {"type": "string"}}, "required": ["slug"]},
+        "fn": t_cut_timing,
+    },
+    {
+        "name": "sbv_preview_composite",
+        "description": "Return one composite frame as a PNG image. Replace green pixels or preserve an inset over a replacement image/video. Video replacements loop from scene trim-in.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "slug": {"type": "string"}, "shot_id": {"type": "string"},
+                "overlay_path": {"type": "string", "description": "Path relative to the Storyboard data directory, e.g. from sbv_upload_ref. Defaults to the scene's first reference image."},
+                "frame": {"type": "integer", "minimum": 0, "default": 0, "description": "Zero-based 24 fps frame from the untrimmed scene start."},
+                "mode": {"enum": ["green", "inset"], "default": "green", "type": "string"},
+                "tolerance": {"type": "integer", "minimum": 0, "maximum": 189,
+                              "description": "Defaults to the board's saved global overlay tolerance, or 125."},
+                "inset": {"type": "array", "minItems": 4, "maxItems": 4,
+                          "items": {"type": "number", "minimum": 0, "maximum": 1},
+                          "description": "Required in inset mode: [left, top, width, height] as fractions of the frame."},
+            },
+            "required": ["slug", "shot_id"],
+        },
+        "fn": t_preview_composite,
+    },
+    {
         "name": "sbv_assemble",
         "description": "Join a board's rendered shot clips, in order, into final.mp4 without re-rendering anything.",
         "inputSchema": {
@@ -587,6 +703,19 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["slug"],
         },
         "fn": t_assemble,
+    },
+    {
+        "name": "sbv_download_clip",
+        "description": "Download a rendered shot or assembled MP4 to a new file on the MCP host. Returns its path and byte count.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "media_url": {"type": "string", "description": "Storyboard /media/ MP4 URL from a shot's outputs or finalVideo.url."},
+                "file_path": {"type": "string", "description": "New absolute destination filename in an existing directory."},
+            },
+            "required": ["media_url", "file_path"],
+        },
+        "fn": t_download_clip,
     },
     {
         "name": "sbv_set_data_dir",
@@ -674,7 +803,9 @@ def handle_message(msg: dict[str, Any]) -> None:
         ensure_server_running()
         try:
             result = tool["fn"](params.get("arguments") or {})
-            reply({"content": [{"type": "text", "text": json.dumps(result, indent=2, default=str)}], "isError": False})
+            content = result if name == "sbv_preview_composite" else {
+                "type": "text", "text": json.dumps(result, indent=2, default=str)}
+            reply({"content": [content], "isError": False})
         except Exception as exc:  # noqa: BLE001 — reported to the calling model, not raised
             reply({"content": [{"type": "text", "text": f"error: {exc}"}], "isError": True})
         return

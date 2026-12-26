@@ -124,8 +124,11 @@ resident; on 48–64 GB turn on `ssdStreaming` and raise the GPU memory limit
 Measured on a 48 GB M4 Pro with streaming from a USB drive: an 8 s 960×544
 Ref2VA shot took 1 h 8 m, against 1 h 18 m on vpipe, rendered back to back. Boards render the same way on either
 engine: prompts, references, voice cloning, draft and sketch all use the same
-code. Stills keep working through the mflux engines. Wan 2.2, LTX-2.5 and
-vpipe's Krea-2 are vpipe-only and are refused with a clear message on h3c.
+code. Stills keep working through the mflux engines. To use LTX-2.5 for a project, choose **Settings → Video → Clip settings →
+Video engine → LTX-2.5**. Storyboard sends that project's LTX shots to vpipe
+even when h3.c is the primary engine. Install the plugin in the configured
+vpipe workspace’s `plugins/` folder and run its 8-bit preparation pipeline
+from that workspace. [Plugin build and model preparation guide](https://github.com/tgo-app-dev/vpipe-ltx-2.5/blob/main/docs/LTX-2.5.md).
 
 ```sh
 setup/h3c.sh --switch      # clone + build h3.c, download weights, switch

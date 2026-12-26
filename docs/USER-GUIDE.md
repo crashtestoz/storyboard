@@ -575,9 +575,9 @@ Scroll down the shot editor for the finer controls.
 
 When you change only *how* a scene is rendered and render it again, the clip it had is kept. That covers the frame size, steps, seed, draft mode and video engine. Set it back, say from 20 steps to 16, and the 16-step clip returns at once, with no render. Changing the project's frame size back does the same for every scene that has a clip at that size, and **Render all** skips those scenes.
 
-A scene with kept clips has a **Versions** button under its clip. It plays them side by side, each labelled with its size, steps and seed. **Use this version** makes one the scene's clip and sets its steps and seed. A clip in another frame size can be played there, but to use it, switch the project back to that size. **Delete** removes one for good.
+A scene with kept clips has a **Versions** button under its clip. It plays them side by side, each labelled with its recorded model, size, steps and seed. **Use this version** makes one the scene's clip and sets its steps and seed. A clip in another frame size can be played there, but to use it, switch the project back to that size. **Delete** removes one for good.
 
-Changing *what* is in the scene is different: the prompt, dialogue, cast, references, length, or the part of the song it performs to. The kept clips are then out of date, and they are deleted once a render of the new content finishes. Until then, undoing the change brings the clip back. If a render fails or you stop it, the scene gets the clip it had before.
+Changing *what* is in the scene is different: the prompt, dialogue, cast, references, length, or the part of the song it performs to. A successful render of the edited scene clears outdated versions for that model. Clips from other models stay in **Versions**. Switching the video engine back restores the matching clip, or the latest clip from that model with a changed-inputs warning if the scene has been edited. Until then, undoing the change brings the clip back. If a render fails or you stop it, the scene gets the clip it had before.
 
 The upscaled copy of a clip is kept with it. Archiving a project deletes its kept versions.
 
@@ -672,6 +672,8 @@ If a render looks suspect, Storyboard says so rather than hiding it. A shot is o
 **Keep this take** marks a render as current without rendering it again. Use it when you know a shot is fine even though its record looks out of date.
 
 ### Make the final video
+
+To add a board-wide replacement, open **Final Video → Global video overlay**, choose a video and select **Replace full frame** or **Replace green screen**. Click **Re-Assemble**. For a green screen, set **Green tolerance** to the value that looked right in **Preview composite frame**; both use the same key. An overlay with a different shape from the project is shown whole, with black bars. The overlay plays once from the first frame of the cut across scene boundaries. The storyboard audio continues underneath, and the original picture resumes if the overlay ends first.
 
 1. Render every shot you want.
 2. Open **Final Video** and click **Re-Assemble** (or the **Re-Assemble** button in the top bar).

@@ -91,7 +91,7 @@ from typing import Any
 from . import assemble as assembly
 from . import upscale as upscaling
 from . import archive as archiving
-from . import project_files, scene_versions, video_filters
+from . import green_key, project_files, scene_versions, video_filters
 from .backends.base import Backend
 from .orchestrator import Orchestrator
 from .render_record import ensure_render_record
@@ -140,7 +140,7 @@ SERVER_CONFIG_NAME = "server-config.json"
 SERVER_RENDER_FIELDS = (
     "status", "reason", "progress", "runtimeSeconds", "outputs", "validation",
     "thumb", "logUrl", "renderedAs", "renderFingerprint", "renderedDialogueSource", "renderedWith",
-    "stills", "recreationMask", "upscaled", "renderedOptions", "heldVersion", "clipStatus",
+    "stills", "recreationMask", "upscaled", "renderedOptions", "heldVersion", "clipStatus", "dubUrl", "dubAppliedMode",
 )
 
 
@@ -167,6 +167,24 @@ def _keep_server_render_state(board: dict, current: dict) -> None:
                 shot[key] = server[key]
             else:
                 shot.pop(key, None)
+        # Capture legacy provenance while the old project model is still known.
+        if (server.get("outputs") and not shot.get("renderedOptions")
+                and (board.get("defaults") or {}).get("model") != (current.get("defaults") or {}).get("model")
+                and server.get("renderFingerprint") == render_fingerprint(server, current)):
+            shot["renderedOptions"] = scene_versions.options_of(server, current)
+
+
+def _keep_global_overlay(board: dict, current: dict) -> None:
+    """Hold the board-wide video overlay as the server has it, over a page save.
+
+    It is set and removed only through the global-overlay endpoint, which the
+    page and MCP share, so a tab opened before the change cannot undo it.
+    """
+    overlay = (current.get("assembly") or {}).get("globalOverlay")
+    if overlay:
+        board["assembly"] = {**(board.get("assembly") or {}), "globalOverlay": overlay}
+    elif board.get("assembly"):
+        board["assembly"].pop("globalOverlay", None)
 
 
 def _keep_locked_shots(board: dict, current: dict) -> None:
@@ -697,6 +715,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _save_from_page(self, slug: str, board: dict) -> dict:
         """Save the page's copy of a board, keeping what only the server owns."""
+        with scene_versions.LOCK:
+            return self._merge_page_save(slug, board)
+
+    def _merge_page_save(self, slug: str, board: dict) -> dict:
         # A stale browser tab must not recreate a deleted storyboard.
         current = self.ctx.store.load(slug)
         if current.get("externalEditRevision") and board.get("externalEditRevision") != current["externalEditRevision"]:
@@ -705,6 +727,7 @@ class Handler(BaseHTTPRequestHandler):
         # does so while the page keeps autosaving its own copy of the board.
         board["soundtrackRender"] = current.get("soundtrackRender")
         _keep_server_render_state(board, current)
+        _keep_global_overlay(board, current)
         _keep_locked_shots(board, current)
         from .scene_arrange import detached_by
         detached = detached_by(self.ctx.store, slug, current, board)
@@ -939,6 +962,56 @@ class Handler(BaseHTTPRequestHandler):
     def _api_post(self, path: str) -> None:
         ctx = self.ctx
 
+        overlay_settings = re.fullmatch(r"/api/boards/([^/]+)/global-overlay", path)
+        if overlay_settings:
+            slug = overlay_settings.group(1)
+            args = self._read_json() or {}
+            overlay = None
+            if args.get("remove") is not True:
+                mode = args.get("mode", "full")
+                if mode not in ("full", "green"):
+                    raise ValueError("Global overlay mode must be full or green")
+                path = self._resolve_within(ctx.data_dir, args.get("path") or "")
+                if path is None or not path.is_file() or path.suffix.lower() not in {".mp4", ".mov", ".m4v", ".webm", ".mkv"}:
+                    raise ValueError("Choose an existing Storyboard video")
+                rel = path.relative_to(ctx.data_dir.resolve()).as_posix()
+                overlay = {"path": rel, "url": "/media/" + rel, "label": path.name, "mode": mode}
+                if mode == "green":
+                    overlay["tolerance"] = green_key.tolerance(args.get("tolerance"))
+            with scene_versions.LOCK:
+                board = ctx.store.load(slug)
+                settings = board.setdefault("assembly", {})
+                if overlay is None:
+                    settings.pop("globalOverlay", None)
+                else:
+                    settings["globalOverlay"] = overlay
+                ctx.store.save(slug, board)
+            return self._send_json({"globalOverlay": overlay})
+
+        preview = re.fullmatch(r"/api/boards/([^/]+)/shots/([^/]+)/composite-preview", path)
+        if preview:
+            from .composite_preview import render
+            slug, shot_id = preview.groups()
+            board = ctx.store.load(slug)
+            args = self._read_json() or {}
+            for number, shot in enumerate(board["shots"], 1):
+                if shot["id"] == urllib.parse.unquote(shot_id):
+                    break
+            else:
+                return self._err(404, "Unknown shot")
+            clip = assembly.shot_clip(ctx.store.project_dir(slug) / "shots" / f"{number:02d}", shot)
+            if clip is None:
+                return self._err(404, "Render the scene before previewing an overlay")
+            rel = args.get("overlay_path") or next(
+                (r["path"] for r in shot.get("referenceImages", []) if r.get("path")), "")
+            plate = self._resolve_within(ctx.data_dir, rel)
+            if plate is None or not plate.is_file():
+                return self._err(404, "Supply an uploaded image or video overlay_path")
+            saved = (board.get("assembly") or {}).get("globalOverlay") or {}
+            if args.get("tolerance") is None:
+                args["tolerance"] = saved.get("tolerance")
+            return self._send_json(render(clip, plate, float(shot.get("trimIn") or 0), args))
+
         if path == "/api/boards":
             payload = self._read_json()
             if payload.get("board"):
@@ -1018,9 +1091,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(409, str(exc))
             return self._send_json(done, 201)
 
-        m = re.fullmatch(r"/api/boards/([^/]+)/refs", path)
+        m = re.fullmatch(r"/api/boards/([^/]+)/(refs|overlay-video)", path)
         if m:
-            return self._upload_ref(m.group(1))
+            return self._upload_ref(m.group(1), overlay=m.group(2) == "overlay-video")
 
         m = re.fullmatch(r"/api/boards/([^/]+)/refs/adopt", path)
         if m:
@@ -2289,7 +2362,7 @@ class Handler(BaseHTTPRequestHandler):
         result = generate_take(self.ctx, slug, shot_id, self._read_json() or {})
         return self._send_json(result, 409 if result.get("error") else 200)
 
-    def _upload_ref(self, slug: str) -> None:
+    def _upload_ref(self, slug: str, *, overlay: bool = False) -> None:
         """Raw-body reference media upload; the filename comes from a header.
 
         Raw body rather than multipart because the stdlib has no multipart
@@ -2312,21 +2385,35 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             raise ValueError("empty upload")
-        if length > MAX_UPLOAD:
+        if overlay and not ALLOWED_EXTENSIONS[ext].startswith("video/"):
+            raise ValueError("Choose a video for the global overlay")
+        if length > MAX_UPLOAD and not overlay:
             raise ValueError("file too large (32 MB limit)")
 
         stem = SAFE_NAME.sub("_", Path(raw_name).stem)[:48] or "ref"
 
         refs = self.ctx.store.refs_dir(slug)
         refs.mkdir(parents=True, exist_ok=True)
-        dest = refs / f"{stem}{ext}"
-        n = 2
-        while dest.exists():
-            dest = refs / f"{stem}-{n}{ext}"
-            n += 1
-        dest.write_bytes(self.rfile.read(length))
+        import tempfile
+        with tempfile.NamedTemporaryFile(dir=refs) as tmp:
+            remaining = length
+            while remaining:
+                chunk = self.rfile.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    raise ValueError("Upload ended before the file was complete")
+                tmp.write(chunk)
+                remaining -= len(chunk)
+            tmp.flush()
+            n = 1
+            while True:
+                dest = refs / (f"{stem}{ext}" if n == 1 else f"{stem}-{n}{ext}")
+                try:
+                    os.link(tmp.name, dest)
+                    break
+                except FileExistsError:
+                    n += 1
 
-        rel = dest.relative_to(self.ctx.data_dir)
+        rel = dest.resolve().relative_to(self.ctx.data_dir.resolve())
         return self._send_json(
             {
                 # stored relative to the data directory, which keeps a

@@ -425,7 +425,12 @@ other than localhost.
 | `sbv_rewrite_prompt` | the 🪄 prompt rewrite button |
 | `sbv_describe_character` | drafting a character description from their portrait |
 | `sbv_start_render` / `sbv_stop_render` / `sbv_status` | **Render** / **Stop** / the live progress rail |
+| `sbv_set_global_overlay` | setting the board-wide replacement video from an MCP-host `file_path` or existing `overlay_path`; choose `full` or `green` (with an optional `tolerance`, 0–189), then call `sbv_assemble` |
+| `sbv_remove_global_overlay` | clearing the board-wide replacement for the next assembly |
+| `sbv_cut_timing` | reading the saved cut’s scene boundaries in seconds for overlay alignment |
+| `sbv_preview_composite` | returning a PNG frame with a green key or a preserved rectangular inset. Use a replacement from `sbv_upload_ref` or the first scene reference image. |
 | `sbv_assemble` | joining rendered clips into `final.mp4` on demand |
+| `sbv_download_clip` | saving a shot or assembled MP4 on the MCP host. Pass its `/media/` URL from `shots[].outputs` or `finalVideo.url` as `media_url`, and a new absolute filename in an existing directory as `file_path`. Returns the saved path and byte count. |
 | `sbv_set_data_dir` / `sbv_restart_server` | **⚙ Settings → Storyboard data folder** |
 
 Since a board is a single JSON document, most edits — the scene description,

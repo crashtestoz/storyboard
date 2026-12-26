@@ -3149,6 +3149,9 @@ textarea.ta-compact {
   }
 }
 
+.clip-actions { flex-wrap: wrap; }
+.clip-actions .clip-download { margin-left: auto; }
+.clip-actions .playback-timecode { margin: 0; white-space: nowrap; }
 .playback-timecode, .cut-timing td { font-variant-numeric: tabular-nums; }
 .cut-timing { margin-block: .75rem; }
 .cut-timing summary { cursor: pointer; }

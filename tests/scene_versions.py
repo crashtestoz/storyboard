@@ -21,7 +21,7 @@ from server import scene_arrange, scene_swap, scene_versions  # noqa: E402
 from server.app import build_server  # noqa: E402
 from server.backends.base import RunResult, JobSpec, Validation  # noqa: E402
 from server.orchestrator import Orchestrator  # noqa: E402
-from server.store import Store, default_shot, stale_reason  # noqa: E402
+from server.store import Store, default_shot, render_fingerprint, stale_reason  # noqa: E402
 
 
 class FakeEngine:
@@ -140,6 +140,24 @@ class Case(unittest.TestCase):
 
 
 class SwitchingOptions(Case):
+    def test_late_running_snapshot_recovers_verified_clip_and_thumbnail(self):
+        board = self.board()
+        shot = board["shots"][0]
+        expected = {key: shot[key] for key in ("outputs", "thumb", "renderFingerprint")}
+        shot.update(status="running", outputs=[], thumb=None, renderFingerprint=None,
+                    prompt="An edit after the render.", heldVersion="older")
+        self.store.save(self.slug, board)
+        restored = self.shot()
+        self.assertEqual(restored["status"], "done")
+        self.assertTrue(self.file(restored["thumb"]).is_file())
+        self.assertEqual({key: restored[key] for key in expected}, expected)
+        self.assertEqual(restored["prompt"], "An edit after the render.")
+        self.assertNotIn("heldVersion", restored)
+
+        (self.root / self.slug / "shots/01/clip.mp4").write_bytes(b"another take")
+        self.store.save(self.slug, board)
+        self.assertFalse(self.shot()["outputs"])
+
     def test_half_turbo_only_switches_drafts_with_references(self):
         ref = self.root / self.slug / "refs/test.png"
         ref.parent.mkdir(exist_ok=True)
@@ -153,6 +171,95 @@ class SwitchingOptions(Case):
         self.render(1)
         self.assertEqual(self.change(halfTurbo=False), [self.ids[0]])
         self.assertEqual(self.change(halfTurbo=True), [self.ids[0]])
+
+    def test_switch_model_restores_clips_and_render_all_skips_them(self):
+        original = self.says()
+        self.assertEqual(self.change(model="ltx-2.5"), self.ids)
+        self.assertIsNone(self.says())
+        self.assertEqual(self.kept()[0]["options"]["model"], "ref2va")
+        self.render()
+        ltx_key = self.shot()["renderFingerprint"]
+        self.assertEqual(self.change(model="ref2va"), self.ids)
+        self.assertEqual(self.says(), original)
+        self.assertEqual(self.shot()["renderedOptions"]["model"], "ref2va")
+        self.render()
+        self.change(model="ltx-2.5")
+        self.assertEqual(self.shot()["renderFingerprint"], ltx_key)
+        self.render()
+        self.assertEqual(len(self.engine.renders), 3)
+
+    def test_editing_for_another_model_keeps_the_original_clip(self):
+        original = self.says()
+        self.change(model="ltx-2.5")
+        self.change(1, prompt="Waves on the shore.")
+        self.render(1)
+        ltx = self.says()
+        self.change(model="ref2va")
+        self.assertEqual(self.says(), original)
+        self.assertTrue(stale_reason(self.shot(), self.board()))
+        self.change(model="ltx-2.5")
+        self.assertEqual(self.says(), ltx)
+        self.assertFalse(stale_reason(self.shot(), self.board()))
+        self.assertEqual(len(self.engine.renders), 1)
+
+    def ltx_as_recorded_before(self, steps=20):
+        """An LTX clip from when the scene's own steps were still hashed."""
+        self.change(model="ltx-2.5")
+        self.change(1, steps=steps)
+        self.render(1)
+        board = json.loads(self.store.board_path(self.slug).read_text())
+        shot = board["shots"][0]
+        shot["renderFingerprint"] = render_fingerprint(shot, board, _steps=steps)
+        shot["renderedOptions"]["steps"] = steps
+        shot["renderedWith"]["steps"] = 8
+        return board, shot
+
+    def test_ltx_steps_do_not_ask_for_a_new_render(self):
+        self.change(model="ltx-2.5")
+        self.render(1)
+        for steps in (20, 40, 8):
+            self.change(1, steps=steps)
+            self.assertFalse(stale_reason(self.shot(), self.board()))
+        self.change(1, seed=8)
+        self.assertTrue(stale_reason(self.shot(), self.board()))
+
+    def test_other_models_still_count_steps(self):
+        self.change(1, steps=20)
+        self.assertTrue(stale_reason(self.shot(), self.board()))
+
+    def test_older_ltx_clip_stays_current(self):
+        board, shot = self.ltx_as_recorded_before()
+        self.assertFalse(stale_reason(shot, board))
+        self.store.board_path(self.slug).write_text(json.dumps(board))
+        healed = self.board()
+        self.assertEqual(healed["shots"][0]["renderFingerprint"], render_fingerprint(healed["shots"][0], healed))
+        self.change(1, steps=30)
+        self.assertFalse(stale_reason(self.shot(), self.board()))
+
+    def test_ltx_clip_really_made_at_other_steps_is_changed(self):
+        board, shot = self.ltx_as_recorded_before()
+        shot["renderedWith"]["steps"] = 20
+        self.assertTrue(stale_reason(shot, board))
+
+    def test_older_kept_ltx_clip_comes_back_and_is_not_deleted(self):
+        board, shot = self.ltx_as_recorded_before()
+        said = self.says()
+        scene_versions.file_away(self.store, self.slug, board, shot, 1)
+        board["defaults"]["model"] = "ref2va"
+        self.store.save(self.slug, board)
+        self.change(model="ref2va")
+        old = [v for v in self.kept() if v["options"]["model"] == "ltx-2.5"]
+        self.assertEqual([v["options"]["steps"] for v in old], [20])
+        self.change(model="ltx-2.5")
+        self.assertEqual(self.says(), said)
+        self.assertFalse(stale_reason(self.shot(), self.board()))
+        self.assertEqual(self.change(), [])         # settled: it does not swap again
+
+    def test_new_ltx_render_keeps_older_versions_of_the_same_content(self):
+        board, shot = self.ltx_as_recorded_before()
+        scene_versions.file_away(self.store, self.slug, board, shot, 1)
+        self.store.save(self.slug, board)
+        self.assertEqual(scene_versions.prune(self.store, self.slug, self.board(), self.shot()), 0)
 
     def test_steps_there_and_back_without_rendering(self):
         self.assertEqual(self.change(1, steps=20), [])
