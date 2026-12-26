@@ -322,7 +322,7 @@ def t_cut_timing(args: dict[str, Any]) -> Any:
 def t_preview_composite(args: dict[str, Any]) -> Any:
     slug, shot = q(require(args, "slug")), q(require(args, "shot_id"))
     return api("POST", f"/api/boards/{slug}/shots/{shot}/composite-preview",
-               body={k: args[k] for k in ("overlay_path", "mode", "frame", "tolerance", "inset") if k in args})
+               body={k: args[k] for k in ("overlay_path", "mode", "frame", "tolerance", "inset", "pip") if k in args})
 
 
 def t_set_global_overlay(args: dict[str, Any]) -> Any:
@@ -343,7 +343,8 @@ def t_set_global_overlay(args: dict[str, Any]) -> Any:
                       headers={"Content-Length": str(os.fstat(video.fileno()).st_size),
                                "X-Filename": path.name.encode("ascii", "replace").decode("ascii")})
         stored = ref["path"]
-    return api("POST", prefix + "/global-overlay", body={"mode": mode, "path": stored, "tolerance": args.get("tolerance")})
+    return api("POST", prefix + "/global-overlay", body={"mode": mode, "path": stored, "tolerance": args.get("tolerance"),
+                                                             "pip": args.get("pip")})
 
 
 def t_remove_global_overlay(args: dict[str, Any]) -> Any:
@@ -654,6 +655,14 @@ TOOLS: list[dict[str, Any]] = [
                 "mode": {"type": "string", "enum": ["full", "green"], "default": "full"},
                 "tolerance": {"type": "integer", "minimum": 0, "maximum": 189, "default": 125,
                               "description": "Green mode only. Higher removes more shades of green; matches sbv_preview_composite."},
+                "pip": {"type": ["boolean", "object"], "additionalProperties": False,
+                        "description": "Green mode only. true or an object of settings floats each scene's picture-in-picture box (a rectangle filmed on green) over the overlay with rounded corners, a border and a shadow. Each call replaces the overlay's settings, so leave it out to turn this off.",
+                        "properties": {
+                            "size": {"type": "integer", "minimum": 10, "maximum": 80, "default": 36, "description": "Width, % of the frame's width."},
+                            "corners": {"type": "integer", "minimum": 0, "maximum": 50, "default": 8, "description": "Corner radius, % of the box's shorter side."},
+                            "gap": {"type": "integer", "minimum": 0, "maximum": 20, "default": 5, "description": "Space to the frame's edges, % of its height."},
+                            "border": {"type": "integer", "minimum": 0, "maximum": 20, "default": 4, "description": "Border in pixels of a 1080-high frame."},
+                            "shadow": {"type": "integer", "minimum": 0, "maximum": 100, "default": 80, "description": "Shadow strength, %."}}},
                 "file_path": {"type": "string", "description": "Absolute video path on the MCP host to upload."},
                 "overlay_path": {"type": "string", "description": "Existing video path relative to the Storyboard data folder."},
             },
@@ -686,6 +695,14 @@ TOOLS: list[dict[str, Any]] = [
                 "mode": {"enum": ["green", "inset"], "default": "green", "type": "string"},
                 "tolerance": {"type": "integer", "minimum": 0, "maximum": 189,
                               "description": "Defaults to the board's saved global overlay tolerance, or 125."},
+                "pip": {"type": ["boolean", "object"], "additionalProperties": False,
+                        "description": "Green mode only. Floats the scene's picture-in-picture box; see sbv_set_global_overlay. Defaults to the board's saved setting; false previews without it.",
+                        "properties": {
+                            "size": {"type": "integer", "minimum": 10, "maximum": 80, "default": 36, "description": "Width, % of the frame's width."},
+                            "corners": {"type": "integer", "minimum": 0, "maximum": 50, "default": 8, "description": "Corner radius, % of the box's shorter side."},
+                            "gap": {"type": "integer", "minimum": 0, "maximum": 20, "default": 5, "description": "Space to the frame's edges, % of its height."},
+                            "border": {"type": "integer", "minimum": 0, "maximum": 20, "default": 4, "description": "Border in pixels of a 1080-high frame."},
+                            "shadow": {"type": "integer", "minimum": 0, "maximum": 100, "default": 80, "description": "Shadow strength, %."}}},
                 "inset": {"type": "array", "minItems": 4, "maxItems": 4,
                           "items": {"type": "number", "minimum": 0, "maximum": 1},
                           "description": "Required in inset mode: [left, top, width, height] as fractions of the frame."},

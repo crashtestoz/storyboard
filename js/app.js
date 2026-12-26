@@ -5794,15 +5794,20 @@ function globalOverlayControl(busy) {
   mode.value = overlay?.mode || "full";
   mode.setAttribute("aria-label", "Global overlay mode");
   const tolerance = greenToleranceInput(overlay?.tolerance);
-  tolerance.label.hidden = mode.value !== "green";
-  const settings = () => ({mode: mode.value, tolerance: Number(tolerance.input.value)});
+  const floating = floatingBoxInputs(overlay?.pip);
+  const showControls = () => {
+    tolerance.label.hidden = floating.label.hidden = mode.value !== "green";
+    floating.sliders.hidden = mode.value !== "green" || !floating.on.checked;
+  };
+  showControls();
+  const settings = () => ({mode: mode.value, tolerance: Number(tolerance.input.value), pip: floating.value()});
   const note = el("div", "field-note", "Starts at 00:00:00:00. The video plays once over the final cut and keeps the storyboard audio.");
   async function saveOverlay(value) {
     // Board saves leave the overlay alone, so it goes through its own endpoint.
     group.disabled = true;
     try {
       const res = await req("POST", "/api/boards/" + encodeURIComponent(slug) + "/global-overlay",
-        value ? {path: value.path, mode: value.mode, tolerance: value.tolerance} : {remove: true});
+        value ? {path: value.path, mode: value.mode, tolerance: value.tolerance, pip: value.pip} : {remove: true});
       if (state.slug !== slug || !state.board) return;
       takeGlobalOverlay(res.globalOverlay || undefined);
       renderPreview();
@@ -5825,12 +5830,13 @@ function globalOverlayControl(busy) {
       await saveOverlay({...ref, ...settings()});
     } catch (err) { note.textContent = err.message; group.disabled = false; }
   };
-  mode.onchange = () => {
-    tolerance.label.hidden = mode.value !== "green";
+  const changed = () => {
+    showControls();
     if (overlay) saveOverlay({...overlay, ...settings()});
   };
-  tolerance.input.onchange = () => { if (overlay) saveOverlay({...overlay, ...settings()}); };
-  group.append(file, mode, tolerance.label);
+  mode.onchange = tolerance.input.onchange = floating.on.onchange = changed;
+  for (const input of Object.values(floating.inputs)) input.onchange = changed;
+  group.append(file, mode, tolerance.label, floating.label, floating.sliders);
   if (overlay) {
     const remove = el("button", "btn btn-sm", "Remove overlay");
     remove.type = "button";

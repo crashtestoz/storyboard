@@ -28,6 +28,91 @@ function greenToleranceInput(value) {
   return {label, input};
 }
 
+// Floating picture-in-picture box: the same settings and rules as
+// server/floating_pip.py, which the final cut uses. Change them together.
+const PIP_OPTIONS = {       // name: [default, lowest, highest, label]
+  size: [36, 10, 80, "Size "], corners: [8, 0, 50, "Rounded corners "], gap: [5, 0, 20, "Gap to edges "],
+  border: [4, 0, 20, "Border "], shadow: [80, 0, 100, "Shadow "],
+};
+function floatingBoxInputs(saved) {
+  const label = el("label", null), on = el("input");
+  on.type = "checkbox";
+  on.checked = !!saved;
+  label.append(on, " Floating picture-in-picture box");
+  const sliders = el("div", "pip-settings"), inputs = {};
+  for (const [name, [start, low, high, text]] of Object.entries(PIP_OPTIONS)) {
+    const row = el("label", null, text), input = el("input"), shown = el("output");
+    input.type = "range";
+    input.min = String(low); input.max = String(high);
+    input.value = String(saved?.[name] ?? start);
+    shown.textContent = input.value;
+    input.addEventListener("input", () => { shown.textContent = input.value; });
+    row.append(input, shown);
+    sliders.append(row);
+    inputs[name] = input;
+  }
+  const value = () => on.checked
+    ? Object.fromEntries(Object.entries(inputs).map(([name, input]) => [name, Number(input.value)])) : null;
+  return {label, sliders, on, inputs, value};
+}
+
+function pipBox(pixels, width, height, threshold) {
+  const rows = new Array(height).fill(0), cols = new Array(width).fill(0);
+  const kept = new Uint8Array(width * height);
+  let total = 0;
+  for (let i = 0, p = 0; p < kept.length; i += 4, p++) {
+    const excess = pixels[i+1] - Math.max(pixels[i], pixels[i+2]);
+    if ((threshold - excess) / 16 < 0.5) continue;
+    kept[p] = 1; total++;
+    rows[Math.floor(p / width)]++; cols[p % width]++;
+  }
+  const span = counts => {
+    const half = counts.reduce((a, b) => Math.max(a, b), 0) / 2;
+    return [counts.findIndex(n => n >= half), counts.findLastIndex(n => n >= half) + 1];
+  };
+  if (!total) return null;
+  let [left, right] = span(cols), [top, bottom] = span(rows);
+  const area = (right - left) * (bottom - top), frame = width * height;
+  if ((right - left) * 10 < width || (bottom - top) * 10 < height || area > 0.8 * frame) return null;
+  let inside = 0;
+  for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) inside += kept[y * width + x];
+  if (inside < 0.97 * area || total - inside > 0.03 * (frame - area)) return null;
+  // Drop the blurred line where the box meets the green.
+  const trim = Math.max(1, Math.round(height * 0.004));
+  if (left > 1) left += trim;
+  if (top > 1) top += trim;
+  if (right < width - 1) right -= trim;
+  if (bottom < height - 1) bottom -= trim;
+  return {x: left, y: top, w: right - left, h: bottom - top};
+}
+
+function drawFloatingBox(ctx, source, box, pip, width, height) {
+  const even = n => Math.max(2, 2 * Math.round(n / 2));
+  const gap = height * pip.gap / 100;
+  const zoom = Math.min(width * pip.size / 100 / box.w, (width - 2 * gap) / box.w, (height - 2 * gap) / box.h);
+  const w = even(box.w * zoom), h = even(box.h * zoom);
+  const x = 2 * Math.round((box.x + box.w / 2 > width / 2 ? width - w - gap : gap) / 2);
+  const y = 2 * Math.round((box.y + box.h / 2 > height / 2 ? height - h - gap : gap) / 2);
+  const radius = Math.min(w, h) * pip.corners / 100, border = height * pip.border / 1080;
+  const shape = (grow, r) => {
+    ctx.beginPath();
+    ctx.roundRect(x - grow, y - grow, w + 2 * grow, h + 2 * grow, r);
+  };
+  ctx.save();
+  ctx.shadowColor = `rgba(0,0,0,${pip.shadow / 100})`;
+  ctx.shadowBlur = height * 0.045;
+  ctx.shadowOffsetY = height * 0.015;
+  ctx.fillStyle = "#c9d3e6";
+  shape(border, radius ? radius + border : 0);
+  ctx.fill();
+  ctx.restore();
+  ctx.save();
+  shape(0, radius);
+  ctx.clip();
+  ctx.drawImage(source, box.x, box.y, box.w, box.h, x, y, w, h);
+  ctx.restore();
+}
+
 // The same fit as server/overlay_fit.py: the whole overlay, centred, on black.
 const OVERLAY_SNAP = 0.02;
 function drawFitted(ctx, plate, width, height) {
@@ -107,6 +192,7 @@ function previewCompositeFrame(player, shot) {
   file.accept = "image/*,video/*";
   const {label: tolerance, input: strength} =
     greenToleranceInput(state.board?.assembly?.globalOverlay?.tolerance);
+  const floating = floatingBoxInputs(state.board?.assembly?.globalOverlay?.pip);
   const note = el("p", "field-note");
   const canvas = el("canvas");
   canvas.width = source.width; canvas.height = source.height;
@@ -122,7 +208,8 @@ function previewCompositeFrame(player, shot) {
   };
   const sourcePixels = source.getContext("2d").getImageData(0, 0, source.width, source.height);
   function draw() {
-    tolerance.hidden = mode.value !== "green";
+    tolerance.hidden = floating.label.hidden = mode.value !== "green";
+    floating.sliders.hidden = mode.value !== "green" || !floating.on.checked;
     save.disabled = !plate || (mode.value === "inset" && !inset);
     ctx.drawImage(source, 0, 0);
     if (!plate) return;
@@ -134,9 +221,13 @@ function previewCompositeFrame(player, shot) {
       const {x,y,w,h} = inset;
       ctx.drawImage(source, x,y,w,h, x,y,w,h);
     } else {
-      const result = ctx.getImageData(0, 0, canvas.width, canvas.height);
       const pixels = sourcePixels.data;
       const threshold = 205 - Number(strength.value);
+      const pip = floating.value();
+      const box = pip && pipBox(pixels, canvas.width, canvas.height, threshold);
+      if (box) return drawFloatingBox(ctx, source, box, pip, canvas.width, canvas.height);
+      if (pip) note.textContent = "No box on green found in this frame, so only the green is replaced.";
+      const result = ctx.getImageData(0, 0, canvas.width, canvas.height);
       for (let i = 0; i < pixels.length; i += 4) {
         const excess = pixels[i+1] - Math.max(pixels[i], pixels[i+2]);
         const opacity = Math.min(1, Math.max(0, (threshold - excess) / 16));
@@ -212,6 +303,8 @@ function previewCompositeFrame(player, shot) {
   };
   mode.onchange = draw;
   strength.oninput = draw;
+  floating.on.onchange = draw;
+  for (const input of Object.values(floating.inputs)) input.oninput = draw;
   save.onclick = () => canvas.toBlob(blob => {
     if (!blob) return;
     const link = document.createElement("a");
@@ -224,8 +317,8 @@ function previewCompositeFrame(player, shot) {
   replacement.append(file);
   mode.setAttribute("aria-label", "Composite mode");
   const controls = el("div", "preview-actions");
-  controls.append(mode, tolerance, save, close);
-  dialog.append(el("h3", null, "Composite frame · " + cutTimecode(time)), replacement, controls, note, canvas);
+  controls.append(mode, tolerance, floating.label, save, close);
+  dialog.append(el("h3", null, "Composite frame · " + cutTimecode(time)), replacement, controls, floating.sliders, note, canvas);
   document.body.append(dialog);
   dialog.showModal();
   draw();
