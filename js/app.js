@@ -5781,11 +5781,13 @@ function renderYouTubeExportSettings() {
 function globalOverlayControl(busy) {
   const board = state.board, slug = state.slug;
   const overlay = board.assembly?.globalOverlay;
-  const group = el("fieldset", "cut-settings-group");
+  const group = el("fieldset", "cut-settings-group global-overlay");
   group.disabled = busy;
   group.appendChild(el("legend", null, "Global video overlay"));
+  // The buttons below open this; the browser's own file control stays hidden.
   const file = el("input");
   file.type = "file";
+  file.hidden = true;
   file.accept = ".mp4,.mov,.m4v,.webm,.mkv";
   file.setAttribute("aria-label", "Global overlay video file");
   const mode = el("select");
@@ -5829,6 +5831,7 @@ function globalOverlayControl(busy) {
                    "X-Filename": selected.name.replace(/[^\x20-\x7e]/g, "_")});
       await saveOverlay({...ref, ...settings()});
     } catch (err) { note.textContent = err.message; group.disabled = false; }
+    file.value = "";  // so the same file can be chosen again
   };
   const changed = () => {
     showControls();
@@ -5836,14 +5839,23 @@ function globalOverlayControl(busy) {
   };
   mode.onchange = tolerance.input.onchange = floating.on.onchange = changed;
   for (const input of Object.values(floating.inputs)) input.onchange = changed;
-  group.append(file, mode, tolerance.label, floating.label, floating.sliders);
+  const fileRow = el("div", "overlay-file");
+  const name = el("span", overlay ? "overlay-name" : "overlay-name empty",
+    overlay ? overlay.label || overlay.path : "No video added");
+  if (overlay) name.title = name.textContent;
+  const choose = el("button", "btn btn-sm", overlay ? "Replace" : "Choose video");
+  choose.type = "button";
+  choose.onclick = () => file.click();
+  fileRow.append(name, choose);
   if (overlay) {
-    const remove = el("button", "btn btn-sm", "Remove overlay");
+    const remove = el("button", "btn btn-sm overlay-remove", "🗑");
     remove.type = "button";
+    remove.title = "Remove overlay";
+    remove.setAttribute("aria-label", remove.title);
     remove.onclick = () => saveOverlay(null);
-    group.append(el("span", "final-meta", overlay.label || overlay.path), remove);
+    fileRow.append(remove);
   }
-  group.appendChild(note);
+  group.append(file, fileRow, mode, tolerance.label, floating.label, floating.sliders, note);
   return group;
 }
 

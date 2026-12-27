@@ -3161,3 +3161,27 @@ textarea.ta-compact {
 .composite-preview .preview-actions { margin-block: .75rem; }
 .pip-settings { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
 .pip-settings[hidden] { display: none; }
+
+/* Final video tab: the board-wide overlay. Its file leads, settings follow. */
+.global-overlay {
+  min-width: 0;
+  margin: var(--sp-5) 0 var(--sp-4);
+  padding: var(--sp-3) var(--sp-4) var(--sp-4);
+  gap: var(--sp-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+}
+.global-overlay legend { padding: 0 var(--sp-2); font-size: var(--fs-sm); font-weight: 600; }
+.overlay-file { display: flex; align-items: center; gap: var(--sp-2); }
+.overlay-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+}
+.overlay-name.empty { color: var(--text-faint); }
+.overlay-file .btn { flex: none; }
+.overlay-remove:hover { border-color: var(--err); color: var(--err); }
+.global-overlay .pip-settings { gap: var(--sp-3) var(--sp-4); }
