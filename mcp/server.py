@@ -51,6 +51,23 @@ SERVER_NAME = "storyboard"
 SERVER_VERSION = "0.1.0"
 PROTOCOL_VERSION = "2024-11-05"
 
+# Sent once, in the initialize reply. Keep it under 2,000 characters: some
+# clients cut longer instructions short.
+INSTRUCTIONS = """\
+Storyboard: build, render and assemble video projects.
+
+## Replace a green screen with a screen recording
+For training videos: a presenter in a box on flat green, over a recording. Render the presenter first, then record to fit.
+1. Render every presenter scene on green (sbv_start_render). Start each from the same clean green start frame; chaining last frames gets darker.
+2. sbv_assemble, then sbv_cut_timing for each scene's start and end.
+3. Record the screen outside this MCP: one video for the whole cut, from time zero, same length and aspect ratio, 24 fps. Keep the presenter's corner clear. tools/record_tutorial.py in the Storyboard repo scripts clicks timed to the spoken words; use a demo Storyboard on another port, never the live one.
+4. sbv_set_global_overlay with slug, file_path (absolute), mode "green", pip true, tolerance 165 (a good start for H3 footage; default 125). The default mode "full" hides the presenter. Each call replaces all settings, so repeat pip and tolerance.
+5. sbv_preview_composite on a scene in each corner used, with overlay_path set to assembly.globalOverlay.path from sbv_get_board. Checks the key and box only: video restarts at each scene, so not click timing. Green edge: raise tolerance. Presenter vanishing: lower it.
+6. sbv_assemble again, then check timing in the final video. Presenter audio is kept and nothing is re-rendered. Repeat 4-6 to change the recording or box.
+If a scene's length changes, record again. There is one overlay per board, not one per scene. To undo: sbv_remove_global_overlay, then sbv_assemble.
+Full guide: docs/USER-GUIDE.md, "Make a training video with a presenter".
+"""
+
 
 def _base_url() -> str:
     explicit = os.environ.get("SBV_MCP_URL")
@@ -789,6 +806,7 @@ def handle_message(msg: dict[str, Any]) -> None:
                 "protocolVersion": params.get("protocolVersion", PROTOCOL_VERSION),
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                "instructions": INSTRUCTIONS,
             }
         )
         return

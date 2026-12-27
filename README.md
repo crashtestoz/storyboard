@@ -126,7 +126,7 @@ the corner. The presenter comes first, and the screen recording is made to fit.
 1. **Write the script and the clicks together.** Give each scene one short
    line and the action that goes with it.
 2. **Render the presenter on green.** Each scene shows them in a box on a plain
-   green background. Start each scene from the last frame of the one before.
+   green background. Start every scene from the same clean picture.
 3. **Measure the cut.** The timing sheet gives every scene's start, end and
    length at 24 fps.
 4. **Record the screen to match.** Use any screen recorder, or script the clicks

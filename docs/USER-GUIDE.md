@@ -697,7 +697,7 @@ For each scene, write what the presenter says and what happens on screen while t
 2. Add the picture as the **Start frame** of the first scene.
 3. In the **Scene description**, describe the layout: plain, even green everywhere, with one rectangular box in the corner and the presenter inside it.
 4. In each shot prompt, say that the green and the box stay exactly the same from start to finish, and that all movement stays inside the box.
-5. For each later scene, use **Chain start frame from…** and pick the scene before it. The presenter then carries on smoothly across the cut.
+5. Use the same original picture as the **Start frame** of every later scene. Do not use **Chain start frame from…** here: each chained scene starts from a rendered frame, so the picture gets darker from scene to scene.
 6. Check the words, voice and lip-sync, then lock each scene you are happy with. If a scene's length changes later, the recording has to change too.
 
 **3. Measure the cut**
