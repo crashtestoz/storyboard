@@ -11,10 +11,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from server.assemble import assemble, native_speech_clips, stray_sounds  # noqa: E402
+from server import listen, opening_voice  # noqa: E402
+from server.tools.clean_opening import scrap_end  # noqa: E402
 from tests.assemble_fade import FFMPEG, audio_peak_db  # noqa: E402
 
 BURST_THEN_SPEECH = "if(lt(t,0.2)+gt(t,0.6),0.2*sin(2*PI*300*t),0)"
@@ -79,6 +82,49 @@ class StraySounds(unittest.TestCase):
         a = self.clip("a", BURST_THEN_SPEECH)
         out, _ = self.cut([a])
         self.assertGreater(audio_peak_db(out, 0.05, 0.1), -20)
+
+    def test_a_voice_over_background_sound_is_replaced_by_the_cleaned_sound(self):
+        """With Demucs stood in for: a driver that writes a quiet file."""
+        a, b, c = (self.clip(n, ROOM_TONE) for n in "abc")
+        c.write_bytes(c.read_bytes() + b"0")              # different content, so its own cache entry
+        driver = self.dir / "driver.py"
+        driver.write_text(
+            "import json,subprocess,sys\n"
+            "jobs=json.load(open(sys.argv[1])); out=[]\n"
+            "for j in jobs:\n"
+            "    if j['clip'].endswith('c.mp4'): out.append({'error':'x'}); continue\n"
+            "    subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','anullsrc=r=44100:cl=stereo:d=2',j['out']],check=True)\n"
+            "    out.append({'end':0.2})\n"
+            "json.dump(out,open(sys.argv[2],'w'))\n")
+        cache = self.dir / "work" / "listen"
+        effect = {"clip": str(b), "path": str(a), "at": 1.0, "volume": 0.0, "label": "fx"}   # another late input
+        options = dict(nativeSpeech=[str(a), str(c)], openingCache=str(cache), soundEffects=[effect])
+        tool = {"ok": True, "python": sys.executable, "models": "", "message": ""}
+        with patch.object(opening_voice, "DRIVER", driver), patch.object(listen, "tool", lambda root=None: tool):
+            out, res = self.cut([b, a, c], **options)
+        self.assertGreater(audio_peak_db(out, 0.05, 0.1), -20)       # b was not H3's own speech
+        self.assertLess(audio_peak_db(out, 2.03, 1.9), -50)          # a plays its cleaned sound
+        self.assertGreater(audio_peak_db(out, 4.05, 0.1), -20)       # c could not be cleaned: as it was
+        self.assertTrue(any("a: removed a stray voice" in line for line in res.log), res.log)
+        self.assertTrue(any("in 1 scene(s)" in line for line in res.log), res.log)
+        # Next time a comes from the cache; without the add-on the cut still works.
+        off = {"ok": False, "message": "not installed"}
+        with patch.object(listen, "tool", lambda root=None: off):
+            out, res = self.cut([b, a, c], **options)
+        self.assertLess(audio_peak_db(out, 2.03, 1.9), -50)
+        self.assertTrue(any("not installed" in line for line in res.log))
+
+    def test_where_a_scrap_of_voice_ends(self):
+        def levels(*parts):
+            return [db for db, seconds in parts for _ in range(round(seconds * 100))]
+        self.assertEqual(scrap_end(levels((-15, 0.3), (-70, 0.6), (-12, 1))), 0.3)
+        # an echo is taken along
+        self.assertEqual(scrap_end(levels((-15, 0.3), (-38, 0.2), (-70, 0.6), (-12, 1))), 0.5)
+        for name, parts in {"no voice": [(-70, 2)], "line at once": [(-15, 2)], "line later": [(-70, 0.5), (-12, 1)],
+                            "short pause": [(-15, 0.3), (-70, 0.2), (-12, 1)],
+                            "a longer first phrase": [(-15, 0.9), (-70, 0.6), (-12, 1)]}.items():
+            with self.subTest(name):
+                self.assertEqual(scrap_end(levels(*parts)), 0.0)
 
     def test_only_scenes_h3_spoke(self):
         shots = []

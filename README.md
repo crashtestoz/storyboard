@@ -362,7 +362,7 @@ setup/add.sh voices      # for example
 | `setup/add.sh images` | **Create Image** previews with Krea-2 through vpipe | ~33 GB |
 | `setup/add.sh images-mflux` | **Create Image** with mflux (Z-Image Turbo) instead | ~11 GB |
 | `setup/add.sh soundtrack` | Music under the final video (Stable Audio 3) | ~7 GB |
-| `setup/add.sh listener` | Soundtrack analysis for the AD (Demucs) | ~470 MB |
+| `setup/add.sh listener` | Soundtrack analysis for the AD, and removing H3's stray opening voice from scenes with background sound (Demucs) | ~470 MB |
 | `setup/add.sh upscaler` | Real-ESRGAN image upscaling for the final cut | ~180 MB |
 | `setup/add.sh seedvr2` | SeedVR2 video upscaling for high-memory Macs | ~9 GB |
 

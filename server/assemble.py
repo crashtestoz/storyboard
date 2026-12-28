@@ -506,7 +506,8 @@ def stray_sounds(clip: Path) -> tuple[float, float | None]:
     H3 often opens a scene with a fraction of a second of voice-like noise,
     then complete silence, then the line; and often starts another sound just
     as the clip runs out. Speech that starts straight away, and clips with any
-    background sound, have no such silence and are left alone.
+    background sound, have no such silence and are left alone; an opening one
+    over background sound is opening_voice.clean's to find.
     """
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -622,6 +623,7 @@ def board_options(board: dict, project_dir: Path, data_dir: Path) -> dict:
     ]
     options["muted"] = muted_clips(board, project_dir)
     options["nativeSpeech"] = native_speech_clips(board, project_dir)
+    options["openingCache"] = str(project_dir / "work" / "listen")
     matched = colour_matched_clips(board, project_dir)
     if matched:
         options["colourMatch"] = matched
@@ -1048,6 +1050,15 @@ def assemble(
                    for (_, clip), edge in zip(clips, edges)]
     muted = set(options.get("muted") or [])
     native_speech = set(options.get("nativeSpeech") or [])
+    strays = {str(clip): stray_sounds(clip) for _, clip in clips
+              if str(clip) in native_speech and str(clip) not in muted and _has_audio(clip)}
+    cleaned: dict[str, tuple[Path, float]] = {}
+    unsilenced = [Path(clip) for clip, (opening, _) in strays.items() if not opening]
+    if unsilenced and options.get("openingCache"):
+        from . import opening_voice
+        cleaned, problem = opening_voice.clean(unsilenced, Path(options["openingCache"]))
+        if problem:
+            res.log.append(f"[WARN] openings with background sound were not all checked for a stray voice: {problem}")
     colour = _colour_fixes(clips, timings, fades, inputs, options, fps, res)
     filters = []
     for i, ((_, clip), (start, duration)) in enumerate(zip(clips, timings)):
@@ -1073,13 +1084,19 @@ def assemble(
             f"fps={fps},format=yuv420p{colour.get(i, '')}{video_fades},settb=AVTB[v{i}]"
         )
         if str(clip) not in muted and _has_audio(clip):
-            audio = f"[{i}:a]atrim=start={start}:duration={length},asetpts=PTS-STARTPTS"
+            source = f"{i}:a"
+            if str(clip) in cleaned:
+                source = f"clean{i}"      # its input is added after all the others, below
+                if cleaned[str(clip)][1] > start:
+                    res.log.append(f"[INFO] {clips[i][0]}: removed a stray voice from its first "
+                                   f"{cleaned[str(clip)][1] - start:.2f} s, keeping the background")
+            audio = f"[{source}]atrim=start={start}:duration={length},asetpts=PTS-STARTPTS"
         else:
             audio = f"anullsrc=r={SAMPLE_RATE}:cl=stereo,atrim=duration={length}"
         audio += f",aresample={SAMPLE_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo"
         audio += f",apad,atrim=duration={length},asetpts=PTS-STARTPTS"
-        if str(clip) in native_speech and str(clip) not in muted:
-            opening, closing = stray_sounds(clip)
+        if str(clip) in strays:
+            opening, closing = strays[str(clip)]
             # A fade silences everything before it when it comes in late, and
             # everything after it when it goes out early.
             if opening > start:
@@ -1224,6 +1241,10 @@ def assemble(
     if picture_filter := options.get("pictureFilterChain"):
         filters.append(f"{video_out}{picture_filter},format=yuv420p[vfiltered]")
         video_out = "[vfiltered]"
+    for i, (_, clip) in enumerate(clips):
+        if str(clip) in cleaned:
+            filters.append(f"[{argv.count('-i')}:a]anull[clean{i}]")
+            argv += ["-i", str(cleaned[str(clip)][0])]
     out.parent.mkdir(parents=True, exist_ok=True)
     temporary = out.with_name(out.stem + ".assembling.mp4")
     argv += ["-filter_complex", ";".join(filters), "-map", video_out, "-map", audio_out,
