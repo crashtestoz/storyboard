@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote
 
-from .store import Store, artifact_filename, chain_frame_limit, last_saved_frame, render_fingerprint, half_turbo_draft, effective_steps, matches_ltx_steps
+from .store import Store, artifact_filename, chain_frame_limit, last_saved_frame, render_fingerprint, half_turbo_draft, detailed_draft, effective_steps, matches_ltx_steps
 
 VERSIONS_DIR = "scene-versions"
 RECORD = "version.json"
@@ -69,6 +69,7 @@ def options_of(shot: dict[str, Any], board: dict[str, Any]) -> dict[str, Any]:
             "steps": effective_steps(shot, board), "seed": int(shot.get("seed") or 0),
             "draft": bool(defaults.get("draft")),
             "halfTurbo": half_turbo_draft(shot, board),
+            "detailedDraft": detailed_draft(shot, board),
             "sketch": bool(defaults.get("draft")) and bool(defaults.get("sketch")),
             "model": shot.get("model") or defaults.get("model") or "ref2va",
             **({"chain": chain} if chain else {})}
@@ -82,6 +83,7 @@ def _fingerprint_with(shot: dict[str, Any], board: dict[str, Any], options: dict
             shot[key] = {k: v for k, v in {**shot[key], **frame}.items() if v is not None}
     board = {**board, "defaults": {**(board.get("defaults") or {}), "resolution": options.get("resolution"),
                                    "model": options.get("model"), "halfTurbo": options.get("halfTurbo", False),
+                                   "detailedDraft": options.get("detailedDraft", False),
                                    "draft": options.get("draft"), "sketch": options.get("sketch")}}
     # The recorded count as it stands: LTX clips filed before its fixed steps
     # stopped counting are kept under the scene's own number.
@@ -124,7 +126,8 @@ def rendered_options(shot: dict[str, Any], board: dict[str, Any]) -> dict[str, A
                                                 dict.fromkeys(int(n) for n in steps if n)):
         options = {**now, "resolution": size, "steps": count, "draft": draft[0], "sketch": draft[1]}
         for half in ([now["halfTurbo"], not now["halfTurbo"]] if draft == (True, False) else [False]):
-            options["halfTurbo"] = half
+            # Every Detailed draft records its options, so none is searched for.
+            options.update(halfTurbo=half, detailedDraft=False)
             if _fingerprint_with(shot, board, options) == key:
                 return options
     return None
@@ -462,7 +465,7 @@ def use(store: Store, slug: str, shot_id: str, key: str) -> dict[str, Any]:
         if not same_content(shot, board, key, options):
             raise RuntimeError("The scene's prompt, cast, references or length has changed since this version.")
         now = options_of(shot, board)
-        if any(options.get(k, False) != now[k] for k in ("resolution", "draft", "sketch", "halfTurbo", "model")):
+        if any(options.get(k, False) != now[k] for k in ("resolution", "draft", "sketch", "halfTurbo", "detailedDraft", "model")):
             raise RuntimeError("This version needs another project model, resolution or draft setting. Change that first.")
         if options.get("chain") != now.get("chain"):
             raise RuntimeError("This version starts from another last frame of the scene it is linked to.")
@@ -557,7 +560,7 @@ def versions(store: Store, slug: str, board: dict[str, Any], shot: dict[str, Any
         out.append({
             "key": folder.name, "options": options, "sameContent": same,
             # What has to change on the project, not the scene, to use it.
-            "needs": {k: options.get(k, False) for k in ("resolution", "draft", "sketch", "halfTurbo", "model")
+            "needs": {k: options.get(k, False) for k in ("resolution", "draft", "sketch", "halfTurbo", "detailedDraft", "model")
                       if options and options.get(k, False) != now[k]} if same else {},
             "otherStartFrame": bool(same and options.get("chain") != now.get("chain")),
             "status": fields.get("status"), "runtimeSeconds": fields.get("runtimeSeconds"),

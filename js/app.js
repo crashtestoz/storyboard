@@ -2224,14 +2224,18 @@ function wireChrome() {
 
   $("#draftToggle").addEventListener("change", (e) => {
     if (!needBoard()) return;
-    state.board.defaults.draft = e.target.checked;
+    const d = state.board.defaults;
+    d.draft = e.target.checked;
+    // A project that never chose a draft quality starts with Rough.
+    if (d.draft && d.halfTurbo == null && !d.detailedDraft && state.info?.backend?.id === "h3c") d.halfTurbo = true;
     markDirty();
     render();
   });
 
-  $("#halfTurbo").addEventListener("change", (e) => {
+  $("#draftQuality").addEventListener("change", (e) => {
     if (!needBoard()) return;
-    state.board.defaults.halfTurbo = e.target.checked;
+    state.board.defaults.halfTurbo = e.target.value === "rough";
+    state.board.defaults.detailedDraft = e.target.value === "detailed";
     markDirty();
     render();
   });
@@ -4881,14 +4885,18 @@ function renderRail() {
   const [dw, dh] = draftGeometry(cw, ch, cap ? cap.sizeAlign : 16);
   const turboOn = cap?.id !== "ltx-2.5" && !!(state.info && state.info.backend && state.info.backend.turbo);
   const h3Turbo = turboOn && state.info.backend.id === "h3c";
-  const half = h3Turbo && !!state.board.defaults.halfTurbo;
-  $("#halfTurboWrap").hidden = !h3Turbo || !draftOn || !!state.board.defaults.sketch;
-  $("#halfTurbo").checked = half;
-  const [tw, th] = half ? halfTurboGeometry(cw, ch) : [cw, ch];
+  const detailed = h3Turbo && !!state.board.defaults.detailedDraft;
+  const half = h3Turbo && !detailed && !!state.board.defaults.halfTurbo;
+  $("#draftQualityWrap").hidden = !h3Turbo || !draftOn || !!state.board.defaults.sketch;
+  const quality = $("#draftQuality");
+  quality.value = detailed ? "detailed" : half ? "rough" : "full";
+  quality.querySelector('[value="detailed"]').disabled = !state.info?.backend?.detailedSteps;
+  const [tw, th] = detailed ? detailedGeometry(cw, ch) : half ? halfTurboGeometry(cw, ch) : [cw, ch];
   $("#draftNote").textContent = turboOn
-    ? `Turbo drafts use ${tw}×${th} at ${state.info.backend.turboSteps} steps. ` +
+    ? `${detailed ? "Detailed" : half ? "Rough" : "Turbo"} drafts use ${tw}×${th} at ${turboDraftSteps()} steps. ` +
       (h3Turbo ? `Text-only and native frame drafts use ${dw}×${dh} at the scene’s own steps. ` : "") +
-      (half ? "Clip length and audio inputs stay the same. Use full size to check faces and framing. " : "") +
+      (half ? "Use them for story, scene order and pacing. " : "") +
+      (detailed ? "Use them to check performance, faces, framing and lip-sync. " : "") +
       "Final renders use the project size and each scene's own step count."
     : draftOn
     ? `Rendering at ${dw}×${dh}, at each scene's own step count, dialogue and ` +
@@ -6610,7 +6618,7 @@ function renderStrip() {
       ? `${previewGeometry(raw, rw, rh, cap).join("×")} (${sketchOn ? "sketch" : turbo ? "Turbo draft" : "draft"})`
       : projectResolution();
     const stepsLabel = frozen ? frozen.steps
-      : turbo ? `${state.info.backend.turboSteps} (Turbo draft)` : sceneSteps(raw);
+      : turbo ? `${turboDraftSteps()} (Turbo draft)` : sceneSteps(raw);
     // Sketch renders far fewer real frames (see the backend's own comment
     // in prepare()) then stretches the clip back to this same duration, so
     // the length shown here still holds — only the frame count actually
@@ -8742,17 +8750,28 @@ function turboDraft(raw) {
   return !!d.draft && !d.sketch && h3Transformer(raw) === STORYBOARD_MODEL && !!backend?.turbo;
 }
 
+function turboDraftSteps() {
+  const b = state.info?.backend;
+  return (b?.id === "h3c" && state.board.defaults.detailedDraft && b.detailedSteps) || b?.turboSteps;
+}
+
 function halfTurboGeometry(w, h) {
   return [alignUp(w / 2, 32), alignUp(h / 2, 32)];
+}
+
+/* Same sums as detailed_size in h3c_backend.py: about 960x544, never larger than the project. */
+function detailedGeometry(w, h) {
+  const f = Math.min(1, Math.sqrt((960 * 544) / (w * h)));
+  return f === 1 ? [alignUp(w, 32), alignUp(h, 32)] : [w, h].map(n => Math.floor(n * f / 32 + 0.5) * 32);
 }
 
 function previewGeometry(raw, w, h, cap) {
   const h3Turbo = state.info?.backend?.id === "h3c" && state.info.backend.turbo &&
     h3Transformer(raw) === STORYBOARD_MODEL && !state.board.defaults.sketch;
   if (h3Turbo) {
-    const half = state.board.defaults.halfTurbo && hasVisualReference(raw) &&
-      !(videoRecreationEnabled() && raw.recreationAdapter);
-    return half ? halfTurboGeometry(w, h) : [w, h];
+    const small = hasVisualReference(raw) && !(videoRecreationEnabled() && raw.recreationAdapter);
+    return small && state.board.defaults.detailedDraft ? detailedGeometry(w, h)
+      : small && state.board.defaults.halfTurbo ? halfTurboGeometry(w, h) : [w, h];
   }
   return turboDraft(raw) ? [w, h] : draftGeometry(w, h, cap ? cap.sizeAlign : 16);
 }
@@ -9336,7 +9355,7 @@ function clipRenderSpec(raw) {
     still: !!cap && cap.kind === "image",
     res: `${rw}×${rh}`,
     mode: draft ? (d.sketch && !raw.renderedAs ? "sketch" : "draft") : "",
-    steps: done?.steps || (turboDraft(raw) ? state.info.backend.turboSteps : sceneSteps(raw)),
+    steps: done?.steps || (turboDraft(raw) ? turboDraftSteps() : sceneSteps(raw)),
   };
 }
 
@@ -9796,7 +9815,8 @@ async function paintVersionsDialog() {
       v.needs.model ? modelLabel(v.needs.model) : "",
       v.needs.resolution ? `frame size ${v.needs.resolution.replace("x", "×")}` : "",
       v.needs.draft != null ? `draft mode ${v.needs.draft ? "on" : "off"}` : "",
-      v.needs.halfTurbo != null && v.needs.draft !== false ? `half-size Turbo ${v.needs.halfTurbo ? "on" : "off"}` : "",
+      v.needs.halfTurbo != null && v.needs.draft !== false ? `Rough draft quality ${v.needs.halfTurbo ? "on" : "off"}` : "",
+      v.needs.detailedDraft != null && v.needs.draft !== false ? `Detailed draft quality ${v.needs.detailedDraft ? "on" : "off"}` : "",
       v.needs.sketch != null && v.needs.draft == null ? `sketch ${v.needs.sketch ? "on" : "off"}` : "",
     ].filter(Boolean).join(" and ");
     const why = !v.sameContent ? "From before this scene's prompt, cast, references or length changed. Undo that change to use it."

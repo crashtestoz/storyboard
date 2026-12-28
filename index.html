@@ -529,11 +529,14 @@
           <span class="toggle-track"></span>
           <span>Render drafts</span>
         </label>
-        <label class="toggle" id="halfTurboWrap" hidden>
-          <input type="checkbox" id="halfTurbo">
-          <span class="toggle-track"></span>
-          <span>Half-size Turbo drafts</span>
-        </label>
+        <div id="draftQualityWrap" hidden>
+          <label for="draftQuality">Draft quality</label>
+          <select id="draftQuality">
+            <option value="rough">Rough draft</option>
+            <option value="detailed">Detailed draft</option>
+            <option value="full">4-step, project size</option>
+          </select>
+        </div>
         <div class="cast-note" id="draftNote" style="margin-top:var(--sp-2)"></div>
         </section>
 

@@ -163,6 +163,11 @@ h3.c's flags: `layers` (50/45/40), `reuse` (1/2/3), `coreReuse` (0 = off,
 can be as short as 22 frames and at most 362 (15 s), and the canvas is capped
 at 768×1344 pixels, so 21:9 must use 1344×576 or smaller.
 
+**Draft quality** in **Settings → Video** uses two baked copies of the model,
+each `{"modelDir": …, "steps": …}` in `h3cOptions`: `turbo` for Rough drafts
+(4 steps) and `turboDetailed` for Detailed drafts (Turbo Fusion, 8 steps).
+Detailed stays greyed out until its model is there.
+
 ### 4. Configure storyboard storage
 
 Storyboards and uploads are saved under:

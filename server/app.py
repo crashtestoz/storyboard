@@ -778,7 +778,9 @@ class Handler(BaseHTTPRequestHandler):
                                 # Drafts of H3 Ref2VA shots use a Turbo LoRA
                                 # at the selected Turbo draft size.
                                 "turbo": bool(getattr(ctx.backend, "draft_turbo", lambda: 0)()),
-                                "turboSteps": int(getattr(ctx.backend, "draft_turbo", lambda: 0)())},
+                                "turboSteps": int(getattr(ctx.backend, "draft_turbo", lambda: 0)()),
+                                # 0 when no Detailed draft model is installed.
+                                "detailedSteps": int(getattr(ctx.backend, "detailed_draft_steps", lambda: 0)())},
                     "hardware": describe_hardware(),
                     "recreationAdapters": ctx.backend.recreation_adapters() if hasattr(ctx.backend, "recreation_adapters") else [],
                     "recreationWorkflow": True,

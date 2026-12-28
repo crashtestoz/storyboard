@@ -759,7 +759,7 @@ Open **⚙ Settings**. These settings affect the whole project, except where not
 | **Default steps** | Starting quality for new shots. |
 | **Render drafts** | Preview motion and sound. Switch off for your final pass. |
 | **Text-only and native frame drafts** | h3.c uses the stock FL2VA model at the scene’s step count, capped at a 384 px long edge. Duration, seed and audio stay enabled. |
-| **Half-size Turbo drafts** | With h3.c Turbo enabled, halve both dimensions of drafts with visual references, rounded up to multiples of 32. A 1344×768 project previews at 672×384. Duration, audio inputs, seed and Turbo steps stay the same. Use full size to judge faces and framing. |
+| **Draft quality** | Appears with **Render drafts** on when h3.c Turbo is installed, for scenes with visual references. **Rough draft**: 4 steps at half size (a 1344×768 project previews at 672×384), for story, scene order and pacing. **Detailed draft**: Turbo Fusion, 8 steps at about 960×544, for checking performance, faces, framing and lip-sync. **4-step, project size** keeps the project's frame size. Duration, audio inputs and seed stay the same. The full render is still the best quality, and can differ from any draft. |
 
 ### Audio
 

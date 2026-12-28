@@ -172,6 +172,14 @@ class SwitchingOptions(Case):
         self.assertEqual(self.change(halfTurbo=False), [self.ids[0]])
         self.assertEqual(self.change(halfTurbo=True), [self.ids[0]])
 
+        self.change(detailedDraft=True)
+        self.assertTrue(stale_reason(self.shot(), self.board()))
+        self.assertFalse(stale_reason(self.shot(2), self.board()))
+        self.render(1)
+        self.assertTrue(self.shot()["renderedOptions"]["detailedDraft"])
+        self.assertEqual(self.change(detailedDraft=False), [self.ids[0]])   # Rough comes back
+        self.assertEqual(self.change(detailedDraft=True), [self.ids[0]])    # and Detailed again
+
     def test_switch_model_restores_clips_and_render_all_skips_them(self):
         original = self.says()
         self.assertEqual(self.change(model="ltx-2.5"), self.ids)

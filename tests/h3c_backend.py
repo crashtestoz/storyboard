@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from server.backends.base import ShotPaths          # noqa: E402
-from server.backends.h3c_backend import H3cBackend, wants_quiet_edges  # noqa: E402
+from server.backends.h3c_backend import H3cBackend, detailed_size, wants_quiet_edges  # noqa: E402
 
 failures: list[str] = []
 
@@ -167,6 +167,38 @@ def main() -> int:
         _, final = prepare_preview(draft=False, halfTurbo=True)
         check("final ignores half-size Turbo", not final["turbo"] and final["width"] == 1344
               and final["steps"] == shot["steps"])
+        fusion = tmp / "Fusion"
+        (fusion / "Ref2VA/transformer").mkdir(parents=True)
+        try:
+            prepare_preview(detailedDraft=True)
+            check("Detailed draft without its model is refused, not swapped", False)
+        except ValueError as exc:
+            check("Detailed draft without its model is refused, not swapped", "Detailed" in str(exc))
+        turbo.options["turboDetailed"] = {"modelDir": str(fusion), "steps": 8}
+        turbo.options["reuse"] = 2
+        det_spec, det = prepare_preview(detailedDraft=True, halfTurbo=True)
+        args = turbo.argv(det)
+        check("Detailed draft uses Fusion at 960x544, 8 fresh steps",
+              args[args.index("-d") + 1] == str(fusion)
+              and [args[args.index(k) + 1] for k in ("--width", "--height", "--steps", "--reuse")] == ["960", "544", "8", "1"]
+              and [det_spec.payload[k] for k in ("width", "height", "steps")] == [960, 544, 8]
+              and "960x544" in det_spec.summary and "Detailed draft" in det_spec.summary)
+        check("...and changes nothing else", {k: v for k, v in full.items()} ==
+              {**{k: v for k, v in det.items() if k != "turboModel"}, "width": 1344, "height": 768})
+        _, rough = prepare_preview(halfTurbo=True)
+        args = turbo.argv(rough)
+        check("Rough keeps the 4-step model", args[args.index("-d") + 1] == str(models)
+              and args[args.index("--steps") + 1] == "4")
+        check("Detailed sizes follow the project's shape and never grow",
+              [detailed_size(*s) for s in ((768, 1344), (960, 544), (832, 480), (1344, 576), (1024, 1024))]
+              == [(544, 960), (960, 544), (832, 480), (1088, 480), (736, 736)],
+              str([detailed_size(*s) for s in ((768, 1344), (1344, 576), (1024, 1024))]))
+        _, final = prepare_preview(draft=False, detailedDraft=True)
+        args = turbo.argv(final)
+        check("final ignores Detailed", not final["turbo"] and final["width"] == 1344
+              and args[args.index("-d") + 1] == str(models))
+        turbo.options["reuse"] = 1
+
         text = {"id": "plain", "prompt": "A tree.", "frames": 107, "seed": 8, "steps": 16}
         plain_spec, plain = prepare_preview(scene=text, halfTurbo=True)
         check("text-only drafts use the small stock canvas and FL2VA timings",

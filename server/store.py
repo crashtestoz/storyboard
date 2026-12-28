@@ -284,7 +284,17 @@ def _speaker_voice_description(shot: dict[str, Any], board: dict[str, Any]) -> d
 def half_turbo_draft(shot: dict, board: dict) -> bool:
     """Only reference-bearing H3 drafts can use the smaller Turbo canvas."""
     d = board.get("defaults") or {}
-    if not (d.get("draft") and d.get("halfTurbo")) or d.get("sketch"):
+    return bool(d.get("halfTurbo") and not d.get("detailedDraft")) and _turbo_draft(shot, board)
+
+
+def detailed_draft(shot: dict, board: dict) -> bool:
+    """A Detailed draft (Turbo Fusion, up to 960x544); replaces the half-size one."""
+    return bool((board.get("defaults") or {}).get("detailedDraft")) and _turbo_draft(shot, board)
+
+
+def _turbo_draft(shot: dict, board: dict) -> bool:
+    d = board.get("defaults") or {}
+    if not d.get("draft") or d.get("sketch"):
         return False
     shot = effective_shot(shot, board)
     model = shot.get("model") or d.get("model")
@@ -437,6 +447,8 @@ def render_fingerprint(shot: dict[str, Any], board: dict[str, Any], *,
         )
     if half_turbo_draft(shot, board):
         payload["draftProfile"] = "h3c-half-turbo-v1"
+    if detailed_draft(shot, board):
+        payload["draftProfile"] = "h3c-detailed-fusion8-v1"
     if payload["sketch"]:
         payload["sketchProfile"] = "min-frames-stretched-silent-pencil-sketch"
     if payload["effectiveModel"] == "ref2va":

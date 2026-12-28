@@ -124,7 +124,23 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # Draft Ref2VA renders only -- the clone's FL2VA is the stock model, and
     # finals always use the full model.
     "turbo": {},
+    # The same, for the project's "Detailed draft" setting: a Turbo Fusion
+    # build (h3-turbo/fold_fusion.py) at 8 steps, up to 960x544.
+    "turboDetailed": {},
 }
+
+DETAILED_PIXELS = 960 * 544
+
+
+def detailed_size(width: int, height: int) -> tuple[int, int]:
+    """The Detailed draft canvas: the project's shape at about 960x544.
+
+    Never larger than the project. app.js's detailedGeometry must match.
+    """
+    f = min(1.0, (DETAILED_PIXELS / (width * height)) ** 0.5)
+    if f == 1.0:
+        return _align_up(width, H3_SIZE_ALIGN), _align_up(height, H3_SIZE_ALIGN)
+    return tuple(int(n * f / H3_SIZE_ALIGN + 0.5) * H3_SIZE_ALIGN for n in (width, height))
 
 # h3.c phase -> the three phases the shared progress blend understands.
 PHASE_MAP = {
@@ -285,16 +301,26 @@ class H3cBackend(VpipeBackend):
         # full model, so a final render never uses it.
         spec_path = Path(spec.payload["spec_path"])
         job = json.loads(spec_path.read_text())
-        turbo = self._turbo()
+        defaults = project.get("defaults") or {}
+        detailed = bool(defaults.get("detailedDraft") and spec.payload.get("draft")
+                        and job.get("references") and not spec.payload["sketch"])
+        turbo = self._turbo("turboDetailed" if detailed else "turbo")
+        if detailed and not turbo:
+            raise ValueError("The Detailed draft model is not installed (h3cOptions.turboDetailed "
+                             "in server-config.json). Choose Rough in Settings > Video.")
         use = bool(turbo and job.get("references") and spec.payload.get("draft"))
         # Only resize after the reference list confirms the baked checkpoint
         # will run. Sketch already has its own geometry and temporal sampling.
-        if use and not spec.payload["sketch"] and (project.get("defaults") or {}).get("halfTurbo"):
+        if use and not spec.payload["sketch"] and (detailed or defaults.get("halfTurbo")):
             old_size = f"{job['width']}x{job['height']}"
-            for axis in ("width", "height"):
-                job[axis] = spec.payload[axis] = _align_up(job[axis] // 2, H3_SIZE_ALIGN)
+            size = (detailed_size(job["width"], job["height"]) if detailed else
+                    [_align_up(job[axis] // 2, H3_SIZE_ALIGN) for axis in ("width", "height")])
+            for axis, value in zip(("width", "height"), size):
+                job[axis] = spec.payload[axis] = value
             spec.summary = spec.summary.replace(old_size, f"{job['width']}x{job['height']}")
         job["turbo"] = use
+        if detailed:
+            job["turboModel"] = "turboDetailed"
         if job.get("withAudio") and wants_quiet_edges(shot, project, spec.payload["model"]):
             job["quietEdges"] = list(QUIET_EDGES)
         spec_path.write_text(json.dumps(job, indent=2) + "\n")
@@ -304,7 +330,8 @@ class H3cBackend(VpipeBackend):
             spec.payload["turbo"] = True
             spec.payload["timingModel"] = f"h3c-turbo:{spec.payload['model']}"
             spec.summary = spec.summary.replace(
-                f" · {old} steps", f" · {turbo['steps']} steps · Turbo LoRA")
+                f" · {old} steps", f" · {turbo['steps']} steps · "
+                + ("Detailed draft" if detailed else "Turbo LoRA"))
         return spec
 
     def _check_geometry(self, w: int, h: int, frames: int) -> None:
@@ -373,23 +400,27 @@ class H3cBackend(VpipeBackend):
             "lastFrame": None,
         }
 
-    def _turbo(self) -> dict[str, Any] | None:
+    def _turbo(self, key: str = "turbo") -> dict[str, Any] | None:
         """The baked Turbo model to use for Ref2VA, or None.
 
         On whenever the folded checkpoint is configured and on disk (an
         explicit "enabled": false in server-config.json still turns it off);
         a deleted clone falls back to the stock model's small drafts.
         """
-        t = self.options.get("turbo")
+        t = self.options.get(key)
         if not isinstance(t, dict) or not t.get("enabled", True) or not t.get("modelDir"):
             return None
         root = Path(str(t["modelDir"])).expanduser()
         if not (root / "Ref2VA" / "transformer").is_dir():
             return None
-        return {"modelDir": root, "steps": int(t.get("steps", 4))}
+        return {"modelDir": root, "steps": int(t.get("steps", 4 if key == "turbo" else 8))}
 
     def draft_turbo(self) -> int:
         t = self._turbo()
+        return int(t["steps"]) if t else 0
+
+    def detailed_draft_steps(self) -> int:
+        t = self._turbo("turboDetailed")
         return int(t["steps"]) if t else 0
 
     def turbo_draft_full_size(self, model: str) -> bool:
@@ -409,7 +440,9 @@ class H3cBackend(VpipeBackend):
         o = self.options
         steps = int(job["steps"])
         model_dir = self.model_dir
-        turbo = self._turbo()
+        turbo = self._turbo(job.get("turboModel") or "turbo")
+        if job.get("turboModel") and not turbo:
+            raise ValueError("The Detailed draft model is no longer installed.")
         # Decided in prepare(): a draft with references (h3.c renders Ref2VA
         # exactly then; FL2VA is unchanged in the Turbo clone).
         if turbo and job.get("turbo"):
@@ -433,7 +466,8 @@ class H3cBackend(VpipeBackend):
         else:
             # h3.c warns that reuse at 2-7 steps leaves too few fresh
             # evaluations, so a shot at 7 or fewer always gets reuse 1.
-            reuse = 1 if steps <= 7 else int(o["reuse"])
+            # So does a Turbo draft: its few steps are all distilled ones.
+            reuse = 1 if steps <= 7 or job.get("turbo") else int(o["reuse"])
             argv += ["--reuse", str(reuse)]
         if o.get("tokenReduction"):
             argv.append("--token-reduction")
