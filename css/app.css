@@ -850,6 +850,25 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
   flex: none;
 }
 
+/* Upscale progress, beside the status in each storyboard card's footer. */
+.shot-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.upscale-mark {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ok);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.upscale-mark[data-state="running"] { color: var(--running); }
+.upscale-mark[hidden] { display: none; }
+
 /* ==========================================================================
    Preview pane
    ========================================================================== */

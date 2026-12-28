@@ -527,6 +527,40 @@ function dur(seconds) {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
 
+/* The upscale mark beside a scene card's status: "↑ 42%" while that scene is
+   being upscaled for the cut, "↑ 2K" once it is. The assembly takes scenes in
+   order and skips those already upscaled, so every scene before the current
+   one is done. Returns null when there is nothing to show. */
+function upscaleMark(raw, i) {
+  if (!upscaleAI() && !upscaleSeedVR2()) return null;
+  const size = { 1080: "1080p", 1440: "2K", 2160: "4K" }[upscaleChoice().target] || "";
+  const finished = { text: `↑ ${size}`, state: "done", title: `Upscaled to ${size}` };
+  const s = state.status;
+  const live = s && s.busy && s.slug === state.slug && s.assembly;
+  if (live && live.state === "running") {
+    const m = /^AI upscaling scene (\d+) \((\d+) of (\d+)\)(?:: frame (\d+) of (\d+))?/.exec(live.message || "");
+    if (m && i + 1 === +m[1]) {
+      const pct = +m[5] ? Math.min(100, Math.round((100 * m[4]) / m[5])) : 0;
+      return { text: `↑ ${pct}%`, state: "running", title: `Upscaling to ${size} (${m[2]} of ${m[3]})` };
+    }
+    if (m && i + 1 < +m[1]) return finished;
+    if (/^(mixing|joining)/.test(live.message || "")) return finished;
+  }
+  // Only this board's method: another one's file is not what the cut will use.
+  const file = String((raw.upscaled && raw.upscaled.file) || "");
+  const mine = upscaleSeedVR2() ? /-seedvr2-\d+\.mp4$/.test(file) : /-x\d+\.mp4$/.test(file);
+  return mine ? finished : null;
+}
+
+function paintUpscaleMark(node, raw, i) {
+  const mark = upscaleMark(raw, i);
+  node.hidden = !mark;
+  if (!mark) return;
+  node.textContent = mark.text;
+  node.dataset.state = mark.state;
+  node.title = mark.title;
+}
+
 /** Appended next to a running shot's percent once there's enough denoise
  * progress to extrapolate from (see _denoise_eta_seconds on the backend). */
 function etaSuffix(shot) {
@@ -4480,7 +4514,7 @@ function paintLive() {
   const liveNode = document.querySelector(".final-live");
   if (liveNode && liveCut && liveCut.state === "running") liveNode.textContent = finalLiveText(liveCut);
 
-  shots().forEach((raw) => {
+  shots().forEach((raw, i) => {
     const shot = view(raw);
     const pctOnly = `${Math.round(shot.progress || 0)}%`;
     const pct = `${pctOnly}${etaSuffix(shot)}`;
@@ -4493,6 +4527,8 @@ function paintLive() {
       if (fill) fill.style.width = `${shot.progress || 0}%`;
       const ph = card.querySelector(".progress-track + .shot-sub");
       if (ph && shot.phase) ph.textContent = shot.phase;
+      const up = card.querySelector(".upscale-mark");
+      if (up) paintUpscaleMark(up, raw, i);
     }
 
     if (raw.id === state.selectedId) {
@@ -6649,7 +6685,11 @@ function renderStrip() {
     }
 
     const foot = el("div", "shot-foot");
-    foot.appendChild(chip(shot.status));
+    const tags = el("span", "shot-tags");
+    const up = el("span", "upscale-mark");
+    paintUpscaleMark(up, raw, i);
+    tags.append(chip(shot.status), up);
+    foot.appendChild(tags);
     if (shot.status === "running") {
       foot.appendChild(el("span", "queue-pct", `${Math.round(shot.progress)}%${etaSuffix(shot)}`));
     } else if (shot.runtimeSeconds != null) {
