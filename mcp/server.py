@@ -61,7 +61,7 @@ For training videos: a presenter in a box on flat green, over a recording. Rende
 1. Render every presenter scene on green (sbv_start_render). Start each from the same clean green start frame; chaining last frames gets darker.
 2. sbv_assemble, then sbv_cut_timing for each scene's start and end.
 3. Record the screen outside this MCP: one video for the whole cut, from time zero, same length and aspect ratio, 24 fps. Keep the presenter's corner clear. tools/record_tutorial.py in the Storyboard repo scripts clicks timed to the spoken words; use a demo Storyboard on another port, never the live one.
-4. sbv_set_global_overlay with slug, file_path (absolute), mode "green", pip true, tolerance 165 (a good start for H3 footage; default 125). The default mode "full" hides the presenter. Each call replaces all settings, so repeat pip and tolerance.
+4. sbv_set_global_overlay with slug, file_path (absolute), mode "green", pip true, full_size true (keeps the recording sharp), tolerance 165 (a good start for H3 footage; default 125). The default mode "full" hides the presenter. Each call replaces all settings, so repeat all of them.
 5. sbv_preview_composite on a scene in each corner used, with overlay_path set to assembly.globalOverlay.path from sbv_get_board. Checks the key and box only: video restarts at each scene, so not click timing. Green edge: raise tolerance. Presenter vanishing: lower it.
 6. sbv_assemble again, then check timing in the final video. Presenter audio is kept and nothing is re-rendered. Repeat 4-6 to change the recording or box.
 If a scene's length changes, record again. There is one overlay per board, not one per scene. To undo: sbv_remove_global_overlay, then sbv_assemble.
@@ -361,7 +361,8 @@ def t_set_global_overlay(args: dict[str, Any]) -> Any:
                                "X-Filename": path.name.encode("ascii", "replace").decode("ascii")})
         stored = ref["path"]
     return api("POST", prefix + "/global-overlay", body={"mode": mode, "path": stored, "tolerance": args.get("tolerance"),
-                                                             "pip": args.get("pip")})
+                                                             "pip": args.get("pip"),
+                                                             "fullSize": args.get("full_size") is True})
 
 
 def t_remove_global_overlay(args: dict[str, Any]) -> Any:
@@ -680,6 +681,8 @@ TOOLS: list[dict[str, Any]] = [
                             "gap": {"type": "integer", "minimum": 0, "maximum": 20, "default": 5, "description": "Space to the frame's edges, % of its height."},
                             "border": {"type": "integer", "minimum": 0, "maximum": 20, "default": 4, "description": "Border in pixels of a 1080-high frame."},
                             "shadow": {"type": "integer", "minimum": 0, "maximum": 100, "default": 80, "description": "Shadow strength, %."}}},
+                "full_size": {"type": "boolean", "default": False,
+                              "description": "Assemble the final video at the overlay's size (up to 4K), so small text in a screen recording stays sharp. Scenes are not re-rendered. Each call replaces the overlay's settings, so repeat it to keep it on."},
                 "file_path": {"type": "string", "description": "Absolute video path on the MCP host to upload."},
                 "overlay_path": {"type": "string", "description": "Existing video path relative to the Storyboard data folder."},
             },

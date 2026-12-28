@@ -71,6 +71,15 @@ class OverlaySave(unittest.TestCase):
         self.post(path=self.rel, mode="full", pip=True)
         self.assertNotIn("pip", self.overlay())
 
+    def test_full_size_is_kept_only_when_on(self):
+        page = self.page()
+        self.post(path=self.rel, mode="green", fullSize=True)
+        self.save(page)
+        self.assertIs(self.overlay()["fullSize"], True)
+        for off in ({}, {"fullSize": False}):
+            self.post(path=self.rel, mode="green", **off)
+            self.assertNotIn("fullSize", self.overlay())
+
     def test_save_without_assembly_keeps_the_overlay(self):
         for empty in ("missing", None):
             page = self.page()

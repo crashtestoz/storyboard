@@ -673,7 +673,7 @@ If a render looks suspect, Storyboard says so rather than hiding it. A shot is o
 
 ### Make the final video
 
-To add a board-wide replacement, open **Final Video → Global video overlay**, choose a video and select **Replace full frame** or **Replace green screen**. Click **Re-Assemble**. For a green screen, set **Green tolerance** to the value that looked right in **Preview composite frame**; both use the same key. If the scenes show a presenter in a rectangular box on green, tick **Floating picture-in-picture box** to lift that box off the screen: it gets rounded corners, a border and a shadow, with the overlay visible all the way round. Set its size, corners, gap to the edges, border and shadow with the sliders. The box is found in each scene by itself; a scene without one keeps the ordinary green-screen key. An overlay with a different shape from the project is shown whole, with black bars. The overlay plays once from the first frame of the cut across scene boundaries. The storyboard audio continues underneath, and the original picture resumes if the overlay ends first.
+To add a board-wide replacement, open **Final Video → Global video overlay**, choose a video and select **Replace full frame** or **Replace green screen**. Click **Re-Assemble**. For a green screen, set **Green tolerance** to the value that looked right in **Preview composite frame**; both use the same key. If the scenes show a presenter in a rectangular box on green, tick **Floating picture-in-picture box** to lift that box off the screen: it gets rounded corners, a border and a shadow, with the overlay visible all the way round. Set its size, corners, gap to the edges, border and shadow with the sliders. The box is found in each scene by itself; a scene without one keeps the ordinary green-screen key. An overlay with a different shape from the project is shown whole, with black bars. If the overlay is larger than the project, turn on **Assemble at this video's size** to make the final video as large as the overlay, up to 4K. Small text then stays sharp, and no scene is rendered again. The overlay plays once from the first frame of the cut across scene boundaries. The storyboard audio continues underneath, and the original picture resumes if the overlay ends first.
 
 1. Render every shot you want.
 2. Open **Final Video** and click **Re-Assemble** (or the **Re-Assemble** button in the top bar).
@@ -718,7 +718,7 @@ Use any screen recorder. To repeat the same clicks exactly, script them with a b
 **5. Put them together**
 
 1. Open **Final Video → Global video overlay** and choose **Replace green screen**.
-2. Tick **Floating picture-in-picture box**, then choose your recording.
+2. Tick **Floating picture-in-picture box** and turn on **Assemble at this video's size**, which keeps small text in the recording sharp. Then choose your recording.
 3. Click **Re-Assemble** and watch the result. The presenter's sound is kept.
 4. If a thin green line shows around the presenter, raise **Green tolerance** a little. H3 footage has worked well at 165. If parts of the presenter start to disappear, lower it.
 

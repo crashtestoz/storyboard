@@ -81,6 +81,47 @@ class OverlayFit(unittest.TestCase):
         across, down = self.square(px)
         self.assertAlmostEqual(across / down, 32 / 27, delta=0.04)
 
+    def test_full_size_keeps_the_shape_and_never_shrinks(self):
+        def size(w, h, width, height, sar="1"):
+            plate = self.dir / f"{w}x{h}.mp4"
+            run("-f", "lavfi", "-i", f"color=gray:s={w}x{h}:r=24,setsar={sar}", "-frames:v", 1, "-pix_fmt", "yuv420p", plate)
+            return overlay_fit.full_size(plate, width, height)
+
+        self.assertEqual(size(1920, 1088, 960, 544), (1920, 1088))
+        self.assertEqual(size(1920, 1080, 960, 544), (1920, 1088))
+        self.assertEqual(size(1088, 1920, 544, 960), (1088, 1920))
+        self.assertEqual(size(640, 360, 960, 544), (960, 544))
+        self.assertEqual(size(1920, 1088, 2688, 1536), (2688, 1536))
+        for width, height in ((960, 544), (1344, 768), (832, 480), (544, 960), (768, 768), (1000, 562)):
+            for w, h in ((1920, 1080), (5120, 2880), (1440, 2560)):
+                wide, high = size(w, h, width, height)
+                self.assertEqual(wide * height, high * width, (width, height, w, h, wide, high))
+                self.assertEqual((wide % 2, high % 2), (0, 0))
+                self.assertLessEqual(max(wide, high), overlay_fit.LONGEST)
+                self.assertGreaterEqual(wide, width)
+        with self.assertRaises(ValueError):
+            overlay_fit.full_size(self.dir / "missing.mp4", 960, 544)
+
+    def test_full_size_keeps_fine_detail(self):
+        clip, plate = self.dir / "clip.mp4", self.dir / "plate.mp4"
+        run("-f", "lavfi", "-i", f"color=0x00b140:s={W}x{H}:r=24:d=0.3", "-pix_fmt", "yuv420p", clip)
+        # Lines one pixel wide, which vanish into grey at half size.
+        run("-f", "lavfi", "-i", f"color=black:s={W * 2}x{H * 2}:r=24:d=0.3,format=gray,geq=lum='255*mod(X,2)'",
+            "-pix_fmt", "yuv420p", "-crf", "1", plate)
+        contrast = {}
+        for on in (False, True):
+            out = self.dir / f"out{on}.mp4"
+            done = assemble([("one", clip)], out, width=W, height=H, options={
+                "globalOverlay": {"mode": "green", **({"fullSize": True} if on else {})}, "globalOverlayPath": str(plate)})
+            self.assertTrue(done.ok, (done.error, done.log))
+            wide = W * 2 if on else W
+            px = grey(["-i", out])
+            self.assertEqual(len(px), wide * (H * 2 if on else H))
+            row = px[wide * 100:wide * 101]
+            contrast[on] = sum(abs(a - b) for a, b in zip(row, row[1:])) / wide
+        self.assertGreater(contrast[True], 150)
+        self.assertLess(contrast[False], 40)
+
     def test_browser_uses_the_same_rule(self):
         js = (ROOT / "js" / "composite-preview.js").read_text()
         self.assertEqual(float(re.search(r"OVERLAY_SNAP = ([\d.]+)", js).group(1)), overlay_fit.SNAP)

@@ -5797,19 +5797,27 @@ function globalOverlayControl(busy) {
   mode.setAttribute("aria-label", "Global overlay mode");
   const tolerance = greenToleranceInput(overlay?.tolerance);
   const floating = floatingBoxInputs(overlay?.pip);
+  const fullSize = el("label", null);
+  const fullSizeOn = el("input");
+  fullSizeOn.type = "checkbox";
+  fullSizeOn.checked = overlay?.fullSize === true;
+  fullSize.append(fullSizeOn, " Assemble at this video's size");
+  fullSize.title = "Makes the final video as large as this one, up to 4K, so small text stays sharp. Scenes are not rendered again.";
   const showControls = () => {
     tolerance.label.hidden = floating.label.hidden = mode.value !== "green";
     floating.sliders.hidden = mode.value !== "green" || !floating.on.checked;
   };
   showControls();
-  const settings = () => ({mode: mode.value, tolerance: Number(tolerance.input.value), pip: floating.value()});
+  const settings = () => ({mode: mode.value, tolerance: Number(tolerance.input.value), pip: floating.value(),
+                           fullSize: fullSizeOn.checked});
   const note = el("div", "field-note", "Starts at 00:00:00:00. The video plays once over the final cut and keeps the storyboard audio.");
   async function saveOverlay(value) {
     // Board saves leave the overlay alone, so it goes through its own endpoint.
     group.disabled = true;
     try {
       const res = await req("POST", "/api/boards/" + encodeURIComponent(slug) + "/global-overlay",
-        value ? {path: value.path, mode: value.mode, tolerance: value.tolerance, pip: value.pip} : {remove: true});
+        value ? {path: value.path, mode: value.mode, tolerance: value.tolerance, pip: value.pip,
+                 fullSize: value.fullSize} : {remove: true});
       if (state.slug !== slug || !state.board) return;
       takeGlobalOverlay(res.globalOverlay || undefined);
       renderPreview();
@@ -5837,7 +5845,7 @@ function globalOverlayControl(busy) {
     showControls();
     if (overlay) saveOverlay({...overlay, ...settings()});
   };
-  mode.onchange = tolerance.input.onchange = floating.on.onchange = changed;
+  mode.onchange = tolerance.input.onchange = floating.on.onchange = fullSizeOn.onchange = changed;
   for (const input of Object.values(floating.inputs)) input.onchange = changed;
   const fileRow = el("div", "overlay-file");
   const name = el("span", overlay ? "overlay-name" : "overlay-name empty",
@@ -5855,7 +5863,7 @@ function globalOverlayControl(busy) {
     remove.onclick = () => saveOverlay(null);
     fileRow.append(remove);
   }
-  group.append(file, fileRow, mode, tolerance.label, floating.label, floating.sliders, note);
+  group.append(file, fileRow, mode, fullSize, tolerance.label, floating.label, floating.sliders, note);
   return group;
 }
 

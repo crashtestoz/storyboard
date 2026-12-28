@@ -976,6 +976,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Choose an existing Storyboard video")
                 rel = path.relative_to(ctx.data_dir.resolve()).as_posix()
                 overlay = {"path": rel, "url": "/media/" + rel, "label": path.name, "mode": mode}
+                # Only when on, so cuts made without it stay up to date.
+                if args.get("fullSize") is True:
+                    overlay["fullSize"] = True
                 if mode == "green":
                     overlay["tolerance"] = green_key.tolerance(args.get("tolerance"))
                     if pip := floating_pip.settings(args.get("pip")):

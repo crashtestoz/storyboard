@@ -987,6 +987,17 @@ def assemble(
         return res
     if background:
         argv += (["-i", background] if exact_audio else ["-stream_loop", "-1", "-i", background])
+    # Join at the overlay's own size, so a screen recording is not shrunk to the
+    # size the scenes were rendered at.
+    if options.get("globalOverlayPath") and (options.get("globalOverlay") or {}).get("fullSize"):
+        try:
+            grown = overlay_fit.full_size(Path(options["globalOverlayPath"]), width, height)
+        except ValueError as exc:
+            res.error = str(exc)
+            return res
+        if grown != (width, height):
+            width, height = grown
+            res.log.append(f"[INFO] assembled at {width}x{height} to match the overlay video")
     # Export size and the title overlay are applied to the joined cut, after
     # every fade and crossfade, so neither touches the cut's timing.
     if options.get("exportShort"):
