@@ -1,6 +1,6 @@
-"""A stray sound H3 leaves at the start of a spoken scene is silenced in the cut.
+"""A stray sound H3 leaves at the start or end of a spoken scene is silenced in the cut.
 
-Run:  python3 tests/opening_burst.py
+Run:  python3 tests/stray_sounds.py
 """
 
 from __future__ import annotations
@@ -14,17 +14,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from server.assemble import assemble, native_speech_clips, opening_burst  # noqa: E402
+from server.assemble import assemble, native_speech_clips, stray_sounds  # noqa: E402
 from tests.assemble_fade import FFMPEG, audio_peak_db  # noqa: E402
 
 BURST_THEN_SPEECH = "if(lt(t,0.2)+gt(t,0.6),0.2*sin(2*PI*300*t),0)"
 SPEECH_AT_ONCE = "if(lt(t,0.9)+gt(t,1.2),0.2*sin(2*PI*300*t),0)"
 ROOM_TONE = "if(lt(t,0.2)+gt(t,0.6),0.2,0.003)*sin(2*PI*300*t)"
+BLIP_AT_END = "if(between(t,0.6,1.5)+gt(t,1.88),0.2*sin(2*PI*300*t),0)"
+LATE_LAST_WORD = "if(between(t,0.6,1.5)+between(t,1.7,1.88),0.2*sin(2*PI*300*t),0)"
 SILENT_START = "if(gt(t,0.6),0.2*sin(2*PI*300*t),0)"
 
 
 @unittest.skipUnless(FFMPEG and shutil.which("ffprobe"), "ffmpeg is needed")
-class OpeningBurst(unittest.TestCase):
+class StraySounds(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -53,6 +55,14 @@ class OpeningBurst(unittest.TestCase):
         self.assertAlmostEqual(res.seconds, 4.0, places=2)
         self.assertEqual(sum("stray sound" in line for line in res.log), 2)
 
+    def test_blip_at_the_end_is_silenced(self):
+        a, b = self.clip("a", BLIP_AT_END), self.clip("b", BLIP_AT_END)
+        out, res = self.cut([a, b], nativeSpeech=[str(a), str(b)])
+        for start in (0.0, 2.0):
+            self.assertLess(audio_peak_db(out, start + 1.6, 0.39), -50)
+            self.assertGreater(audio_peak_db(out, start + 1.4, 0.08), -20)
+        self.assertAlmostEqual(res.seconds, 4.0, places=2)
+
     def test_trimmed_scene(self):
         a = self.clip("a", BURST_THEN_SPEECH)
         out, _ = self.cut([a], nativeSpeech=[str(a)], trims={str(a): (0.125, 0.0)})
@@ -60,9 +70,10 @@ class OpeningBurst(unittest.TestCase):
         self.assertGreater(audio_peak_db(out, 0.5, 0.05), -20)
 
     def test_other_openings_are_left_alone(self):
-        for name, sound in (("speech", SPEECH_AT_ONCE), ("room", ROOM_TONE), ("silent", SILENT_START)):
+        for name, sound in (("speech", SPEECH_AT_ONCE), ("room", ROOM_TONE), ("silent", SILENT_START),
+                            ("last-word", LATE_LAST_WORD)):
             with self.subTest(name):
-                self.assertEqual(opening_burst(self.clip(name, sound)), 0.0)
+                self.assertEqual(stray_sounds(self.clip(name, sound)), (0.0, None))
 
     def test_clip_without_native_speech_keeps_its_sound(self):
         a = self.clip("a", BURST_THEN_SPEECH)

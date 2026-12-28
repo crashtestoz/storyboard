@@ -478,7 +478,7 @@ def muted_clips(board: dict, project_dir: Path) -> list[str]:
 
 def native_speech_clips(board: dict, project_dir: Path) -> list[str]:
     """Clips where H3 spoke the scene's line itself. Only these are checked for
-    a stray opening sound (see opening_burst)."""
+    stray sounds (see stray_sounds)."""
     spoken = []
     for i, shot in enumerate(board.get("shots", []), 1):
         if not str(shot.get("dialogue") or "").strip() or shot.get("renderedDialogueSource") != "native":
@@ -489,42 +489,60 @@ def native_speech_clips(board: dict, project_dir: Path) -> list[str]:
     return spoken
 
 
-# A stray opening sound is over by BURST_LIMIT, and is followed by at least
-# BURST_GAP of digital silence. Room tone never drops that low.
+# A stray sound is within BURST_LIMIT of the clip's start or end, with at least
+# BURST_GAP of digital silence between it and the line. Room tone never drops
+# that low. At the end it is also still sounding when the clip stops: a last
+# word or breath that dies away belongs to the line.
 BURST_LIMIT = 0.36
 BURST_GAP = 0.08
 BURST_SILENCE_DB = -65.0
+BURST_CUT_OFF_DB = -45.0
 
 
-def opening_burst(clip: Path) -> float:
-    """Seconds of stray sound at the very start of a clip H3 spoke, or 0.
+def stray_sounds(clip: Path) -> tuple[float, float | None]:
+    """Where the stray sounds in a clip H3 spoke stop and start again, in
+    seconds: (end of the opening one or 0, start of the closing one or None).
 
     H3 often opens a scene with a fraction of a second of voice-like noise,
-    then complete silence, then the line. Speech that starts straight away and
-    clips with any background sound have no such silence, and give 0.
+    then complete silence, then the line; and often starts another sound just
+    as the clip runs out. Speech that starts straight away, and clips with any
+    background sound, have no such silence and are left alone.
     """
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        return 0.0
+        return 0.0, None
     rate, step = 16000, 160   # 10 ms at a time
     try:
         raw = subprocess.run(
-            [ffmpeg, "-v", "error", "-i", str(clip), "-t", str(BURST_LIMIT + BURST_GAP), "-vn",
+            [ffmpeg, "-v", "error", "-i", str(clip), "-vn",
              "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"],
-            capture_output=True, timeout=30).stdout
+            capture_output=True, timeout=60).stdout
     except (OSError, subprocess.SubprocessError):
-        return 0.0
+        return 0.0, None
     samples = array("h", raw[:len(raw) // 2 * 2])
     if sys.byteorder == "big":
         samples.byteswap()
-    limit = (32768 * 10 ** (BURST_SILENCE_DB / 20)) ** 2
-    quiet = [sum(v * v for v in samples[at:at + step]) / step < limit
-             for at in range(0, len(samples) - step + 1, step)]
-    gap = round(BURST_GAP * rate / step)
-    for at in range(len(quiet) - gap + 1):
-        if all(quiet[at:at + gap]):
-            return at * step / rate
-    return 0.0
+    blocks = len(samples) // step
+    near, gap = round(BURST_LIMIT * rate / step), round(BURST_GAP * rate / step)
+    if blocks < 2 * (near + gap):
+        return 0.0, None
+
+    def power(block: int) -> float:
+        return sum(v * v for v in samples[block * step:(block + 1) * step]) / step
+
+    def level(db: float) -> float:
+        return (32768 * 10 ** (db / 20)) ** 2
+
+    def first_silence(order: list[int]) -> int | None:
+        """How many blocks come before the first long enough silence."""
+        quiet = [power(block) < level(BURST_SILENCE_DB) for block in order]
+        return next((at for at in range(near + 1) if all(quiet[at:at + gap])), None)
+
+    opening = first_silence(list(range(near + gap))) or 0
+    closing = first_silence(list(range(blocks - 1, blocks - 1 - near - gap, -1))) or 0
+    if closing and max(power(blocks - 1 - k) for k in range(min(3, closing))) < level(BURST_CUT_OFF_DB):
+        closing = 0
+    return opening * step / rate, (blocks - closing) * step / rate if closing else None
 
 
 MAX_EFFECT_VOLUME = 4.0
@@ -1050,11 +1068,15 @@ def assemble(
         audio += f",aresample={SAMPLE_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo"
         audio += f",apad,atrim=duration={length},asetpts=PTS-STARTPTS"
         if str(clip) in native_speech and str(clip) not in muted:
-            burst = opening_burst(clip)
-            if burst > start:
-                # A fade that starts late silences everything before it.
-                audio += f",afade=t=in:st={burst - start:.6f}:d=0.02"
-                res.log.append(f"[INFO] {clips[i][0]}: silenced a stray sound in the first {burst:.2f} s")
+            opening, closing = stray_sounds(clip)
+            # A fade silences everything before it when it comes in late, and
+            # everything after it when it goes out early.
+            if opening > start:
+                audio += f",afade=t=in:st={opening - start:.6f}:d=0.02"
+                res.log.append(f"[INFO] {clips[i][0]}: silenced a stray sound in its first {opening - start:.2f} s")
+            if closing is not None and start < closing < start + length:
+                audio += f",afade=t=out:st={max(0.0, closing - start - 0.01):.6f}:d=0.01"
+                res.log.append(f"[INFO] {clips[i][0]}: silenced a stray sound in its last {start + length - closing:.2f} s")
         audio_fade_in, audio_fade_out = audio_edges[i]
         if audio_fade_in:
             audio += f",afade=t=in:d={audio_fade_in}"

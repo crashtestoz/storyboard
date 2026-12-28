@@ -1,0 +1,305 @@
+--- a/h3.h
++++ b/h3.h
+@@ -126,6 +126,10 @@
+     h3_frame_callback on_frame;
+     h3_progress_callback on_progress;
+     void *callback_opaque;
++    /* Hold this much of the generated audio at silence, in seconds, at the
++     * start and end of the clip. 0 leaves it to the model. */
++    double quiet_start;
++    double quiet_end;
+ } h3_params;
+ 
+ #define H3_PARAMS_DEFAULT { \
+--- a/h3.c
++++ b/h3.c
+@@ -523,6 +523,11 @@
+         h3_set_error(ctx, "denoise reuse must be in [1, 3]");
+         return 0;
+     }
++    if (!(params->quiet_start >= 0.0 && params->quiet_start <= 2.0) ||
++        !(params->quiet_end >= 0.0 && params->quiet_end <= 2.0)) {
++        h3_set_error(ctx, "quiet start and end must be 0 to 2 seconds");
++        return 0;
++    }
+     if (params->dit_layers < H3_MIN_DIT_LAYERS ||
+         params->dit_layers > H3_DEFAULT_DIT_LAYERS) {
+         h3_set_error(ctx, "DiT layers must be in [35, 50]");
+@@ -908,6 +913,8 @@
+     h3_video_frames frames;
+     memset(&frames, 0, sizeof(frames));
+     h3_audio_waveform waveform;
++    h3_audio_latent silence;
++    memset(&silence, 0, sizeof(silence));
+     memset(&waveform, 0, sizeof(waveform));
+     uint8_t *rgb8 = NULL;
+     h3_result *result = NULL;
+@@ -1573,6 +1580,28 @@
+     h3_rng_seed(&audio_rng, params->seed);
+     h3_rng_fill_normal(&video_rng, video, video_count);
+     h3_rng_fill_normal(&audio_rng, audio, audio_count);
++    if (params->quiet_start > 0.0 || params->quiet_end > 0.0) {
++        /* What the encoder makes of silence, for the whole clip's length. */
++        int quiet_samples = temporal.audio_t * 800;
++        float *quiet_pcm = calloc((size_t)quiet_samples * 2, sizeof(float));
++        if (!quiet_pcm || !h3_audio_vae_encode(
++                audio_vae_path, "h3_shaders.metal", quiet_pcm, quiet_samples,
++                NULL, NULL, &silence, detail, sizeof(detail)) ||
++            silence.channels != 32 || silence.stereo != 2 ||
++            silence.length != temporal.audio_t) {
++            h3_set_error(ctx, "cannot prepare quiet audio edges: %s",
++                         quiet_pcm ? detail : "out of memory");
++            free(quiet_pcm);
++            goto cleanup;
++        }
++        free(quiet_pcm);
++        h3_dit_hold_audio_edges(
++            dit, silence.values,
++            (int)lround(params->quiet_start * H3_AUDIO_LATENT_FPS),
++            (int)lround(params->quiet_end * H3_AUDIO_LATENT_FPS));
++    } else {
++        h3_dit_hold_audio_edges(dit, NULL, 0, 0);
++    }
+     if (!h3_dit_denoise_euler_preview(
+             dit, video, audio, params->denoise_reuse,
+             h3_dit_progress_bridge, &progress,
+@@ -1690,6 +1719,7 @@
+     result->seed = params->seed;
+ 
+ cleanup:
++    h3_audio_latent_free(&silence);
+     free(conditioning_key);
+     free(prepared_key);
+     free(decoder_key);
+--- a/h3_dit.h
++++ b/h3_dit.h
+@@ -108,6 +108,14 @@
+                          h3_dit_progress progress, void *progress_opaque,
+                          char *error, size_t error_size);
+ 
++/* Hold the first and last audio latent frames at *silence* ([32,2,T], T being
++ * the clip's own audio length) through the next Euler run: after every step
++ * they are put back on the straight path from the run's noise to silence, so
++ * the model generates the rest around a quiet start and end. The array must
++ * outlive that run. Zero frames or NULL turns it off. */
++void h3_dit_hold_audio_edges(h3_dit *dit, const float *silence,
++                             int start_frames, int end_frames);
++
+ /* Preview variant. The callback runs after every Euler transition with the
+  * current channel-major F32 video latent. It is deliberately opt-in because it
+  * introduces a synchronization point after each step. */
+--- a/h3_dit.c
++++ b/h3_dit.c
+@@ -68,6 +68,9 @@
+ } h3_dit_stream_layer;
+ 
+ struct h3_dit {
++    const float *held_silence;
++    int held_start;
++    int held_end;
+     h3_gpu *gpu;
+     h3_weight_store *weights;
+     h3_dit_schedule *schedule;
+@@ -2608,6 +2611,50 @@
+     fail(error, error_size, "cannot allocate GPU Euler velocity cache: %s",
+          h3_gpu_error(dit->gpu));
+     return 0;
++}
++
++void h3_dit_hold_audio_edges(h3_dit *dit, const float *silence,
++                             int start_frames, int end_frames) {
++    if (!dit) return;
++    int on = silence && start_frames >= 0 && end_frames >= 0 &&
++             start_frames + end_frames > 0 &&
++             start_frames + end_frames < dit->audio_t;
++    dit->held_silence = on ? silence : NULL;
++    dit->held_start = on ? start_frames : 0;
++    dit->held_end = on ? end_frames : 0;
++}
++
++/* Write one held run of frames for one stereo stream into the GPU input. */
++static int write_held_audio(h3_dit *dit, size_t audio_offset,
++                            const float *noise_rows, const float *silence_rows,
++                            int stream, int first, int count, float sigma) {
++    float held[64 * AUDIO_CHANNELS];
++    while (count > 0) {
++        int block = count < 64 ? count : 64;
++        size_t at = ((size_t)stream * (size_t)dit->audio_t + (size_t)first) *
++                    AUDIO_CHANNELS;
++        size_t values = (size_t)block * AUDIO_CHANNELS;
++        for (size_t index = 0; index < values; index++)
++            held[index] = sigma * noise_rows[at + index] +
++                          (1.0f - sigma) * silence_rows[at + index];
++        if (!h3_gpu_tensor_write_f32_range(dit->audio_input, audio_offset + at,
++                                           held, values)) return 0;
++        first += block;
++        count -= block;
++    }
++    return 1;
++}
++
++static int hold_audio_edges_gpu(h3_dit *dit, size_t audio_offset,
++                                const float *noise_rows,
++                                const float *silence_rows, float sigma) {
++    for (int stream = 0; stream < 2; stream++)
++        if (!write_held_audio(dit, audio_offset, noise_rows, silence_rows,
++                              stream, 0, dit->held_start, sigma) ||
++            !write_held_audio(dit, audio_offset, noise_rows, silence_rows,
++                              stream, dit->audio_t - dit->held_end,
++                              dit->held_end, sigma)) return 0;
++    return 1;
+ }
+ 
+ static int denoise_euler_gpu(h3_dit *dit, float *video_latent,
+@@ -2664,6 +2711,13 @@
+                                       video_rows, video_count) &&
+         h3_gpu_tensor_write_f32_range(dit->audio_input, audio_offset,
+                                       audio_rows, audio_count);
++    float *silence_rows = NULL;
++    if (ok && dit->held_silence) {
++        silence_rows = malloc(audio_count * sizeof(*silence_rows));
++        ok = silence_rows != NULL &&
++             h3_dit_pack_audio(dit->held_silence, AUDIO_CHANNELS, dit->audio_t,
++                               silence_rows, audio_count);
++    }
+     if (!ok) fail(error, error_size, "cannot pack/write GPU Euler latents");
+ 
+     int last_evaluated = -1;
+@@ -2727,7 +2781,8 @@
+                 dit->sigmas.audio[step] - dit->sigmas.audio[step + 1],
+                 audio_ratio), error, error_size, "GPU audio Euler step");
+         if (ok && (evaluate || preview)) {
+-            int finish = preview || step + 1 == dit->sigmas.steps ||
++            int finish = preview || silence_rows ||
++                         step + 1 == dit->sigmas.steps ||
+                          (window && pending_evaluations >= window);
+             ok = gpu_op(dit, finish ? h3_gpu_submit(dit->gpu)
+                                     : h3_gpu_continue(dit->gpu),
+@@ -2739,6 +2794,14 @@
+                 pending_evaluations = 0;
+             }
+         }
++        if (ok && silence_rows) {
++            /* audio_rows still holds the run's starting noise. */
++            ok = hold_audio_edges_gpu(dit, audio_offset, audio_rows,
++                                      silence_rows,
++                                      dit->sigmas.audio[step + 1]);
++            if (!ok) fail(error, error_size,
++                          "cannot hold quiet audio edges at step %d", step);
++        }
+         if (ok && preview) {
+             ok = h3_gpu_tensor_read_f32_range(
+                      dit->video_input, video_offset, video_rows, video_count) &&
+@@ -2776,6 +2839,7 @@
+                                      h3_dit_audio_elements(dit));
+     if (!ok && (!error || !*error))
+         fail(error, error_size, "cannot unpack GPU Euler latents");
++    free(silence_rows);
+     free(video_rows);
+     free(audio_rows);
+     if (ok) report(progress, progress_opaque, "denoise", dit->sigmas.steps,
+@@ -2916,6 +2980,16 @@
+         return 0;
+     }
+     int ok = 1;
++    float *held_noise = NULL;
++    if (dit->held_silence) {
++        held_noise = malloc(audio_count * sizeof(*held_noise));
++        if (held_noise)
++            memcpy(held_noise, audio_latent, audio_count * sizeof(*held_noise));
++        else {
++            fail(error, error_size, "out of memory holding quiet audio edges");
++            ok = 0;
++        }
++    }
+     int last_evaluated = -1;
+     int previous_evaluated = -1;
+     for (int step = 0; step < dit->sigmas.steps && ok; step++) {
+@@ -2963,6 +3037,17 @@
+             if (!ok) fail(error, error_size,
+                           "Euler solver rejected step %d", step);
+         }
++        if (ok && held_noise) {
++            float sigma = dit->sigmas.audio[step + 1];
++            size_t frames = (size_t)dit->audio_t;
++            for (size_t index = 0; index < audio_count; index++) {
++                size_t frame = index % frames;
++                if (frame < (size_t)dit->held_start ||
++                    frame >= frames - (size_t)dit->held_end)
++                    audio_latent[index] = sigma * held_noise[index] +
++                        (1.0f - sigma) * dit->held_silence[index];
++            }
++        }
+         if (ok && preview &&
+             preview(step + 1, dit->sigmas.steps, video_latent, video_count,
+                     preview_opaque)) {
+@@ -2973,6 +3058,7 @@
+         if (ok) report(progress, progress_opaque, "denoise", step + 1,
+                        dit->sigmas.steps);
+     }
++    free(held_noise);
+     free(video_velocity);
+     free(audio_velocity);
+     free(last_video);
+--- a/main.c
++++ b/main.c
+@@ -26,6 +26,8 @@
+         "      --render-width N   Lower internal model width (optional)\n"
+         "      --render-height N  Lower internal model height (optional)\n"
+         "      --frames N         Requested frames (default: 56)\n"
++        "      --quiet-start S    Generate the first S seconds of sound as silence\n"
++        "      --quiet-end S      Generate the last S seconds of sound as silence\n"
+         "      --seconds N        Requested duration at 24 fps (instead of --frames)\n"
+         "      --steps N          Denoising passes (default: 20)\n"
+         "      --reuse N          Denoiser reuse: 1 close, 2 fast, 3 aggressive\n"
+@@ -74,6 +76,19 @@
+     return (int)parsed;
+ }
+ 
++static double parse_quiet(const char *value) {
++    char *end = NULL;
++    errno = 0;
++    double seconds = strtod(value, &end);
++    if (errno || end == value || *end || !isfinite(seconds) ||
++        seconds < 0.0 || seconds > 2.0) {
++        fprintf(stderr, "h3: quiet start and end must be 0 to 2 seconds: %s\n",
++                value);
++        exit(2);
++    }
++    return seconds;
++}
++
+ static int frames_from_seconds(const char *value) {
+     char *end = NULL;
+     errno = 0;
+@@ -230,7 +245,7 @@
+ 
+ int main(int argc, char **argv) {
+     enum { OPT_WIDTH = 1000, OPT_HEIGHT, OPT_RENDER_WIDTH, OPT_RENDER_HEIGHT,
+-           OPT_FRAMES, OPT_SECONDS, OPT_STEPS, OPT_REUSE,
++           OPT_FRAMES, OPT_SECONDS, OPT_QUIET_START, OPT_QUIET_END, OPT_STEPS, OPT_REUSE,
+            OPT_LAYERS,
+            OPT_CORE_REUSE,
+            OPT_TOKEN_REDUCTION,
+@@ -262,6 +277,8 @@
+         {"render-height", required_argument, NULL, OPT_RENDER_HEIGHT},
+         {"frames", required_argument, NULL, OPT_FRAMES},
+         {"seconds", required_argument, NULL, OPT_SECONDS},
++        {"quiet-start", required_argument, NULL, OPT_QUIET_START},
++        {"quiet-end", required_argument, NULL, OPT_QUIET_END},
+         {"steps", required_argument, NULL, OPT_STEPS},
+         {"reuse", required_argument, NULL, OPT_REUSE},
+         {"layers", required_argument, NULL, OPT_LAYERS},
+@@ -350,6 +367,12 @@
+             case OPT_LAYERS:
+                 params.dit_layers = parse_int(optarg, "layers");
+                 break;
++            case OPT_QUIET_START:
++                params.quiet_start = parse_quiet(optarg);
++                break;
++            case OPT_QUIET_END:
++                params.quiet_end = parse_quiet(optarg);
++                break;
+             case OPT_CORE_REUSE:
+                 params.core_reuse = parse_int(optarg, "core reuse");
+                 break;

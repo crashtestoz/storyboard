@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from server.backends.base import ShotPaths          # noqa: E402
-from server.backends.h3c_backend import H3cBackend  # noqa: E402
+from server.backends.h3c_backend import H3cBackend, wants_quiet_edges  # noqa: E402
 
 failures: list[str] = []
 
@@ -40,6 +40,9 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 FAKE_H3 = r'''#!/usr/bin/env python3
 import os, subprocess, sys
 a = sys.argv[1:]
+if "--help" in a:
+    print("" if os.environ.get("H3_FAKE_STOCK") else "  --quiet-start S")
+    sys.exit(0)
 open(os.path.join(os.path.dirname(__file__), "argv.txt"), "w").write("\n".join(a))
 def opt(name, default=None):
     return a[a.index(name) + 1] if name in a else default
@@ -246,6 +249,29 @@ def main() -> int:
         spec.started_at = result.started_at
         v = be.validate(spec, result)
         check("validates as done", v.verdict == "done", v.reason)
+
+        # The start and end of a spoken scene are generated as silence.
+        quiet = ["--quiet-start", "0.25", "--quiet-end", "0.15"]
+        plain = {**board, "soundscape": ""}
+        def quiet_flags(scene=None, project=plain):
+            one = be.prepare({**shot, "soundNote": "", **(scene or {})}, project, paths)
+            args = be.argv(json.loads(Path(one.payload["spec_path"]).read_text()))
+            return one, [a for i, a in enumerate(args) if "--quiet" in a or (i and "--quiet" in args[i - 1])]
+        quiet_spec, flags = quiet_flags()
+        check("a spoken scene asks for quiet edges", flags == quiet, str(flags))
+        be.run(quiet_spec, lambda e: None, lambda: False)
+        check("...and h3 is started with them", "--quiet-start" in (bindir / "argv.txt").read_text())
+        import os
+        os.environ["H3_FAKE_STOCK"] = "1"
+        stock = be.run(quiet_spec, lambda e: None, lambda: False)
+        del os.environ["H3_FAKE_STOCK"]
+        check("a stock h3 still renders, without the option",
+              stock.exit_code == 0 and "--quiet-start" not in (bindir / "argv.txt").read_text()
+              and any(level == "WARN" and "setup/h3c.sh" in text for level, text in stock.log))
+        check("no line, no quiet edges", quiet_flags({"dialogue": ""})[1] == [])
+        check("a described soundscape runs to the cut", quiet_flags(project={**board, "soundscape": "Rain."})[1] == [])
+        check("...so does a scene's own sound note", quiet_flags({"soundNote": "A lamp hums."})[1] == [])
+        check("a recorded line has no quiet edges", not wants_quiet_edges({**shot, "soundNote": "", "dialogueSource": "recording"}, plain, "ref2va"))
 
         # FL2VA with anchors
         shot2 = {"id": "s2", "model": "fl2va", "prompt": "Door opens.", "frames": 22,

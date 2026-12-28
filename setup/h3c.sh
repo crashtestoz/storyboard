@@ -53,13 +53,27 @@ case "${1:-}" in
   *)             sed -n '2,15p' "$0"; exit 2 ;;
 esac
 
+# Our one change to h3.c: --quiet-start/--quiet-end, which stop H3 leaving a
+# scrap of noise at the edges of a spoken clip. Storyboard works without it.
+PATCH="$ROOT/setup/h3c-quiet-edges.patch"
+
 # 1. build
 command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null ||
   die "ffmpeg/ffprobe not on PATH — brew install ffmpeg"
 if [[ ! -d "$H3C_DIR/.git" ]]; then
   git clone https://github.com/antirez/h3.c "$H3C_DIR"
 else
+  # Take our change out first, so it cannot block an update.
+  git -C "$H3C_DIR" apply -R "$PATCH" 2>/dev/null || true
   git -C "$H3C_DIR" pull --ff-only || true
+fi
+if ! grep -q quiet_start "$H3C_DIR/h3.h"; then
+  if git -C "$H3C_DIR" apply --check "$PATCH" 2>/dev/null; then
+    git -C "$H3C_DIR" apply "$PATCH"
+    ok "added quiet sound edges to h3.c"
+  else
+    echo "Note: this h3.c version does not take setup/h3c-quiet-edges.patch; building it without."
+  fi
 fi
 make -C "$H3C_DIR" -j8 h3 >/dev/null
 ok "built $H3C_DIR/h3"

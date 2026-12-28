@@ -48,7 +48,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .. import h3_inputs
+from .. import h3_inputs, song_sync
 from .base import (
     Check,
     FrameRule,
@@ -63,12 +63,14 @@ from .vpipe_backend import (
     H3_SIZE_ALIGN,
     VpipeBackend,
     _align_up,
+    _clones_voice,
     _denoise_eta_seconds,
     _effective_video_model,
     _overall,
     _ref2va_references,
     _ref_source,
     _sketchify_ref,
+    _speaks_line_aloud,
     _stretch_clip,
 )
 
@@ -145,6 +147,29 @@ PHASE_MAP = {
 DECODE_ORDER = ["audio VAE", "video VAE load", "FFmpeg"]
 
 PROGRESS_RE = re.compile(r"^(?P<phase>[A-Za-z][A-Za-z0-9 ]*?)\s+(?P<done>\d+)/(?P<total>\d+)\s*$")
+
+
+# H3 often leaves a scrap of voice-like noise in the first quarter second of a
+# spoken clip and starts another as the clip runs out, whatever the prompt,
+# seed or voice sample. Our h3.c patch (setup/h3c-quiet-edges.patch) makes it
+# generate those two moments as silence. Seconds: (start, end).
+QUIET_EDGES = (0.25, 0.15)
+
+
+def wants_quiet_edges(shot: dict, project: dict, model: str) -> bool:
+    """True for a scene where H3 speaks the line and no other sound is asked for.
+
+    A scene with a described soundscape is left alone: its rain or room tone
+    has to run right up to the cut.
+    """
+    if not (shot.get("dialogue") or "").strip():
+        return False
+    if not (_clones_voice(shot, project, model) or _speaks_line_aloud(shot, project, model)):
+        return False
+    if song_sync.window(shot, project) is not None or shot.get("referenceVideos"):
+        return False
+    soundscape = project.get("soundscape") if project.get("soundscapeInShots", True) else ""
+    return not ((soundscape or "").strip() or (shot.get("soundNote") or "").strip())
 
 
 class H3cBackend(VpipeBackend):
@@ -270,6 +295,8 @@ class H3cBackend(VpipeBackend):
                 job[axis] = spec.payload[axis] = _align_up(job[axis] // 2, H3_SIZE_ALIGN)
             spec.summary = spec.summary.replace(old_size, f"{job['width']}x{job['height']}")
         job["turbo"] = use
+        if job.get("withAudio") and wants_quiet_edges(shot, project, spec.payload["model"]):
+            job["quietEdges"] = list(QUIET_EDGES)
         spec_path.write_text(json.dumps(job, indent=2) + "\n")
         if use:
             old = spec.payload["steps"]
@@ -369,6 +396,14 @@ class H3cBackend(VpipeBackend):
         # Only Ref2VA has a baked Turbo model; an FL2VA draft still shrinks.
         return model == "ref2va" and bool(self._turbo())
 
+    def _knows_quiet_edges(self) -> bool:
+        try:
+            shown = subprocess.run([str(self.binary), "--help"], cwd=str(self.binary.parent),
+                                   capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return "--quiet-start" in shown.stdout + shown.stderr
+
     def argv(self, job: dict) -> list[str]:
         """The h3 command line for one prepared job."""
         o = self.options
@@ -418,6 +453,9 @@ class H3cBackend(VpipeBackend):
             argv += ["--ref-image-size", str(o.get("refImageSize") or "match")]
             for ref in job["references"]:
                 argv += [ref["flag"], ref["path"]]
+        if job.get("quietEdges"):
+            start, end = job["quietEdges"]
+            argv += ["--quiet-start", str(start), "--quiet-end", str(end)]
         if job.get("framesDir"):
             argv += ["--frames-dir", _ppm_dir(Path(job["framesDir"]))]
         return argv
@@ -437,6 +475,11 @@ class H3cBackend(VpipeBackend):
             # Native H3 stretches its first image. Cover and centre-crop
             # instead, matching its last-frame preprocessing.
             job["firstFrame"] = _fit_first_frame(job)
+        # Only an h3 built with our patch knows the option; the stock program
+        # would refuse to start.
+        unpatched = bool(job.get("quietEdges")) and not self._knows_quiet_edges()
+        if unpatched:
+            job.pop("quietEdges")
         argv = self.argv(job)
         result = RunResult(started_at=time.time())
         if job.get("framesDir"):
@@ -450,6 +493,10 @@ class H3cBackend(VpipeBackend):
 
         log("INFO", "$ " + " ".join(_quote(a) for a in argv[:1] + argv[1:3])
             + " -p <prompt> " + " ".join(_quote(a) for a in argv[5:]))
+
+        if unpatched:
+            log("WARN", "this h3 cannot keep the start and end of the sound quiet; "
+                        "run setup/h3c.sh to rebuild it")
 
         proc = subprocess.Popen(
             argv,
