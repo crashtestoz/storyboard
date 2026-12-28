@@ -1052,6 +1052,7 @@ function proposalDetailFields(action) {
 }
 
 function proposalSummary(action) {
+  if (ARRANGE_TOOLS.has(action.tool)) return action.summary;
   if (action.tool === "swap_shots") {
     const name = (id) => {
       const s = shotById(id);
@@ -1397,6 +1398,10 @@ async function runAssistantOperation(action) {
   return "";
 }
 
+// Deleting and reordering scenes: the server does it, since clips are filed by
+// scene number (server/scene_arrange.py).
+const ARRANGE_TOOLS = new Set(["delete_shots", "move_shots"]);
+
 // Storyboard AD's whole-board actions. The server always proposes one alone
 // (see BOARD_TOOLS in server/storyboard_chat.py), since each switches,
 // renames or removes the board any other action would have landed on.
@@ -1513,12 +1518,29 @@ async function applyAssistantActions(actions) {
     const { message, movedTo } = await runBoardAction(boardAction);
     return { messages: message ? [message] : [], movedTo };
   }
+  const messages = [];
+  // Deletes and moves come before everything else, in one step, as the
+  // proposal was checked (validate_actions). If it is refused, nothing has
+  // been applied. `done` keeps a second Apply, after a later step failed,
+  // from asking for scenes that are already gone.
+  const arranging = actions.filter((a) => ARRANGE_TOOLS.has(a.tool) && !a.done);
+  if (arranging.length) {
+    await saveNow();
+    if (state.dirty) throw new Error("the board could not be saved first, so no scene was deleted or moved");
+    const selected = state.selectedId;
+    const r = await API.changeShots(state.slug, arranging.map((a) => a.tool === "delete_shots"
+      ? { delete: a.shotIds }
+      : { move: a.shotIds, after: a.afterShotId, before: a.beforeShotId }));
+    arranging.forEach((a) => { a.done = true; });
+    setBoard(r.slug, r.board, r.stale);
+    if (selected && shotById(selected)) { state.selectedId = selected; render(); }
+    messages.push(r.summary);
+  }
   // A scene going in mid-board moves the clips of every scene after it, so
-  // the server does it. First, and all at once: if it is refused (a render is
-  // running), nothing else in the proposal has been applied yet.
+  // the server does it, all at once, before the edits: if it is refused (a
+  // render is running), none of those have been applied yet.
   const isInsert = (a) => a.tool === "add_shot" && a.beforeShotId;
   const inserts = actions.filter(isInsert);
-  const messages = [];
   if (inserts.length) {
     await saveNow();
     if (state.dirty) throw new Error("the board could not be saved first, so no scene was inserted");
@@ -1530,7 +1552,7 @@ async function applyAssistantActions(actions) {
     if (selected && shotById(selected)) { state.selectedId = selected; render(); }
     messages.push(r.summary);
   }
-  const editActions = actions.filter((a) => !OPERATION_TOOLS.has(a.tool) && !isInsert(a));
+  const editActions = actions.filter((a) => !OPERATION_TOOLS.has(a.tool) && !ARRANGE_TOOLS.has(a.tool) && !isInsert(a));
   const opActions = actions.filter((a) => OPERATION_TOOLS.has(a.tool));
   applyBoardEditActions(editActions);
   if (editActions.length) await saveNow();

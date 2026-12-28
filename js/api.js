@@ -148,6 +148,10 @@ const API = {
   // The scenes in a new order, by id; one left out is deleted. Clips follow.
   arrangeShots: (slug, order) =>
     req("POST", `/api/boards/${encodeURIComponent(slug)}/arrange-shots`, { order }),
+  // Storyboard AD's delete_shots and move_shots, in one step: [{delete: [ids]}]
+  // or [{move: [ids], after | before: id}].
+  changeShots: (slug, changes) =>
+    req("POST", `/api/boards/${encodeURIComponent(slug)}/arrange-shots`, { changes }),
   // Storyboard AD's add_shot with a place: [{shot, beforeShotId}], clips of
   // the scenes after it included.
   insertShots: (slug, shots) =>

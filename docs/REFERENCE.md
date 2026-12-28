@@ -416,7 +416,9 @@ other than localhost.
 | `sbv_delete_board` | deleting a project |
 | `sbv_rename_board` | renaming a project (moves its folder, rewrites its paths) |
 | `sbv_export_board` | downloading a board as JSON |
-| `sbv_add_shot` | **+ Shot** |
+| `sbv_add_shot` | **+ Shot**, or a new scene mid-board with `before_shot_id` or `after_shot_id` |
+| `sbv_delete_shots` | a scene's **Delete** button, for one or more scenes; rendered files are kept in `work/deleted-scenes/` |
+| `sbv_move_shots` | dragging scenes into a new order, clips included |
 | `sbv_upload_ref` / `sbv_adopt_ref` | uploading or picking a reference image or voice clip |
 | `sbv_list_library` / `sbv_delete_library_item` | the image/voice picker grid and its trash button |
 | `sbv_transcribe` | **Transcribe** on a reference clip |

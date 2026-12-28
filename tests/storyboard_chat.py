@@ -1277,5 +1277,59 @@ class MusicVideoTests(unittest.TestCase):
         self.assertEqual(actions, [{"tool": "update_shot", "shotId": sid, "fields": {"title": "Intro B"}}])
 
 
+class ArrangingScenes(unittest.TestCase):
+    def setUp(self):
+        self.board = {"defaults": {"frames": 120}, "characters": [], "shots": [
+            {"id": f"s{n}", "title": f"T{n}", "frames": 120, "prompt": "x"} for n in range(1, 6)]}
+
+    def check(self, *actions):
+        notes = []
+        return validate_actions(list(actions), self.board, notes=notes), notes
+
+    def test_deletes_and_moves_come_first_and_name_their_scenes(self):
+        clean, _ = self.check(
+            {"tool": "update_shot", "shotId": "s1", "fields": {"title": "New"}},
+            {"tool": "delete_shots", "shotIds": ["s2", "s3"]},
+            {"tool": "move_shots", "shotIds": ["s5"], "beforeShotId": "s1"})
+        self.assertEqual([a["tool"] for a in clean], ["delete_shots", "move_shots", "update_shot"])
+        self.assertEqual(clean[0]["summary"], "Delete scene 2 “T2”, scene 3 “T3”")
+        self.assertEqual(clean[1]["summary"], "Move scene 5 “T5” before scene 1 “T1”")
+
+    def test_unknown_scenes_and_edits_to_a_deleted_one_are_left_out(self):
+        clean, notes = self.check(
+            {"tool": "delete_shots", "shotIds": ["nope"]},
+            {"tool": "delete_shots", "shotId": "s2"},
+            {"tool": "move_shots", "shotIds": ["s1"], "afterShotId": "s2"},
+            {"tool": "update_shot", "shotId": "s2", "fields": {"title": "New"}})
+        self.assertEqual([(a["tool"], a["shotIds"]) for a in clean], [("delete_shots", ["s2"])])
+        self.assertEqual(len([n for n in notes if "left out" in n]), 2)
+
+    def test_a_locked_scene_that_would_move_stops_all_of_them(self):
+        self.board["shots"][3]["locked"] = True
+        clean, notes = self.check({"tool": "delete_shots", "shotIds": ["s2"]})
+        self.assertEqual(clean, [])
+        self.assertIn("locked", notes[0])
+        self.assertEqual(len(self.check({"tool": "delete_shots", "shotIds": ["s5"]})[0]), 1)
+
+    def test_a_new_scene_takes_a_deleted_ones_place(self):
+        for place in ({"afterShotId": "s2"}, {"beforeShotId": "s2"}, {"afterShotId": "s1"}):
+            clean, _ = self.check({"tool": "add_shot", "shot": {"title": "N", "prompt": "y"}, **place},
+                                  {"tool": "delete_shots", "shotIds": ["s2"]})
+            self.assertEqual(clean[1]["beforeShotId"], "s3")
+
+    def test_a_soundtrack_board_warns_and_a_broken_chain_is_said(self):
+        self.board["soundtrack"] = {"enabled": True}
+        self.board["shots"][2]["startRef"] = {"kind": "chain", "from": "s2"}
+        _, notes = self.check({"tool": "delete_shots", "shotIds": ["s2"]})
+        self.assertTrue(any("5.17s earlier" in n for n in notes), notes)
+        self.assertTrue(any("Shot 3 “T3” starts from the last frame" in n for n in notes), notes)
+
+    def test_no_render_in_the_same_proposal(self):
+        clean, _ = self.check({"tool": "delete_shots", "shotIds": ["s2"]}, {"tool": "start_render"})
+        kept, dropped = _separate_render_from_edits(clean)
+        self.assertTrue(dropped)
+        self.assertEqual([a["tool"] for a in kept], ["delete_shots"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -20,7 +20,7 @@ from .video_recreation import enabled as video_recreation_enabled
 from .cast_appearance import PARTS as CAST_IDENTITY_PARTS, selected_parts
 from .backends.vpipe_backend import estimate_render_seconds
 from .hardware import describe_hardware
-from . import acestep_preset, ad_memory, ad_settings, captions, listen, project_files, scene_swap, song_words
+from . import acestep_preset, ad_memory, ad_settings, captions, listen, project_files, scene_arrange, scene_swap, song_words
 from . import h3_review, song_sync
 from .llm import H3_SOUND_RULES, H3_VISUAL_RULES, LLMService, streaming
 from .store import stale_reason
@@ -695,6 +695,8 @@ Allowed actions:
 {"tool":"add_shot","shot":{"title":"...","prompt":"...","soundNote":"...","dialogue":"...","dialogueStyle":"...","characterIds":["existing id"],"frames":124,"steps":8,"seed":0,"followReferenceSinging":false},"afterShotId":"existing id (optional)"}
 {"tool":"update_shot","shotId":"existing id","fields":{"title":"...","prompt":"...","soundNote":"...","dialogue":"...","dialogueStyle":"...","characterIds":["existing id"],"frames":124,"steps":8,"seed":0,"followReferenceSinging":false}}
 {"tool":"replace_text","find":"exact existing words","replace":"new words","scope":["shots","board","cast"],"shotIds":["existing id"]}
+{"tool":"delete_shots","shotIds":["existing id", ...]}
+{"tool":"move_shots","shotIds":["existing id", ...],"afterShotId":"existing id"}
 {"tool":"swap_shots","shotId":"existing id","withShotId":"existing id"}
 {"tool":"start_render","shotIds":["existing id", ...]}
 {"tool":"dub_shot","shotId":"existing id"}
@@ -728,10 +730,39 @@ existing scene it follows) or "beforeShotId" (the one it comes before) beside
   trimOut of the scene before it by the new scene's length (a trim keeps its
   render; changing frames or cutSeconds does not). Never cut off sung words.
 
-Moving a scene: swap_shots exchanges the places of two scenes in the cut, and
-their rendered clips move with them. It is the only way to move an existing
-scene (you cannot reorder the list any other way), so to carry one scene past several,
-propose the swaps that get it there, in order.
+Deleting scenes: delete_shots takes scenes off the board; the later ones move
+down a number with their rendered clips. You can do this yourself: never tell
+the user to delete a scene by hand.
+- Propose it only when the user's current message asks to delete, remove, cut
+  or replace scenes, and only for the scenes they mean. When it is not clear
+  which, ask. Name each scene by number and title in the message. Never
+  delete one because a review found it weak: say so and let the user decide.
+- A deleted scene's rendered files are kept in the project's
+  work/deleted-scenes/ folder, but the app has no undo for it.
+- To replace a scene with a new one, propose delete_shots for it and add_shot
+  beside a scene that stays. If only its content changes, use update_shot.
+
+Reordering scenes: move_shots moves one or more scenes to just after
+"afterShotId" or just before "beforeShotId" (give one of them, naming a scene
+that is not itself moving), or to the end of the board without either. Their
+rendered clips move with them. Several scenes in one move end up side by side,
+in the order listed; to put the whole board in a new order, list every scene's
+id in that order in one move_shots with no place.
+- Propose it only when the user asks to move or reorder scenes, and say in the
+  message where each scene goes.
+- Deletes and moves in one proposal are made first, in the order you list
+  them; new scenes, edits and swaps follow.
+- A locked scene cannot be deleted or change its number, so nothing before it
+  can be deleted or moved past it either. Ask the user to unlock it.
+- A scene whose start frame is chained must stay after the scene it chains
+  from. Give it another chainFrom, or "", when a delete or move breaks that.
+- On a board with a soundtrack, deleting or moving a scene slides the scenes
+  after it along the song. To exchange two scenes and leave everything else in
+  time, use swap_shots instead. After a delete, offer to fill the gap by
+  lengthening a neighbour or adding a scene.
+
+Swapping two scenes: swap_shots exchanges the places of two scenes in the cut, and
+their rendered clips move with them.
 - On a board with a soundtrack each of the two takes over the length of the
   place it moves into, so no other scene shifts against the song: the clip
   moving into the shorter place has its end trimmed, and a clip shorter than
@@ -743,8 +774,8 @@ propose the swaps that get it there, in order.
   Never move a singing scene off its words: swap cutaways with cutaways.
 - A locked scene, or one whose start frame is chained to another scene,
   cannot be swapped.
-- Propose swap_shots only when the user asks to move, swap or re-place
-  scenes, and say in the message which scenes change places and which will
+- Propose swap_shots only when the user asks to swap or re-place scenes, or
+  to move one on a board with a soundtrack, and say in the message which scenes change places and which will
   need rendering again.
 
 Board settings: update_settings changes what the user sets in Settings, \
@@ -778,6 +809,7 @@ stay with the user in Settings; say where. Never say a setting listed here is \
 something you cannot change.
 
 A shot with "locked": true is final and frozen. Never propose update_shot,
+delete_shots, move_shots,
 replace_text, start_render or dub_shot for it — the app drops them. If the
 user asks to change one, say it is locked and that they can unlock it in the
 shot editor.
@@ -998,7 +1030,7 @@ belongs on a stretch where its sound plays with no singing over it, or is at \
 its loudest; a scene showing an instrument the report does not hear on that \
 stretch is on the wrong one. Give the user times as m:ss.
 - To move a close-up onto its sound, swap it with the scene now on that \
-stretch using swap_shots (see Moving a scene); a singing scene must stay on \
+stretch using swap_shots (see Swapping two scenes); a singing scene must stay on \
 its words, so swap cutaways with cutaways. When no cutaway sits on the \
 stretch, say so, and offer instead to change what the scene there shows with \
 update_shot (title, prompt and cast), which then needs a render.
@@ -1973,10 +2005,18 @@ def validate_actions(
         except Exception:  # noqa: BLE001 — an unreadable board is not a source
             return None
 
+    # Deletes and moves come first here and in the page (applyAssistantActions),
+    # so everything else in the proposal is checked against the scenes they leave.
+    original = board
+    arranging, order = _clean_arranging(actions[:24], board, notes)
+    if arranging:
+        by_id = {s["id"]: s for s in board["shots"]}
+        board = {**board, "shots": [by_id[i] for i in order]}
+
     shot_ids = {s.get("id") for s in board.get("shots") or [] if not s.get("locked")}
     locked_ids = {s.get("id") for s in board.get("shots") or [] if s.get("locked")}
     character_ids = {c.get("id") for c in board.get("characters") or []}
-    clean: list[dict[str, Any]] = []
+    clean: list[dict[str, Any]] = list(arranging)
     # The scenes as this proposal leaves them. A new scene starts where the
     # one before it ends: the end of the cut, or its place mid-board. A scene given as "cutEnd" (a time in the song) gets the length that takes
     # it there, measured from the frames the scenes before it really have, so
@@ -2034,7 +2074,7 @@ def validate_actions(
             if "characterIds" in fields:
                 fields["characterIds"] = [v for v in fields["characterIds"] if v in character_ids]
             try:
-                before = _insert_before(raw, board)
+                before = _insert_before(raw, board, original)
             except ValueError as exc:
                 if notes is not None:
                     notes.append(str(exc))
@@ -2156,25 +2196,92 @@ def validate_actions(
     # Any change that moves scenes along the song says so: a new scene, and
     # just as much a scene made shorter or longer (three shortened chorus
     # scenes once put the rest of a board 8 seconds ahead of its song).
-    if notes is not None and (warning := _slides_against_song(board, layout, default_frames)):
+    if notes is not None and (warning := _slides_against_song(original, layout, default_frames)):
         notes.append(warning)
     if notes is not None:
         _direction_checks(board, layout, clean, notes, backend_id)
     return clean
 
 
-def _insert_before(raw: dict[str, Any], board: dict[str, Any]) -> str | None:
+def _clean_arranging(actions: list, board: dict[str, Any],
+                     notes: list[str] | None) -> tuple[list[dict[str, Any]], list[str]]:
+    """The delete_shots and move_shots of a proposal, checked, and the scene
+    ids in the order they leave. One that cannot be made is left out with a
+    note; a locked scene in the way leaves out all of them, since they are
+    applied in one step."""
+    shots = board.get("shots") or []
+    order = [s.get("id") for s in shots]
+    names = {s.get("id"): f"scene {n} “{' '.join(str(s.get('title') or 'Untitled').split())[:50]}”"
+             for n, s in enumerate(shots, 1)}
+    clean: list[dict[str, Any]] = []
+    for raw in actions:
+        if not isinstance(raw, dict) or raw.get("tool") not in ("delete_shots", "move_shots"):
+            continue
+        deleting = raw["tool"] == "delete_shots"
+        ids = raw.get("shotIds") if isinstance(raw.get("shotIds"), list) else [raw.get("shotId")]
+        ids = list(dict.fromkeys(i for i in ids if isinstance(i, str)))
+        action = {"tool": raw["tool"], "shotIds": ids}
+        if not deleting:
+            action.update({k: raw[k] for k in ("afterShotId", "beforeShotId") if raw.get(k)})
+        try:
+            order = scene_arrange.order_after([{"id": i} for i in order], [_as_change(action)])
+        except ValueError as exc:
+            if notes is not None:
+                notes.append(f"A scene {'deletion' if deleting else 'move'} was left out: {exc}")
+            continue
+        # Said here, since the numbers and titles are gone once it is applied.
+        which = ", ".join(names[i] for i in ids)
+        if deleting:
+            action["summary"] = f"Delete {which}"
+        elif len(ids) == len(order):
+            action["summary"] = f"Put the scenes in this order: {which}"
+        else:
+            place = (f"after {names[action['afterShotId']]}" if action.get("afterShotId") else
+                     f"before {names[action['beforeShotId']]}" if action.get("beforeShotId") else "to the end")
+            action["summary"] = f"Move {which} {place}"
+        clean.append(action)
+    if not clean:
+        return [], order
+    try:
+        scene_arrange.check_locked(shots, order)
+    except ValueError as exc:
+        if notes is not None:
+            notes.append(f"No scene was deleted or moved: {exc}")
+        return [], [s.get("id") for s in shots]
+    if notes is not None:
+        # A chain the same proposal changes is not left broken.
+        rechained = {a.get("shotId") for a in actions if isinstance(a, dict) and a.get("tool") == "update_shot"
+                     and isinstance(a.get("fields"), dict) and "chainFrom" in a["fields"]}
+        notes.extend(scene_arrange.broken_chains(shots, order, rechained))
+    return clean, order
+
+
+def _as_change(action: dict[str, Any]) -> dict[str, Any]:
+    """A delete_shots or move_shots action as scene_arrange takes it."""
+    if action["tool"] == "delete_shots":
+        return {"delete": action["shotIds"]}
+    return {"move": action["shotIds"], "after": action.get("afterShotId"), "before": action.get("beforeShotId")}
+
+
+def _insert_before(raw: dict[str, Any], board: dict[str, Any],
+                   original: dict[str, Any] | None = None) -> str | None:
     """The id of the scene a new one goes in front of, or None for the end.
 
     Always the scene after it, however the model put it: several new scenes
-    for one place then keep the order they were proposed in.
+    for one place then keep the order they were proposed in. *original* is
+    the board before this proposal's deletes: a new scene placed beside a
+    deleted one takes its place.
     """
     ids = [s.get("id") for s in board.get("shots") or []]
+    before_deletes = [s.get("id") for s in (original or board).get("shots") or []]
     inner = raw.get("shot") if isinstance(raw.get("shot"), dict) else {}
     for key, step in (("afterShotId", 1), ("beforeShotId", 0)):
         target = raw.get(key) or inner.get(key)
         if not target:
             continue
+        if target not in ids and target in before_deletes:
+            # The next scene that stays, whichever side of it was named.
+            return next((i for i in before_deletes[before_deletes.index(target):] if i in ids), None)
         if target not in ids:
             raise ValueError(f"The new scene “{str(inner.get('title') or 'Untitled')[:50]}” was left out: the scene "
                              "it was to be placed next to is not on this board.")
@@ -2197,7 +2304,7 @@ def _slides_against_song(board: dict[str, Any], layout: list[dict[str, Any]], de
         return out
     old, new = starts(board.get("shots") or []), starts(layout)
     moved = [(n, s, new[s["id"]] - old[s["id"]]) for n, s in enumerate(board.get("shots") or [], 1)
-             if abs(new[s["id"]] - old[s["id"]]) > 0.5 / CUT_FPS]
+             if s["id"] in new and abs(new[s["id"]] - old[s["id"]]) > 0.5 / CUT_FPS]
     if not moved:
         return ""
     by = {round(d, 2) for _, _, d in moved}
@@ -2287,7 +2394,7 @@ def _separate_render_from_edits(actions: list[dict[str, Any]]) -> tuple[list[dic
     """
     edit_tools = {
         "set_board_fields", "add_character", "update_character",
-        "add_shot", "update_shot", "swap_shots", "update_settings",
+        "add_shot", "update_shot", "delete_shots", "move_shots", "swap_shots", "update_settings",
     }
     # A board management action switches, renames or removes the board the
     # rest of the proposal would land on, so it only ever applies alone.

@@ -6,6 +6,7 @@ Run:  python3 tests/scene_arrange.py
 from __future__ import annotations
 
 import copy
+import importlib.util
 import itertools
 import json
 import sys
@@ -159,6 +160,50 @@ class OnASongBoard(ArrangeCase):
         self.check_clips(board)
 
 
+class Changes(ArrangeCase):
+    """What Storyboard AD and MCP ask for: delete these, move those."""
+
+    def change(self, *changes):
+        done = scene_arrange.change(self.store, self.slug, list(changes))
+        self.check_clips(done["board"])
+        return self.titles(done["board"]), done["summary"]
+
+    def test_deletes_and_moves_happen_in_order_in_one_step(self):
+        a, b, c, d = self.ids
+        titles, summary = self.change({"delete": [b]}, {"move": [d, a], "after": c})
+        self.assertEqual(titles, ["Verse", "Drums", "Intro"])
+        self.assertIn("Deleted Shot 2 “Trumpet”", summary)
+        self.assertIn("Shot 1 “Intro” is now shot 3", summary)
+        self.assertEqual(len(list((self.root / self.slug / "work" / "board-backups").iterdir())), 1)
+
+    def test_places(self):
+        a, b, c, d = self.ids
+        order = lambda change: scene_arrange.order_after(self.board()["shots"], [change])
+        self.assertEqual(order({"move": [d], "before": a}), [d, a, b, c])
+        self.assertEqual(order({"move": [a]}), [b, c, d, a])
+        self.assertEqual(order({"move": [c, a, d, b]}), [c, a, d, b])
+
+    def test_bad_changes_are_refused_and_nothing_moves(self):
+        a, b, c, _ = self.ids
+        for changes in ([], None, [{}], [{"delete": []}], [{"delete": a}], [{"delete": ["gone"]}], [{"delete": [a, a]}],
+                        [{"delete": [a], "move": [b]}], [{"move": [a], "after": a}],
+                        [{"move": [a], "after": b, "before": c}], [{"delete": [b]}, {"move": [a], "after": b}]):
+            with self.assertRaises(ValueError, msg=changes):
+                scene_arrange.change(self.store, self.slug, changes)
+        self.assertEqual(self.titles(), ["Intro", "Trumpet", "Verse", "Drums"])
+
+    def test_a_broken_chain_is_reported(self):
+        board = self.board()
+        board["shots"][2]["startRef"] = {"kind": "chain", "from": self.ids[1]}
+        self.store.save(self.slug, board)
+        shots = self.board()["shots"]
+        a, b, c, d = self.ids
+        self.assertIn("is deleted", scene_arrange.broken_chains(shots, [a, c, d])[0])
+        self.assertIn("come after", scene_arrange.broken_chains(shots, [c, b, a, d])[0])
+        self.assertEqual(scene_arrange.broken_chains(shots, [b, c, a, d]), [])
+        self.assertIn("will not render", self.change({"delete": [b]})[1])
+
+
 class OverHTTP(ArrangeCase):
     def setUp(self):
         super().setUp()
@@ -190,6 +235,33 @@ class OverHTTP(ArrangeCase):
         self.assertEqual(status, 200)
         self.assertEqual(self.titles(body["board"]), ["Drums", "Verse", "Trumpet", "Intro"])
         self.check_clips(body["board"])
+
+    def test_mcp_deletes_moves_and_inserts(self):
+        spec = importlib.util.spec_from_file_location("storyboard_mcp", Path(__file__).resolve().parents[1] / "mcp" / "server.py")
+        mcp = importlib.util.module_from_spec(spec)
+        # Read as the module loads; without it these calls go to the real app.
+        address = f"http://127.0.0.1:{self.server.server_port}"
+        with patch.dict("os.environ", {"SBV_MCP_URL": address}):
+            spec.loader.exec_module(mcp)
+        self.assertEqual(mcp.BASE_URL, address)
+        tools = {t["name"]: t["fn"] for t in mcp.TOOLS}
+        a, b, c, d = self.ids
+        self.server.RequestHandlerClass.ctx.orch.busy = False              # inserting needs it idle
+
+        def call(name, **args):
+            out = tools[name]({"slug": self.slug, **args})
+            self.check_clips(self.board())
+            return [s["title"] for s in out["shots"]]
+
+        self.assertEqual(call("sbv_delete_shots", shot_ids=[b]), ["Intro", "Verse", "Drums"])
+        self.assertEqual(call("sbv_move_shots", shot_ids=[d], before_shot_id=a), ["Drums", "Intro", "Verse"])
+        self.assertEqual(call("sbv_add_shot", shot={"title": "New"}, after_shot_id=d),
+                         ["Drums", "New", "Intro", "Verse"])
+        self.assertEqual(call("sbv_move_shots", shot_ids=[a]), ["Drums", "New", "Verse", "Intro"])
+        tools["sbv_add_shot"]({"slug": self.slug, "shot": {"title": "Last"}, "after_shot_id": a})
+        self.assertEqual(self.titles()[-1], "Last")
+        with self.assertRaises(Exception):
+            call("sbv_delete_shots", shot_ids=["gone"])
 
     def test_nothing_moves_while_this_board_is_rendering(self):
         self.using = True

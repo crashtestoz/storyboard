@@ -5,7 +5,9 @@ and the final cut reads each clip from its position (see scene_swap.py). So
 whenever scenes are moved, deleted or added mid-board the numbered folders
 have to move too. ``rearrange`` is the one place that does it: the folders,
 the scene-numbered copies of the clips inside them, and every stored path.
-``arrange`` is the page's drag and Delete; scene_insert.py adds new scenes.
+``arrange`` is the page's drag and Delete; ``change`` is the same thing said as
+"delete these" and "move these after that one", for Storyboard AD and MCP;
+scene_insert.py adds new scenes.
 
 Nothing about a scene changes except its number. On a board that plays to a
 soundtrack a scene that performs to the song may get another stretch of it;
@@ -166,6 +168,88 @@ def _named(index: int, shot: dict[str, Any]) -> str:
     return f"Shot {index + 1} “{shot.get('title') or 'Untitled'}”"
 
 
+def check_locked(shots: list[dict[str, Any]], order: list[str]) -> None:
+    """Refuse an *order* that would move or delete a locked scene."""
+    for index, shot in enumerate(shots):
+        if shot.get("locked") and (shot["id"] not in order or order.index(shot["id"]) != index):
+            raise ValueError(f"{_named(index, shot)} is locked, and this change would move or delete it. Unlock it first.")
+
+
+def order_after(shots: list[dict[str, Any]], changes: Any) -> list[str]:
+    """The scene ids as *changes* leave them, made one after the other:
+    ``{"delete": [ids]}``, or ``{"move": [ids]}`` with ``"after"`` or
+    ``"before"`` (an id; the end of the board without either). Scenes moved
+    together end up side by side, in the order they are listed."""
+    order = [s["id"] for s in shots]
+    if not isinstance(changes, list) or not changes:
+        raise ValueError("Say which scenes to delete or move.")
+    for change in changes:
+        kinds = [k for k in ("delete", "move") if isinstance(change, dict) and k in change]
+        ids = change[kinds[0]] if len(kinds) == 1 else None
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids) \
+                or len(set(ids)) != len(ids):
+            raise ValueError("Each change is either a delete or a move, with a list of different scene ids.")
+        if any(i not in order for i in ids):
+            raise ValueError("One of the scenes to delete or move is not on this storyboard.")
+        rest = [i for i in order if i not in ids]
+        if kinds == ["move"]:
+            after, before = change.get("after"), change.get("before")
+            if after and before:
+                raise ValueError("Give the scene to move after or the one to move before, not both.")
+            anchor = after or before
+            if anchor and anchor not in rest:
+                raise ValueError("A scene can only be moved next to another scene that is on this storyboard "
+                                 "and is not being moved with it.")
+            at = rest.index(anchor) + (1 if after else 0) if anchor else len(rest)
+            rest[at:at] = ids
+        order = rest
+    return order
+
+
+def broken_chains(shots: list[dict[str, Any]], order: list[str], skip: set[str] = frozenset()) -> list[str]:
+    """What *order* does to scenes that start from another scene's last frame:
+    a sentence for each chain that worked before and will not any more.
+    Scenes in *skip* are left out."""
+    was = {s["id"]: n for n, s in enumerate(shots)}
+    now = {sid: n for n, sid in enumerate(order)}
+    out = []
+    for index, shot in enumerate(shots):
+        ref = shot.get("startRef")
+        if shot["id"] not in now or shot["id"] in skip or not isinstance(ref, dict) or ref.get("kind") != "chain":
+            continue
+        source = ref.get("from")
+        if was.get(source, index) >= index:
+            continue                                      # already broken
+        if source not in now or now[source] >= now[shot["id"]]:
+            why = "is deleted" if source not in now else "would come after it"
+            out.append(f"{_named(index, shot)} starts from the last frame of {_named(was[source], shots[was[source]])}, "
+                       f"which {why}: it will not render until its start frame is changed.")
+    return out
+
+
+def change(store: Store, slug: str, changes: Any) -> dict[str, Any]:
+    """Delete and move scenes as *changes* say (see ``order_after``), clips
+    included, in one step. Returns ``{board, summary}``."""
+    shots = store.load(slug).get("shots") or []
+    order = order_after(shots, changes)
+    broken = broken_chains(shots, order)
+    board = arrange(store, slug, order)
+    now = {sid: n for n, sid in enumerate(order, 1)}
+    asked = {i for c in changes for i in c.get("move") or []}
+    gone = [_named(n, s) for n, s in enumerate(shots) if s["id"] not in now]
+    moved = [f"{_named(n, s)} is now shot {now[s['id']]}" for n, s in enumerate(shots)
+             if s["id"] in asked and now.get(s["id"], n + 1) != n + 1]
+    parts = []
+    if gone:
+        parts.append(f"Deleted {', '.join(gone)}. Any rendered files are kept in the project's work/deleted-scenes folder.")
+    if moved:
+        parts.append(f"{'; '.join(moved)}.")
+    if not parts:
+        parts.append("The scenes were already in that order." if order == [s["id"] for s in shots]
+                     else "The scenes are in their new order.")
+    return {"board": board, "summary": " ".join(parts + broken)}
+
+
 def arrange(store: Store, slug: str, order: Any) -> dict[str, Any]:
     """Put the scenes in *order* (a list of ids) and delete those not in it."""
     board = store.load(slug)
@@ -173,9 +257,7 @@ def arrange(store: Store, slug: str, order: Any) -> dict[str, Any]:
     by_id = {s["id"]: s for s in shots}
     if not isinstance(order, list) or len(set(map(str, order))) != len(order) or any(i not in by_id for i in order):
         raise ValueError("The scenes on this storyboard have changed. Reload the page and try again.")
-    for index, shot in enumerate(shots):
-        if shot.get("locked") and (shot["id"] not in order or order.index(shot["id"]) != index):
-            raise ValueError(f"{_named(index, shot)} is locked, and this change would move or delete it. Unlock it first.")
+    check_locked(shots, order)
     if order == [s["id"] for s in shots]:
         return board
     return rearrange(store, slug, board, [by_id[i] for i in order],

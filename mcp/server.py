@@ -238,7 +238,39 @@ def t_export_board(args: dict[str, Any]) -> Any:
 
 def t_add_shot(args: dict[str, Any]) -> Any:
     slug = require(args, "slug")
-    return api("POST", f"/api/boards/{q(slug)}/shots", body=args.get("shot") or {})
+    shot, before, after = args.get("shot") or {}, args.get("before_shot_id"), args.get("after_shot_id")
+    if before and after:
+        raise RuntimeError("give before_shot_id or after_shot_id, not both")
+    if after:
+        ids = [s["id"] for s in api("GET", f"/api/boards/{q(slug)}")["board"]["shots"]]
+        if after not in ids:
+            raise RuntimeError(f"no shot {after} on this board")
+        before = ids[ids.index(after) + 1] if after != ids[-1] else None
+    if not before:
+        return api("POST", f"/api/boards/{q(slug)}/shots", body=shot)
+    return _scene_list(api("POST", f"/api/boards/{q(slug)}/insert-shots",
+                           body={"shots": [{"shot": shot, "beforeShotId": before}]}))
+
+
+def _scene_list(result: dict[str, Any]) -> dict[str, Any]:
+    """What happened and the new running order, rather than the whole board."""
+    stale = (result.get("stale") or {}).get("shots") or {}
+    return {"slug": result["slug"], "summary": result["summary"],
+            "shots": [{"number": n, "id": s["id"], "title": s.get("title") or "", "status": s.get("status"),
+                       **({"stale": stale[s["id"]]} if stale.get(s["id"]) else {})}
+                      for n, s in enumerate(result["board"]["shots"], 1)]}
+
+
+def t_delete_shots(args: dict[str, Any]) -> Any:
+    slug = require(args, "slug")
+    return _scene_list(api("POST", f"/api/boards/{q(slug)}/arrange-shots",
+                           body={"changes": [{"delete": require(args, "shot_ids")}]}))
+
+
+def t_move_shots(args: dict[str, Any]) -> Any:
+    slug = require(args, "slug")
+    return _scene_list(api("POST", f"/api/boards/{q(slug)}/arrange-shots", body={"changes": [{
+        "move": require(args, "shot_ids"), "after": args.get("after_shot_id"), "before": args.get("before_shot_id")}]}))
 
 
 def t_upload_ref(args: dict[str, Any]) -> Any:
@@ -458,7 +490,9 @@ TOOLS: list[dict[str, Any]] = [
             "edit. Use sbv_get_board first, edit the object, then save it back; this is how "
             "every board field (scene description, defaults, characters, shots, sound, etc.) "
             "is changed, not through separate per-field endpoints. The exception is "
-            "assembly.globalOverlay: use sbv_set_global_overlay or sbv_remove_global_overlay."
+            "assembly.globalOverlay: use sbv_set_global_overlay or sbv_remove_global_overlay. "
+            "To delete, reorder or insert shots use sbv_delete_shots, sbv_move_shots and "
+            "sbv_add_shot: they keep rendered clips with their shots, which a save cannot."
         ),
         "inputSchema": {
             "type": "object",
@@ -499,16 +533,56 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "sbv_add_shot",
-        "description": "Append a new shot to a storyboard, with optional starting field values.",
+        "description": "Add a new shot to a storyboard, with optional starting field values: at the end, or mid-board with before_shot_id or after_shot_id. Later shots keep their rendered clips.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "slug": {"type": "string"},
                 "shot": {"type": "object", "description": "Optional partial shot fields (prompt, dialogue, startRef, endRef, referenceImages, referenceVideos, etc.). referenceVideos is a list of uploaded video reference objects with path, url and label; describe changes in prompt. Video shots always render with Ref2VA; model is ignored."},
+                "before_shot_id": {"type": "string", "description": "Insert before this shot."},
+                "after_shot_id": {"type": "string", "description": "Insert after this shot."},
             },
             "required": ["slug"],
         },
         "fn": t_add_shot,
+    },
+    {
+        "name": "sbv_delete_shots",
+        "description": (
+            "Delete shots from a storyboard by id (ids from sbv_get_board). Later shots move down a number with "
+            "their rendered clips. There is no undo in the app; rendered files are kept in the project's "
+            "work/deleted-scenes folder. Refused while the board is rendering, or if it would delete or renumber "
+            "a locked shot. On a board with a soundtrack, later shots start earlier in the song."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "slug": {"type": "string"},
+                "shot_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+            },
+            "required": ["slug", "shot_ids"],
+        },
+        "fn": t_delete_shots,
+    },
+    {
+        "name": "sbv_move_shots",
+        "description": (
+            "Reorder a storyboard: move shots, by id, to just after or before another shot, or to the end with "
+            "neither. They end up side by side in the order listed, so listing every shot sets the whole order. "
+            "Rendered clips move with them. Refused while the board is rendering, or if it would renumber a "
+            "locked shot."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "slug": {"type": "string"},
+                "shot_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                "after_shot_id": {"type": "string"},
+                "before_shot_id": {"type": "string"},
+            },
+            "required": ["slug", "shot_ids"],
+        },
+        "fn": t_move_shots,
     },
     {
         "name": "sbv_upload_ref",

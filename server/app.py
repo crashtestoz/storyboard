@@ -736,7 +736,8 @@ class Handler(BaseHTTPRequestHandler):
             # through arrange-shots, which takes the files along.
             raise BoardRevisionConflict(
                 f"{detached} has rendered files, and saving this would move or delete the scene without them. "
-                "Refresh the Storyboard page, then drag or delete the scene there.")
+                "Refresh the Storyboard page, then drag or delete the scene there "
+                "(over MCP: sbv_move_shots or sbv_delete_shots).")
         return self.ctx.store.save(slug, board)
 
     # -- API: GET -------------------------------------------------------- #
@@ -2083,8 +2084,12 @@ class Handler(BaseHTTPRequestHandler):
             raise RuntimeError("This storyboard is rendering. Wait for it to finish, or stop it, "
                                "before moving or deleting a scene: the clips move with the scenes.")
         from . import scene_arrange
-        board = scene_arrange.arrange(ctx.store, slug, payload.get("order"))
-        return self._send_json({"slug": slug, "board": board, "stale": self._staleness(slug, board)})
+        if "changes" in payload:            # Storyboard AD and MCP: what to delete and move
+            done = scene_arrange.change(ctx.store, slug, payload["changes"])
+        else:                               # the page's drag and Delete: the whole new order
+            done = {"board": scene_arrange.arrange(ctx.store, slug, payload.get("order")), "summary": ""}
+        return self._send_json({"slug": slug, "board": done["board"], "summary": done["summary"],
+                                "stale": self._staleness(slug, done["board"])})
 
     def _insert_shots(self, slug: str, payload: dict) -> None:
         """Put new scenes mid-board, moving later clips along (scene_insert.py)."""
