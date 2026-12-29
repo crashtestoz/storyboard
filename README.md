@@ -5,6 +5,12 @@ direct performances and assemble a finished video. The primary video workflow
 runs **MiniMax H3 directly through [h3.c](https://github.com/antirez/h3.c)**
 using Metal. H3 generates picture and sound together on your Mac.
 
+[![Watch the Storyboard introduction on YouTube](https://i.ytimg.com/vi/ICI3r20sMIc/maxresdefault.jpg)](https://www.youtube.com/watch?v=ICI3r20sMIc&list=PLJj-4dw4m_rs)
+
+**▶ [Watch the 36-second introduction](https://www.youtube.com/watch?v=ICI3r20sMIc&list=PLJj-4dw4m_rs)**,
+presented by GWEN, or open the
+[Storyboard tutorial playlist](https://www.youtube.com/playlist?list=PLJj-4dw4m_rs).
+
 [Install h3.c](#install) for the recommended workflow. You can also use
 [vpipe](https://github.com/tgo-app-dev/vpipe) for an alternative H3 runtime,
 other video models and specialised workflows. Choose still-image, speech,
@@ -13,8 +19,9 @@ music and assistant tools separately.
 ![Storyboard — creators, not workflow engineers](assets/storyboard-infographic.png)
 
 Storyboard is for creators who want to direct a sequence of shots without
-building or debugging a node workflow. New here? The
-[User guide](docs/USER-GUIDE.md) walks through it with screenshots.
+building or debugging a node workflow. New here? Start with the video above,
+then follow the [User guide](docs/USER-GUIDE.md), which walks through the app
+with screenshots.
 
 Made something, or have an idea? Join the
 [Discussions](https://github.com/crashtestoz/storyboard/discussions): share
