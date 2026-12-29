@@ -39,6 +39,7 @@ from array import array
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,7 @@ FINAL_NAME = "final.mp4"
 # Fixed by the models the backends offer, and stated as such in the UI.
 FPS = 24
 SAMPLE_RATE = 48000
+AUDIO_BITRATE = "320k"
 
 
 @dataclass
@@ -189,6 +191,18 @@ def frame_size(res: str | None) -> tuple[int, int]:
         return max(16, int(w)), max(16, int(h))
     except (ValueError, AttributeError):
         return 960, 544
+
+
+@lru_cache(maxsize=None)
+def aac_encoder(ffmpeg: str) -> str:
+    """Apple's AAC encoder where this ffmpeg has it (macOS): closer to the
+    source than ffmpeg's own, which every other system falls back to."""
+    try:
+        listed = subprocess.run([ffmpeg, "-hide_banner", "-encoders"],
+                                capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "aac"
+    return "aac_at" if " aac_at " in listed else "aac"
 
 
 def final_path(project_dir: Path) -> Path:
@@ -1247,9 +1261,12 @@ def assemble(
             argv += ["-i", str(cleaned[str(clip)][0])]
     out.parent.mkdir(parents=True, exist_ok=True)
     temporary = out.with_name(out.stem + ".assembling.mp4")
+    # Apple's encoder pads its last packet; end the sound with the picture.
+    end = round(total * SAMPLE_RATE)
     argv += ["-filter_complex", ";".join(filters), "-map", video_out, "-map", audio_out,
+             "-bsf:a", f"noise=drop=gte(pts\\,{end}),setts=duration=min(DURATION\\,{end}-PTS)",
              "-t", str(total), "-c:v", "libx264", "-preset", "medium", "-crf", "18",
-             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+             "-pix_fmt", "yuv420p", "-c:a", aac_encoder(ffmpeg), "-b:a", AUDIO_BITRATE,
              "-movflags", "+faststart", str(temporary)]
 
     started = time.time()
@@ -1334,6 +1351,9 @@ def _write_youtube_copy(ffmpeg: str, master: Path, size: tuple[int, int],
             "-c:v", "libx264", "-preset", "fast", "-tune", "grain", "-crf", "18",
             "-maxrate", maxrate, "-bufsize", maxrate, "-profile:v", "high", "-pix_fmt", "yuv420p",
             "-bf", "2", "-g", str(fps * 2), "-c:a", "copy",
+            # Without an edit list the encoder's silent run-in would play and
+            # make the sound late (44 ms for Apple's), so its packets go.
+            "-bsf:a", "noise=drop=lte(pts+1024\\,0)",
             "-movflags", "+faststart+negative_cts_offsets", "-use_editlist", "0", str(pending),
         ], capture_output=True, text=True, timeout=180 + 5 * seconds)
         if proc.returncode:

@@ -267,5 +267,31 @@ class Generation(unittest.TestCase):
         self.assertAlmostEqual(rms_db(out, 2.55, 0.3), between, delta=1.5)   # and it comes back
 
 
+@unittest.skipUnless(FFMPEG, "needs ffmpeg")
+class AudioEncoding(unittest.TestCase):
+    """The cut and its YouTube copy keep the music in step with the picture."""
+
+    def test_neither_file_plays_the_sound_late(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_clip(root / "clip.mp4", 3)
+            # Silence for a second, then a tone: its onset is the measurement.
+            run("-f", "lavfi", "-i", "sine=f=1000:r=48000:d=1.5", "-af", "volume=6,adelay=1000:all=1",
+                "-ac", "2", str(root / "song.wav"))
+            res = assembly.assemble([("one", root / "clip.mp4")], root / "final.mp4", 64, 64, options={
+                "backgroundPath": str(root / "song.wav"), "backgroundVolume": 1, "youtubeCopy": True})
+            self.assertTrue(res.ok, res.error)
+            self.assertEqual(res.youtube_error, "")
+            for path in (res.path, res.youtube_path):
+                raw = subprocess.run([FFMPEG, "-v", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", "48000",
+                                      "-f", "s16le", "-"], capture_output=True, check=True).stdout
+                samples = memoryview(raw).cast("h")
+                onset = next(i for i, v in enumerate(samples) if abs(v) > 6000) / 48
+                self.assertAlmostEqual(onset, 1000, delta=6, msg=path.name)
+
+    def test_ffmpegs_own_encoder_is_the_fallback(self):
+        self.assertEqual(assembly.aac_encoder("/no/such/ffmpeg"), "aac")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
