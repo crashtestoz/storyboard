@@ -567,6 +567,14 @@ function etaSuffix(shot) {
   return shot.etaSeconds != null ? ` · ~${dur(shot.etaSeconds)} left` : "";
 }
 
+/** The running text in a scene card's footer. The card is too narrow for
+ * "left" beside the status chip, so that word is in the tooltip instead. */
+function paintCardProgress(node, shot) {
+  const pct = `${Math.round(shot.progress || 0)}%`;
+  node.textContent = shot.etaSeconds != null ? `${pct} · ~${dur(shot.etaSeconds)}` : pct;
+  node.title = `${pct}${etaSuffix(shot)}`;
+}
+
 function toast(msg, kind = "info") {
   state.toast = { msg, kind, at: Date.now() };
   const box = $("#toast");
@@ -4539,12 +4547,11 @@ function paintLive() {
   shots().forEach((raw, i) => {
     const shot = view(raw);
     const pctOnly = `${Math.round(shot.progress || 0)}%`;
-    const pct = `${pctOnly}${etaSuffix(shot)}`;
 
     const card = document.querySelector(`.shot-card[data-id="${raw.id}"]`);
     if (card) {
       const c = card.querySelector(".shot-foot .queue-pct");
-      if (c) c.textContent = pct;
+      if (c) paintCardProgress(c, shot);
       const fill = card.querySelector(".progress-fill");
       if (fill) fill.style.width = `${shot.progress || 0}%`;
       const ph = card.querySelector(".progress-track + .shot-sub");
@@ -6713,7 +6720,9 @@ function renderStrip() {
     tags.append(chip(shot.status), up);
     foot.appendChild(tags);
     if (shot.status === "running") {
-      foot.appendChild(el("span", "queue-pct", `${Math.round(shot.progress)}%${etaSuffix(shot)}`));
+      const pct = el("span", "queue-pct");
+      paintCardProgress(pct, shot);
+      foot.appendChild(pct);
     } else if (shot.runtimeSeconds != null) {
       foot.appendChild(el("span", "shot-sub", dur(shot.runtimeSeconds)));
     }

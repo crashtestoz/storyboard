@@ -596,10 +596,16 @@ select { appearance: none; cursor: pointer; padding-right: var(--sp-5); }
 
 .shot-foot {
   display: flex;
+  flex-wrap: wrap; /* a long estimate drops to its own line, never over the chip */
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
   margin-top: auto;
+}
+
+.shot-foot .queue-pct {
+  margin-left: auto;
+  white-space: nowrap;
 }
 
 .progress-track {
