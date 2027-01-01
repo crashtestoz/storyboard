@@ -42,6 +42,14 @@ button, select { font: inherit; color: inherit; }
   flex: 1;
 }
 
+.brand-title {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+
 .brand-mark {
   width: 24px;
   height: 24px;

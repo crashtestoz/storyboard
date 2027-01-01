@@ -77,8 +77,17 @@ button, input, textarea, select {
   border-radius: var(--radius-sm);
 }
 
-.brand:hover { color: var(--accent); }
-.brand:focus-visible { outline: 1.5px solid var(--accent); outline-offset: 2px; }
+.brand button:hover { color: var(--accent); }
+.brand button:focus-visible { outline: 1.5px solid var(--accent); outline-offset: 2px; }
+
+.brand-mark,
+.brand-title {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
 
 .brand-mark {
   width: 20px;

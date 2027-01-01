@@ -18,6 +18,7 @@ const STATUS_LABEL = {
 
 const state = {
   boards: [],           // /api/boards list
+  alphabeticalBoards: false,
   slug: null,           // selected project
   board: null,          // selected project's board
   stale: {},            // shotId -> why its clip is out of date
@@ -88,14 +89,6 @@ function boardName(slug) {
 async function loadBoards() {
   const { boards } = await API.listBoards();
   state.boards = boards || [];
-  const picker = $("projectPicker");
-  picker.replaceChildren(
-    ...state.boards.map((b) => {
-      const o = el("option", null, b.name);
-      o.value = b.slug;
-      return o;
-    })
-  );
   if (!state.slug || !state.boards.some((b) => b.slug === state.slug)) {
     let saved = null;
     try { saved = localStorage.getItem(LAST_KEY); } catch {}
@@ -103,6 +96,18 @@ async function loadBoards() {
     const pick = [busySlug, saved].find((s) => s && state.boards.some((b) => b.slug === s));
     state.slug = pick || (state.boards[0] && state.boards[0].slug) || null;
   }
+  renderBoardPicker();
+}
+
+function renderBoardPicker() {
+  const picker = $("projectPicker");
+  picker.replaceChildren(
+    ...displayedBoards(state.boards, state.alphabeticalBoards).map((b) => {
+      const o = el("option", null, b.name);
+      o.value = b.slug;
+      return o;
+    })
+  );
   picker.value = state.slug || "";
 }
 
@@ -485,6 +490,10 @@ function wire() {
     run(() => API.renderBatch(slugs), `Batch of ${slugs.length} started`);
   });
 
+  $("sortBoards").addEventListener("click", () => {
+    state.alphabeticalBoards = true;
+    renderBoardPicker();
+  });
   $("projectPicker").addEventListener("change", (e) => {
     state.slug = e.target.value;
     state.board = null;

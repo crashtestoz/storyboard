@@ -4,6 +4,12 @@
 
 "use strict";
 
+const boardNameOrder = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+
+function displayedBoards(boards, alphabetical) {
+  return alphabetical ? [...boards].sort((a, b) => boardNameOrder.compare(a.name, b.name)) : boards;
+}
+
 function finalVideoUrl(finalVideo) {
   const url = finalVideo?.url;
   if (!url || !finalVideo.builtAt) return url;
