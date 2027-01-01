@@ -6,8 +6,8 @@
 
 const boardNameOrder = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 
-function displayedBoards(boards, alphabetical) {
-  return alphabetical ? [...boards].sort((a, b) => boardNameOrder.compare(a.name, b.name)) : boards;
+function boardsByName(boards) {
+  return [...boards].sort((a, b) => boardNameOrder.compare(a.name, b.name));
 }
 
 function finalVideoUrl(finalVideo) {

@@ -14,7 +14,6 @@
 "use strict";
 
 const state = {
-  alphabeticalBoards: false,
   slug: null,
   board: null,
   boards: [],
@@ -2065,10 +2064,7 @@ function wireChrome() {
     $("#helpDialog").hidden = false;
     $("#helpTabFraming").focus();
   });
-  $("#sortBoards").addEventListener("click", () => {
-    state.alphabeticalBoards = true;
-    renderBoardPicker();
-  });
+  $("#sortBoards").addEventListener("click", renderBoardPicker);
   const helpTabs = [...document.querySelectorAll(".help-tab")];
   function activateHelpTab(tab) {
     helpTabs.forEach((item) => {
@@ -2410,7 +2406,7 @@ function wireChrome() {
 function renderBoardPicker() {
   const sel = $("#boardPicker");
   sel.innerHTML = "";
-  displayedBoards(state.boards, state.alphabeticalBoards).forEach((b) => {
+  boardsByName(state.boards).forEach((b) => {
     const o = el("option", null, `${b.name} (${b.shots})`);
     o.value = b.slug;
     if (b.slug === state.slug) o.selected = true;
@@ -2454,7 +2450,7 @@ function paintOpenList() {
   // actually holds and where it is.
   const names = state.boards.reduce((a, b) => ((a[b.name] = (a[b.name] || 0) + 1), a), {});
 
-  displayedBoards(state.boards, state.alphabeticalBoards).forEach((b) => {
+  boardsByName(state.boards).forEach((b) => {
     const row = el("div", "open-row");
     if (b.slug === state.slug) row.classList.add("current");
 

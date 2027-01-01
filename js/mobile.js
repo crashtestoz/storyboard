@@ -18,7 +18,6 @@ const STATUS_LABEL = {
 
 const state = {
   boards: [],           // /api/boards list
-  alphabeticalBoards: false,
   slug: null,           // selected project
   board: null,          // selected project's board
   stale: {},            // shotId -> why its clip is out of date
@@ -102,7 +101,7 @@ async function loadBoards() {
 function renderBoardPicker() {
   const picker = $("projectPicker");
   picker.replaceChildren(
-    ...displayedBoards(state.boards, state.alphabeticalBoards).map((b) => {
+    ...boardsByName(state.boards).map((b) => {
       const o = el("option", null, b.name);
       o.value = b.slug;
       return o;
@@ -490,10 +489,7 @@ function wire() {
     run(() => API.renderBatch(slugs), `Batch of ${slugs.length} started`);
   });
 
-  $("sortBoards").addEventListener("click", () => {
-    state.alphabeticalBoards = true;
-    renderBoardPicker();
-  });
+  $("sortBoards").addEventListener("click", renderBoardPicker);
   $("projectPicker").addEventListener("change", (e) => {
     state.slug = e.target.value;
     state.board = null;
